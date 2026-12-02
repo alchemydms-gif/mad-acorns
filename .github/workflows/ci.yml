@@ -87,7 +87,9 @@ jobs:
 
   sign-in:
     name: Magic link sign-in
-    runs-on: ubuntu-latest
+    # Playwright 1.57 only ships Chromium for Ubuntu 24.04. ubuntu-latest is
+    # 26.04, and `playwright install` refuses that image.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - name: Checkout
