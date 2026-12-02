@@ -85,6 +85,52 @@ jobs:
         continue-on-error: true
         run: npx supabase stop
 
+  sign-in:
+    name: Magic link sign-in
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Node from .nvmrc
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install the Playwright browser
+        run: npx playwright install --with-deps chromium
+
+      # Native runtime, local mail inbox, no repository secrets.
+      - name: Start local Supabase
+        run: npx supabase start --runtime native --eager
+
+      - name: Sign in through the local inbox
+        run: |
+          set -euo pipefail
+          status_file="$(mktemp)"
+          npx supabase status --env --output-format text > "$status_file"
+          set -a
+          # shellcheck disable=SC1090
+          source "$status_file"
+          set +a
+          rm -f "$status_file"
+          export NEXT_PUBLIC_SUPABASE_URL="$API_URL"
+          export NEXT_PUBLIC_SUPABASE_ANON_KEY="$ANON_KEY"
+          export SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY"
+          if [ -n "${MAILPIT_URL:-}" ]; then export MAILPIT_URL; fi
+          if [ -n "${INBUCKET_URL:-}" ]; then export INBUCKET_URL; fi
+          npm run test:e2e
+
+      - name: Stop local Supabase
+        if: always()
+        continue-on-error: true
+        run: npx supabase stop
+
   secrets:
     name: Secret scan
     runs-on: ubuntu-latest

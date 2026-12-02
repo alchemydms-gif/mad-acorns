@@ -62,8 +62,8 @@ export function Board() {
         <p className="text-sm font-medium uppercase tracking-wide text-zinc-500">Mad Acorns</p>
         <h1 className="text-3xl font-semibold tracking-tight">Local workspace</h1>
         <p className="max-w-2xl text-zinc-600 dark:text-zinc-400">
-          Check that this app can reach OpenRouter. Family workspaces live in the local database.
-          Signing in comes next.
+          Check that this app can reach OpenRouter. Family workspaces are listed above once you are
+          signed in.
         </p>
       </header>
 
