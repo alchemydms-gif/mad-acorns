@@ -2,7 +2,7 @@
 
 Next.js app for private family workspaces, with OpenRouter for model calls. It runs on Node.js 20.
 
-There is no `docs/` plan in this repository yet. The local stack is Next.js, Supabase's native runtime (no Docker), and OpenRouter.
+The product requirements and build order are in [docs/requirements.md](docs/requirements.md) and [docs/build-plan.md](docs/build-plan.md). The local stack is Next.js, Supabase's native runtime (no Docker), and OpenRouter. Public sign-up is off (`auth.enable_signup` in `supabase/config.jsonc`, this CLI's config file).
 
 ## Develop
 
@@ -15,6 +15,27 @@ npm run dev
 The dev server listens on port 3000. The local API port is chosen when the stack starts. `supabase status --env` prints the API URL and keys as JSON. Put `API_URL` in `NEXT_PUBLIC_SUPABASE_URL` and `ANON_KEY` in `NEXT_PUBLIC_SUPABASE_ANON_KEY` in `.env.local`. See `.env.example`.
 
 Set `OPENROUTER_API_KEY` to send a prompt. The model list works without that key.
+
+## First app admin
+
+Only an app admin can create a workspace or change a monthly spend cap. Family members cannot. The generation log is written by the server (the service role), not by a signed-in user. Nobody can insert into `app_admins` from the app. The first admin is recorded locally, and the key stays on this machine:
+
+```bash
+npx supabase status --env --output-format text > /tmp/sb.env
+set -a && source /tmp/sb.env && set +a
+export SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY"
+export NEXT_PUBLIC_SUPABASE_URL="$API_URL"
+node scripts/bootstrap-admin.mjs you@example.com "Your workspace"
+rm -f /tmp/sb.env
+```
+
+The script refuses any host other than localhost. It creates that email with no password, adds `app_admins`, and creates their workspace. Run it again and it reuses the same person. To mark an account that already exists, without putting a key in the command:
+
+```bash
+npx supabase db query "insert into public.app_admins (user_id) select id from auth.users where email = 'you@example.com' on conflict do nothing;"
+```
+
+That talks to the local database as a superuser. Do not point it at a hosted project.
 
 ## Checks
 

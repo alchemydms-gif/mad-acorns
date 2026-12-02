@@ -31,6 +31,8 @@ const localServiceKey = serviceKey;
 const ownerAEmail = "isolation-owner-a@example.com";
 const ownerBEmail = "isolation-owner-b@example.com";
 const memberAEmail = "isolation-member-a@example.com";
+const adminEmail = "isolation-admin@example.com";
+const strangerEmail = "isolation-stranger@example.com";
 const promptA = "workspace-a private prompt";
 const promptB = "workspace-b private prompt";
 const password = randomPassword();
@@ -43,6 +45,7 @@ const sessions: {
   ownerA: Session | null;
   ownerB: Session | null;
   memberA: Session | null;
+  appAdmin: Session | null;
   workspaceA: string;
   workspaceB: string;
   generationB: string;
@@ -51,6 +54,7 @@ const sessions: {
   ownerA: null,
   ownerB: null,
   memberA: null,
+  appAdmin: null,
   workspaceA: "",
   workspaceB: "",
   generationB: "",
@@ -101,38 +105,43 @@ beforeAll(async () => {
     auth: { persistSession: false, autoRefreshToken: false },
   });
   sessions.admin = admin;
-  await removeUsers(admin, [ownerAEmail, ownerBEmail, memberAEmail]);
+  await removeUsers(admin, [ownerAEmail, ownerBEmail, memberAEmail, adminEmail, strangerEmail]);
 
   const ownerA = await signUp(admin, ownerAEmail);
   const ownerB = await signUp(admin, ownerBEmail);
   const memberA = await signUp(admin, memberAEmail);
+  const appAdmin = await signUp(admin, adminEmail);
   sessions.ownerA = ownerA;
   sessions.ownerB = ownerB;
   sessions.memberA = memberA;
+  sessions.appAdmin = appAdmin;
 
-  const workspaceA = await ownerA.client
+  const granted = await admin.from("app_admins").upsert({ user_id: appAdmin.userId }, { onConflict: "user_id" });
+  if (granted.error) throw new Error(granted.error.message);
+
+  const workspaceA = await admin
     .from("workspaces")
-    .insert({ name: "Acorn A", monthly_spend_cap_usd: 10 })
+    .insert({ name: "Acorn A", created_by: ownerA.userId, monthly_spend_cap_usd: 10 })
     .select("id")
     .single();
   if (workspaceA.error || !workspaceA.data) throw new Error(workspaceA.error?.message ?? "workspace A");
-  const workspaceB = await ownerB.client
+  const workspaceB = await admin
     .from("workspaces")
-    .insert({ name: "Acorn B", monthly_spend_cap_usd: 20 })
+    .insert({ name: "Acorn B", created_by: ownerB.userId, monthly_spend_cap_usd: 20 })
     .select("id")
     .single();
   if (workspaceB.error || !workspaceB.data) throw new Error(workspaceB.error?.message ?? "workspace B");
   sessions.workspaceA = workspaceA.data.id;
   sessions.workspaceB = workspaceB.data.id;
 
-  const membership = await admin.from("workspace_members").insert({
-    workspace_id: sessions.workspaceA,
-    user_id: memberA.userId,
-    role: "member",
-  });
+  const membership = await admin.from("workspace_members").insert([
+    { workspace_id: sessions.workspaceA, user_id: ownerA.userId, role: "owner" },
+    { workspace_id: sessions.workspaceB, user_id: ownerB.userId, role: "owner" },
+    { workspace_id: sessions.workspaceA, user_id: memberA.userId, role: "member" },
+  ]);
   if (membership.error) throw new Error(membership.error.message);
 
-  const generationA = await ownerA.client.from("generations").insert({
+  const generationA = await admin.from("generations").insert({
     workspace_id: sessions.workspaceA,
     user_id: ownerA.userId,
     model_id: "test/model",
@@ -144,7 +153,7 @@ beforeAll(async () => {
   });
   if (generationA.error) throw new Error(generationA.error.message);
 
-  const generationB = await ownerB.client
+  const generationB = await admin
     .from("generations")
     .insert({
       workspace_id: sessions.workspaceB,
@@ -168,7 +177,10 @@ afterAll(async () => {
   if (sessions.workspaceA || sessions.workspaceB) {
     await admin.from("workspaces").delete().in("id", [sessions.workspaceA, sessions.workspaceB].filter(Boolean));
   }
-  await removeUsers(admin, [ownerAEmail, ownerBEmail, memberAEmail]);
+  if (sessions.appAdmin) {
+    await admin.from("workspaces").delete().eq("created_by", sessions.appAdmin.userId);
+  }
+  await removeUsers(admin, [ownerAEmail, ownerBEmail, memberAEmail, adminEmail, strangerEmail]);
 }, 30_000);
 
 test("both workspaces have a generation the other must not see", async () => {
@@ -251,17 +263,101 @@ test("a non-owner member can read the workspace but cannot change its cap", asyn
   expect(after.data?.monthly_spend_cap_usd).toEqual(before.data?.monthly_spend_cap_usd);
 });
 
-test("the owner can update their own cap", async () => {
+test("a workspace owner who is not an app admin cannot create a workspace or change a cap", async () => {
+  const admin = sessions.admin;
   const ownerA = sessions.ownerA;
-  if (!ownerA) throw new Error("owner A missing");
-  const updated = await ownerA.client
+  if (!admin || !ownerA) throw new Error("owner setup missing");
+
+  const created = await ownerA.client
+    .from("workspaces")
+    .insert({ name: "Not allowed", monthly_spend_cap_usd: 5 })
+    .select("id");
+  expect(created.error).not.toBeNull();
+  expect(created.data ?? []).toEqual([]);
+
+  const promoted = await ownerA.client.from("app_admins").insert({ user_id: ownerA.userId });
+  expect(promoted.error).not.toBeNull();
+
+  const renamed = await ownerA.client
+    .from("workspaces")
+    .update({ name: "Acorn A renamed" })
+    .eq("id", sessions.workspaceA)
+    .select("name")
+    .single();
+  expect(renamed.error).toBeNull();
+  expect(renamed.data?.name).toBe("Acorn A renamed");
+
+  const capped = await ownerA.client
     .from("workspaces")
     .update({ monthly_spend_cap_usd: 32 })
-    .eq("id", sessions.workspaceA)
-    .select("monthly_spend_cap_usd")
+    .eq("id", sessions.workspaceA);
+  expect(capped.error).not.toBeNull();
+
+  const after = await admin.from("workspaces").select("name, monthly_spend_cap_usd").eq("id", sessions.workspaceA).single();
+  expect(after.data?.name).toBe("Acorn A renamed");
+  expect(Number(after.data?.monthly_spend_cap_usd)).toBe(10);
+});
+
+test("an app admin can create a workspace and change a monthly cap", async () => {
+  const admin = sessions.admin;
+  const appAdmin = sessions.appAdmin;
+  if (!admin || !appAdmin) throw new Error("app admin missing");
+
+  const created = await appAdmin.client
+    .from("workspaces")
+    .insert({ name: "Admin room", monthly_spend_cap_usd: 4 })
+    .select("id")
     .single();
-  expect(updated.error).toBeNull();
-  expect(Number(updated.data?.monthly_spend_cap_usd)).toBe(32);
+  expect(created.error).toBeNull();
+  expect(created.data?.id).toBeTruthy();
+
+  const capped = await appAdmin.client
+    .from("workspaces")
+    .update({ monthly_spend_cap_usd: 32 })
+    .eq("id", sessions.workspaceA);
+  expect(capped.error).toBeNull();
+
+  const after = await admin.from("workspaces").select("monthly_spend_cap_usd").eq("id", sessions.workspaceA).single();
+  expect(Number(after.data?.monthly_spend_cap_usd)).toBe(32);
+  await admin.from("workspaces").update({ monthly_spend_cap_usd: 10 }).eq("id", sessions.workspaceA);
+});
+
+test("an authenticated user cannot insert a generation", async () => {
+  const admin = sessions.admin;
+  const ownerA = sessions.ownerA;
+  if (!admin || !ownerA) throw new Error("ledger setup missing");
+
+  const inserted = await ownerA.client.from("generations").insert({
+    workspace_id: sessions.workspaceA,
+    user_id: ownerA.userId,
+    model_id: "test/model",
+    prompt: "member wrote the ledger",
+    cost_usd: 1,
+  });
+  expect(inserted.error).not.toBeNull();
+
+  const rows = await admin.from("generations").select("prompt").eq("workspace_id", sessions.workspaceA);
+  expect(rows.data?.map((row) => row.prompt)).toEqual([promptA]);
+});
+
+test("an uninvited email cannot sign up", async () => {
+  const admin = sessions.admin;
+  if (!admin) throw new Error("admin client missing");
+  const anon = userClient();
+  const signedUp = await anon.auth.signUp({ email: strangerEmail, password });
+  const otp = await anon.auth.signInWithOtp({
+    email: strangerEmail,
+    options: { shouldCreateUser: true },
+  });
+
+  expect(signedUp.error).not.toBeNull();
+  expect(signedUp.data.session).toBeNull();
+  expect(otp.error).not.toBeNull();
+  expect(otp.data.session).toBeNull();
+
+  const listed = await admin.auth.admin.listUsers({ page: 1, perPage: 200 });
+  expect(listed.error).toBeNull();
+  expect(listed.data.users.some((user) => user.email === strangerEmail)).toBe(false);
 });
 
 test("a member cannot write the other workspace's rows", async () => {
