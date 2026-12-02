@@ -24,3 +24,7 @@ npm run lint
 npm run typecheck
 npm run build
 ```
+
+`npm run typecheck` runs `next typegen` before `tsc`. Next.js writes route helpers such as `LayoutProps` into gitignored files, so a clean checkout does not have them until that step runs.
+
+GitHub Actions (`.github/workflows/ci.yml`) runs these four commands on every pull request to `main` and every push to `main`. The same workflow scans the git history with gitleaks and fails if it finds a secret.
