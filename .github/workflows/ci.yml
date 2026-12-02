@@ -46,6 +46,45 @@ jobs:
       - name: Build
         run: npm run build
 
+  isolation:
+    name: Workspace isolation
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Node from .nvmrc
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Native runtime needs no Docker and no repository secrets. The keys it
+      # prints belong to this job's local stack, not a hosted project.
+      - name: Start local Supabase
+        run: npx supabase start --runtime native --eager
+
+      - name: Prove one workspace cannot read another
+        run: |
+          set -euo pipefail
+          status_file="$(mktemp)"
+          npx supabase status --env --output-format text > "$status_file"
+          set -a
+          # shellcheck disable=SC1090
+          source "$status_file"
+          set +a
+          rm -f "$status_file"
+          npm run test:rls
+
+      - name: Stop local Supabase
+        if: always()
+        continue-on-error: true
+        run: npx supabase stop
+
   secrets:
     name: Secret scan
     runs-on: ubuntu-latest

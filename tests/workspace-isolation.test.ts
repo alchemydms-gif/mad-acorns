@@ -1,0 +1,324 @@
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { afterAll, beforeAll, expect, test } from "vitest";
+import ws from "ws";
+
+// supabase-js always builds a realtime client. Node 20 has no global WebSocket.
+if (typeof globalThis.WebSocket === "undefined") {
+  globalThis.WebSocket = ws as unknown as typeof globalThis.WebSocket;
+}
+
+const url = process.env.NEXT_PUBLIC_SUPABASE_URL ?? process.env.API_URL;
+const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? process.env.ANON_KEY;
+const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY ?? process.env.SERVICE_ROLE_KEY;
+
+if (!url || !anonKey || !serviceKey) {
+  throw new Error(
+    "Missing local Supabase env. Set NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY, and SUPABASE_SERVICE_ROLE_KEY (supabase status --env prints API_URL, ANON_KEY, and SERVICE_ROLE_KEY).",
+  );
+}
+
+const apiHost = new URL(url).hostname;
+if (apiHost !== "127.0.0.1" && apiHost !== "localhost") {
+  throw new Error(
+    `Refusing to run workspace isolation tests against ${apiHost}. Start the local Supabase stack.`,
+  );
+}
+
+const localUrl = url;
+const localAnonKey = anonKey;
+const localServiceKey = serviceKey;
+
+const ownerAEmail = "isolation-owner-a@example.com";
+const ownerBEmail = "isolation-owner-b@example.com";
+const memberAEmail = "isolation-member-a@example.com";
+const promptA = "workspace-a private prompt";
+const promptB = "workspace-b private prompt";
+const password = randomPassword();
+
+type AppClient = SupabaseClient;
+type Session = { client: AppClient; userId: string };
+
+const sessions: {
+  admin: AppClient | null;
+  ownerA: Session | null;
+  ownerB: Session | null;
+  memberA: Session | null;
+  workspaceA: string;
+  workspaceB: string;
+  generationB: string;
+} = {
+  admin: null,
+  ownerA: null,
+  ownerB: null,
+  memberA: null,
+  workspaceA: "",
+  workspaceB: "",
+  generationB: "",
+};
+
+function randomPassword() {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return Buffer.from(bytes).toString("base64url");
+}
+
+function userClient() {
+  return createClient(localUrl, localAnonKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+}
+
+async function removeUsers(admin: AppClient, emails: string[]) {
+  const listed = await admin.auth.admin.listUsers({ page: 1, perPage: 200 });
+  if (listed.error) throw new Error(listed.error.message);
+  for (const user of listed.data.users) {
+    if (user.email && emails.includes(user.email)) {
+      const removed = await admin.auth.admin.deleteUser(user.id);
+      if (removed.error) throw new Error(removed.error.message);
+    }
+  }
+}
+
+async function signUp(admin: AppClient, email: string): Promise<Session> {
+  const created = await admin.auth.admin.createUser({
+    email,
+    password,
+    email_confirm: true,
+  });
+  if (created.error || !created.data.user) {
+    throw new Error(created.error?.message ?? `Could not create ${email}`);
+  }
+  const client = userClient();
+  const signedIn = await client.auth.signInWithPassword({ email, password });
+  if (signedIn.error || !signedIn.data.user) {
+    throw new Error(signedIn.error?.message ?? `Could not sign in ${email}`);
+  }
+  return { client, userId: signedIn.data.user.id };
+}
+
+beforeAll(async () => {
+  const admin = createClient(localUrl, localServiceKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  sessions.admin = admin;
+  await removeUsers(admin, [ownerAEmail, ownerBEmail, memberAEmail]);
+
+  const ownerA = await signUp(admin, ownerAEmail);
+  const ownerB = await signUp(admin, ownerBEmail);
+  const memberA = await signUp(admin, memberAEmail);
+  sessions.ownerA = ownerA;
+  sessions.ownerB = ownerB;
+  sessions.memberA = memberA;
+
+  const workspaceA = await ownerA.client
+    .from("workspaces")
+    .insert({ name: "Acorn A", monthly_spend_cap_usd: 10 })
+    .select("id")
+    .single();
+  if (workspaceA.error || !workspaceA.data) throw new Error(workspaceA.error?.message ?? "workspace A");
+  const workspaceB = await ownerB.client
+    .from("workspaces")
+    .insert({ name: "Acorn B", monthly_spend_cap_usd: 20 })
+    .select("id")
+    .single();
+  if (workspaceB.error || !workspaceB.data) throw new Error(workspaceB.error?.message ?? "workspace B");
+  sessions.workspaceA = workspaceA.data.id;
+  sessions.workspaceB = workspaceB.data.id;
+
+  const membership = await admin.from("workspace_members").insert({
+    workspace_id: sessions.workspaceA,
+    user_id: memberA.userId,
+    role: "member",
+  });
+  if (membership.error) throw new Error(membership.error.message);
+
+  const generationA = await ownerA.client.from("generations").insert({
+    workspace_id: sessions.workspaceA,
+    user_id: ownerA.userId,
+    model_id: "test/model",
+    prompt: promptA,
+    input_tokens: 12,
+    output_tokens: 4,
+    image_count: 0,
+    cost_usd: 0.25,
+  });
+  if (generationA.error) throw new Error(generationA.error.message);
+
+  const generationB = await ownerB.client
+    .from("generations")
+    .insert({
+      workspace_id: sessions.workspaceB,
+      user_id: ownerB.userId,
+      model_id: "test/model",
+      prompt: promptB,
+      input_tokens: 8,
+      output_tokens: 3,
+      image_count: 1,
+      cost_usd: 1.5,
+    })
+    .select("id")
+    .single();
+  if (generationB.error || !generationB.data) throw new Error(generationB.error?.message ?? "generation B");
+  sessions.generationB = generationB.data.id;
+}, 30_000);
+
+afterAll(async () => {
+  const admin = sessions.admin;
+  if (!admin) return;
+  if (sessions.workspaceA || sessions.workspaceB) {
+    await admin.from("workspaces").delete().in("id", [sessions.workspaceA, sessions.workspaceB].filter(Boolean));
+  }
+  await removeUsers(admin, [ownerAEmail, ownerBEmail, memberAEmail]);
+}, 30_000);
+
+test("both workspaces have a generation the other must not see", async () => {
+  const admin = sessions.admin;
+  if (!admin) throw new Error("admin client missing");
+  const rows = await admin.from("generations").select("prompt, workspace_id");
+  expect(rows.error).toBeNull();
+  expect(rows.data?.map((row) => row.prompt).sort()).toEqual([promptA, promptB].sort());
+});
+
+test("a member only reads their own workspace, ledger, members, and monthly spend", async () => {
+  const ownerA = sessions.ownerA;
+  if (!ownerA) throw new Error("owner A missing");
+
+  const workspaces = await ownerA.client.from("workspaces").select("id, name");
+  expect(workspaces.error).toBeNull();
+  expect(workspaces.data?.map((row) => row.id)).toEqual([sessions.workspaceA]);
+
+  const generations = await ownerA.client.from("generations").select("prompt, workspace_id");
+  expect(generations.error).toBeNull();
+  expect(generations.data).toEqual([{ prompt: promptA, workspace_id: sessions.workspaceA }]);
+
+  const byId = await ownerA.client.from("generations").select("prompt").eq("id", sessions.generationB);
+  expect(byId.error).toBeNull();
+  expect(byId.data).toEqual([]);
+
+  const members = await ownerA.client.from("workspace_members").select("workspace_id, user_id");
+  expect(members.error).toBeNull();
+  expect(members.data?.map((row) => row.user_id).sort()).toEqual(
+    [ownerA.userId, sessions.memberA?.userId].sort(),
+  );
+  expect(members.data?.every((row) => row.workspace_id === sessions.workspaceA)).toBe(true);
+
+  const spend = await ownerA.client
+    .from("workspace_monthly_spend")
+    .select("workspace_id, spend_usd, monthly_spend_cap_usd");
+  expect(spend.error).toBeNull();
+  expect(spend.data).toHaveLength(1);
+  expect(spend.data?.[0]?.workspace_id).toBe(sessions.workspaceA);
+  expect(Number(spend.data?.[0]?.spend_usd)).toBeCloseTo(0.25);
+  expect(Number(spend.data?.[0]?.monthly_spend_cap_usd)).toBe(10);
+});
+
+test("the other owner cannot read the first workspace", async () => {
+  const ownerB = sessions.ownerB;
+  if (!ownerB) throw new Error("owner B missing");
+  const generations = await ownerB.client.from("generations").select("prompt");
+  expect(generations.error).toBeNull();
+  expect(generations.data?.map((row) => row.prompt)).toEqual([promptB]);
+  const workspaces = await ownerB.client.from("workspaces").select("id");
+  expect(workspaces.data?.map((row) => row.id)).toEqual([sessions.workspaceB]);
+});
+
+test("a non-owner member can read the workspace but cannot change its cap", async () => {
+  const admin = sessions.admin;
+  const memberA = sessions.memberA;
+  if (!admin || !memberA) throw new Error("member setup missing");
+
+  const seen = await memberA.client.from("generations").select("prompt");
+  expect(seen.error).toBeNull();
+  expect(seen.data?.map((row) => row.prompt)).toEqual([promptA]);
+
+  const before = await admin
+    .from("workspaces")
+    .select("monthly_spend_cap_usd")
+    .eq("id", sessions.workspaceA)
+    .single();
+  const attack = await memberA.client
+    .from("workspaces")
+    .update({ monthly_spend_cap_usd: 1 })
+    .eq("id", sessions.workspaceA)
+    .select("id");
+  const after = await admin
+    .from("workspaces")
+    .select("monthly_spend_cap_usd")
+    .eq("id", sessions.workspaceA)
+    .single();
+
+  expect(attack.data ?? []).toEqual([]);
+  expect(after.data?.monthly_spend_cap_usd).toEqual(before.data?.monthly_spend_cap_usd);
+});
+
+test("the owner can update their own cap", async () => {
+  const ownerA = sessions.ownerA;
+  if (!ownerA) throw new Error("owner A missing");
+  const updated = await ownerA.client
+    .from("workspaces")
+    .update({ monthly_spend_cap_usd: 32 })
+    .eq("id", sessions.workspaceA)
+    .select("monthly_spend_cap_usd")
+    .single();
+  expect(updated.error).toBeNull();
+  expect(Number(updated.data?.monthly_spend_cap_usd)).toBe(32);
+});
+
+test("a member cannot write the other workspace's rows", async () => {
+  const admin = sessions.admin;
+  const ownerA = sessions.ownerA;
+  if (!admin || !ownerA) throw new Error("write setup missing");
+
+  const before = await admin.from("generations").select("id, prompt").eq("workspace_id", sessions.workspaceB);
+  expect(before.data?.map((row) => row.prompt)).toEqual([promptB]);
+
+  const inserted = await ownerA.client.from("generations").insert({
+    workspace_id: sessions.workspaceB,
+    user_id: ownerA.userId,
+    model_id: "test/model",
+    prompt: "smuggled prompt",
+    cost_usd: 9,
+  });
+  const joined = await ownerA.client.from("workspace_members").insert({
+    workspace_id: sessions.workspaceB,
+    user_id: ownerA.userId,
+    role: "owner",
+  });
+  const renamed = await ownerA.client
+    .from("workspaces")
+    .update({ name: "stolen", monthly_spend_cap_usd: 9999 })
+    .eq("id", sessions.workspaceB)
+    .select("id");
+  const rewritten = await ownerA.client
+    .from("generations")
+    .update({ prompt: "stolen prompt" })
+    .eq("id", sessions.generationB)
+    .select("id");
+  const removed = await ownerA.client.from("generations").delete().eq("id", sessions.generationB).select("id");
+
+  expect(inserted.error).not.toBeNull();
+  expect(joined.error).not.toBeNull();
+  expect(renamed.data ?? []).toEqual([]);
+  expect(rewritten.error).not.toBeNull();
+  expect(removed.error).not.toBeNull();
+
+  const generations = await admin.from("generations").select("prompt").eq("workspace_id", sessions.workspaceB);
+  const workspace = await admin.from("workspaces").select("name, monthly_spend_cap_usd").eq("id", sessions.workspaceB).single();
+  expect(generations.data?.map((row) => row.prompt)).toEqual([promptB]);
+  expect(workspace.data?.name).toBe("Acorn B");
+  expect(Number(workspace.data?.monthly_spend_cap_usd)).toBe(20);
+});
+
+test("the anon key cannot read workspace data", async () => {
+  const anon = userClient();
+  const workspaces = await anon.from("workspaces").select("id, name");
+  const generations = await anon.from("generations").select("prompt");
+  const members = await anon.from("workspace_members").select("user_id");
+  const spend = await anon.from("workspace_monthly_spend").select("workspace_id, spend_usd");
+
+  for (const result of [workspaces, generations, members, spend]) {
+    expect(result.error).not.toBeNull();
+    expect(JSON.stringify(result.data ?? [])).not.toContain(promptA);
+    expect(JSON.stringify(result.data ?? [])).not.toContain(promptB);
+  }
+});

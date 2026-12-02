@@ -1,6 +1,6 @@
 # Mad Acorns
 
-Next.js app for local notes in Supabase, with OpenRouter for model calls. It runs on Node.js 20.
+Next.js app for private family workspaces, with OpenRouter for model calls. It runs on Node.js 20.
 
 There is no `docs/` plan in this repository yet. The local stack is Next.js, Supabase's native runtime (no Docker), and OpenRouter.
 
@@ -20,11 +20,14 @@ Set `OPENROUTER_API_KEY` to send a prompt. The model list works without that key
 
 ```bash
 npm test
+npm run test:rls
 npm run lint
 npm run typecheck
 npm run build
 ```
 
+`npm test` runs the Vitest unit tests. `npm run test:rls` needs the local stack from `npx supabase start --runtime native --eager`. It reads `API_URL`, `ANON_KEY`, and `SERVICE_ROLE_KEY` from `supabase status --env` (or the names in `.env.example`) and refuses any host other than localhost.
+
 `npm run typecheck` runs `next typegen` before `tsc`. Next.js writes route helpers such as `LayoutProps` into gitignored files, so a clean checkout does not have them until that step runs.
 
-GitHub Actions (`.github/workflows/ci.yml`) runs these four commands on every pull request to `main` and every push to `main`. The same workflow scans the git history with gitleaks and fails if it finds a secret.
+GitHub Actions (`.github/workflows/ci.yml`) runs lint, typecheck, unit tests, and build on every pull request to `main` and every push to `main`. A second job starts local Supabase with the native runtime and runs `npm run test:rls`. The same workflow scans the git history with gitleaks and fails if it finds a secret.
