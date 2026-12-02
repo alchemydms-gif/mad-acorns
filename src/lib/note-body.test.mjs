@@ -1,26 +1,24 @@
-import assert from "node:assert/strict";
-import test from "node:test";
+import { expect, test } from "vitest";
 import { validateNoteBody } from "./note-body.mjs";
 
 test("accepts a trimmed note", () => {
-  assert.deepEqual(validateNoteBody("  hello acorn  "), {
+  expect(validateNoteBody("  hello acorn  ")).toEqual({
     ok: true,
     body: "hello acorn",
   });
 });
 
 test("rejects an empty note", () => {
-  assert.deepEqual(validateNoteBody("   "), {
+  expect(validateNoteBody("   ")).toEqual({
     ok: false,
     error: "Write a note before saving.",
   });
 });
 
 test("rejects a note longer than 500 characters", () => {
-  const result = validateNoteBody("a".repeat(501));
-  assert.equal(result.ok, false);
+  expect(validateNoteBody("a".repeat(501)).ok).toBe(false);
 });
 
 test("rejects a non-string note", () => {
-  assert.equal(validateNoteBody(null).ok, false);
+  expect(validateNoteBody(null).ok).toBe(false);
 });

@@ -1,2 +1,1 @@
-insert into public.notes (body)
-values ('The first acorn is already in the ground.');
+-- No seed rows. Workspaces are created by a signed-in user, which also records the owner.

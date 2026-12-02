@@ -14,7 +14,7 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: "Mad Acorns",
-  description: "Local notes with Supabase and OpenRouter.",
+  description: "Private family workspaces for AI social posts.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

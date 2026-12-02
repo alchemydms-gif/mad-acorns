@@ -11,7 +11,8 @@
     "start": "next start --hostname 0.0.0.0 --port 3000",
     "lint": "eslint",
     "typecheck": "next typegen && tsc --noEmit",
-    "test": "node --test"
+    "test": "vitest run",
+    "test:rls": "vitest run --config vitest.rls.config.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "2.109.0",
@@ -24,10 +25,13 @@
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "@types/ws": "8.18.2",
     "eslint": "^10",
     "eslint-config-next": "16.5.0",
     "supabase": "3.5.0",
     "tailwindcss": "4.3.3",
-    "typescript": "^5"
+    "typescript": "^5",
+    "vitest": "4.1.12",
+    "ws": "8.23.1"
   }
 }
