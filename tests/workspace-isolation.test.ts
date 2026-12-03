@@ -563,3 +563,17 @@ test("the anon key cannot read workspace data or model config", async () => {
     expect(JSON.stringify(result.data ?? [])).not.toContain("openrouter/auto");
   }
 });
+
+test("the service role can read monthly spend for the gateway", async () => {
+  const admin = sessions.admin;
+  if (!admin) throw new Error("admin client missing");
+  const spend = await admin
+    .from("workspace_monthly_spend")
+    .select("workspace_id, spend_usd, monthly_spend_cap_usd")
+    .eq("workspace_id", sessions.workspaceA)
+    .single();
+  expect(spend.error).toBeNull();
+  expect(spend.data?.workspace_id).toBe(sessions.workspaceA);
+  expect(Number(spend.data?.spend_usd)).toBeCloseTo(0.25);
+  expect(Number(spend.data?.monthly_spend_cap_usd)).toBeGreaterThan(0);
+});
