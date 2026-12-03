@@ -7,6 +7,10 @@ type Row = {
   quality_tier: string;
   model_id: string;
   max_cost_usd: number | string;
+  max_output_tokens: number | string;
+  max_prompt_usd_per_million: number | string;
+  max_completion_usd_per_million: number | string;
+  max_image_usd: number | string;
   enabled: boolean;
 };
 
@@ -15,6 +19,10 @@ const draft: Row = {
   quality_tier: "draft",
   model_id: "openrouter/auto",
   max_cost_usd: "0.050000",
+  max_output_tokens: 512,
+  max_prompt_usd_per_million: "3.000000",
+  max_completion_usd_per_million: "15.000000",
+  max_image_usd: "0",
   enabled: true,
 };
 
@@ -47,6 +55,10 @@ test("reads the enabled model and its max cost", async () => {
     qualityTier: "draft",
     modelId: "openrouter/auto",
     maxCostUsd: 0.05,
+    maxOutputTokens: 512,
+    maxPromptUsdPerMillion: 3,
+    maxCompletionUsdPerMillion: 15,
+    maxImageUsd: 0,
   });
   expect(calls).toEqual([
     ["asset_type", "text"],
@@ -96,4 +108,7 @@ test("fails when the row is disabled, blank, or has a bad max cost", async () =>
   await expect(
     getModel(fakeClient({ data: { ...draft, max_cost_usd: "-1" }, error: null }), "text", "draft"),
   ).rejects.toThrow(/max cost/);
+  await expect(
+    getModel(fakeClient({ data: { ...draft, max_output_tokens: 0 }, error: null }), "text", "draft"),
+  ).rejects.toThrow(/output token/);
 });

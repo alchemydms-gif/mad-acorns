@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { expect, test, vi } from "vitest";
-import { GatewayError, SpendCapError, generate, type GenerateRequest } from "./gateway";
+import { CostCeilingError, GatewayError, SpendCapError, generate, type GenerateRequest } from "./gateway";
 
 const KEY = "unit-test-openrouter-key";
 const workspaceId = "11111111-1111-4111-8111-111111111111";
@@ -21,14 +21,23 @@ type ModelRow = {
   quality_tier: string;
   model_id: string;
   max_cost_usd: string;
+  max_output_tokens: number;
+  max_prompt_usd_per_million: string;
+  max_completion_usd_per_million: string;
+  max_image_usd: string;
   enabled: boolean;
 };
 
+// "Say hello" is 9 characters. At $1/M and 100 output tokens the worst case is $0.000109.
 const draft: ModelRow = {
   asset_type: "text",
   quality_tier: "draft",
   model_id: "openrouter/auto",
-  max_cost_usd: "0.200000",
+  max_cost_usd: "1.000000",
+  max_output_tokens: 100,
+  max_prompt_usd_per_million: "1.000000",
+  max_completion_usd_per_million: "1.000000",
+  max_image_usd: "0",
   enabled: true,
 };
 
@@ -117,20 +126,39 @@ function setup(options: {
   };
 }
 
-test("refuses when spend plus the max cost would exceed the cap", async () => {
+test("refuses when spend plus the worst case would exceed the cap", async () => {
   const { deps, requests, inserted } = setup({
-    spend: { monthly_spend_cap_usd: "0.300000", spend_usd: "0.200000" },
+    spend: { monthly_spend_cap_usd: "0.100000", spend_usd: "0.100000" },
   });
   await expect(generate(request, deps)).rejects.toBeInstanceOf(SpendCapError);
-  await expect(generate(request, deps)).rejects.toThrow(/\$0\.10 is left/);
+  await expect(generate(request, deps)).rejects.toThrow(/\$0\.000109/);
   expect(requests).toHaveLength(0);
   expect(inserted).toHaveLength(0);
+});
+
+test("refuses when the worst case is over the model ceiling, with no OpenRouter call", async () => {
+  const { deps, requests, inserted } = setup({
+    model: { ...draft, max_cost_usd: "0.000050" },
+    spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+  });
+  await expect(generate(request, deps)).rejects.toBeInstanceOf(CostCeilingError);
+  expect(requests).toHaveLength(0);
+  expect(inserted).toHaveLength(0);
+});
+
+test("refuses video and audio because OpenRouter has no price ceiling for them", async () => {
+  for (const assetType of ["video", "audio"] as const) {
+    const { deps, requests } = setup({
+      model: { ...draft, asset_type: assetType, quality_tier: "draft" },
+    });
+    await expect(generate({ ...request, assetType }, deps)).rejects.toBeInstanceOf(CostCeilingError);
+    expect(requests).toHaveLength(0);
+  }
 });
 
 test("refuses when the monthly cap is 0, even for a free model", async () => {
   const { deps, requests, inserted } = setup({
     apiKey: "",
-    model: { ...draft, max_cost_usd: "0" },
     spend: { monthly_spend_cap_usd: "0", spend_usd: "0" },
   });
   await expect(generate(request, deps)).rejects.toThrow(SpendCapError);
@@ -142,7 +170,9 @@ test("refuses when the monthly cap is 0, even for a free model", async () => {
 test("allows a call that lands on the cap, logs the row, and records provider cost", async () => {
   process.env.OPENROUTER_MODEL = "vendor/should-not-run";
   try {
-    const { deps, requests, inserted } = setup();
+    const { deps, requests, inserted } = setup({
+      spend: { monthly_spend_cap_usd: "0.100109", spend_usd: "0.100000" },
+    });
     const result = await generate(request, deps);
     expect(result).toMatchObject({
       generationId: "gen-1",
@@ -170,9 +200,13 @@ test("allows a call that lands on the cap, logs the row, and records provider co
     expect(body).toMatchObject({
       model: "openrouter/auto",
       messages: [{ role: "user", content: "Say hello" }],
+      max_tokens: 100,
+      provider: { max_price: { prompt: 1, completion: 1 } },
       usage: { include: true },
     });
+    expect(body.provider.max_price.image).toBeUndefined();
     expect(body.modalities).toBeUndefined();
+    expect(result.warning).toBeUndefined();
     expect(requests[0]?.url).toBe("https://openrouter.ai/api/v1/chat/completions");
   } finally {
     delete process.env.OPENROUTER_MODEL;
@@ -182,11 +216,12 @@ test("allows a call that lands on the cap, logs the row, and records provider co
 test("logs the image count for an image model", async () => {
   const { deps, inserted, requests } = setup({
     model: {
+      ...draft,
       asset_type: "image",
       quality_tier: "draft",
       model_id: "google/gemini-3.1-flash-lite-image",
       max_cost_usd: "0.050000",
-      enabled: true,
+      max_image_usd: "0.040000",
     },
     spend: { monthly_spend_cap_usd: "1.000000", spend_usd: "0" },
     body: {
@@ -199,7 +234,25 @@ test("logs the image count for an image model", async () => {
   expect(result.reply).toBe("Image ready.");
   expect(result.costUsd).toBe(0.04);
   expect(inserted[0]?.image_count).toBe(2);
-  expect(JSON.parse(String(requests[0]?.init?.body)).modalities).toEqual(["image", "text"]);
+  const body = JSON.parse(String(requests[0]?.init?.body));
+  expect(body.modalities).toEqual(["image", "text"]);
+  expect(body.max_tokens).toBe(100);
+  expect(body.provider.max_price).toEqual({ prompt: 1, completion: 1, image: 0.04 });
+});
+
+test("logs the real cost when OpenRouter charges more than the ceiling", async () => {
+  const { deps, inserted } = setup({
+    model: { ...draft, max_cost_usd: "0.010000" },
+    spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+    body: {
+      choices: [{ message: { content: "Hello there" } }],
+      usage: { prompt_tokens: 11, completion_tokens: 4, cost: 0.5 },
+    },
+  });
+  const result = await generate(request, deps);
+  expect(result.costUsd).toBe(0.5);
+  expect(result.warning).toMatch(/over the \$0\.01 ceiling/);
+  expect(inserted[0]?.cost_usd).toBe(0.5);
 });
 
 test("a failed OpenRouter call logs nothing billable", async () => {
