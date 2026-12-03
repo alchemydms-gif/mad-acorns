@@ -7,8 +7,8 @@ export SUPABASE_TELEMETRY_DISABLED=1
 export SUPABASE_NO_UPDATE_NOTIFIER=1
 export SUPABASE_YES=1
 
-NODE_VERSION=20.20.2
-NODE_SHA=df770b2a6f130ed8627c9782c988fda9669fa23898329a61a871e32f965e007d
+NODE_VERSION=24.23.0
+NODE_SHA=2fc22187ff0f84142061112bb34fa8e1f5161172f0735b8aa98ba45917fa2369
 
 if ! /usr/local/bin/node -v 2>/dev/null | grep -qx "v${NODE_VERSION}"; then
   tmp="$(mktemp)"
@@ -24,7 +24,7 @@ if [ -d /usr/local/cargo/bin ]; then
   sudo ln -sfn /usr/local/bin/npx /usr/local/cargo/bin/npx
 fi
 
-echo 'export PATH="/usr/local/bin:${PATH}"' | sudo tee /etc/profile.d/node20.sh >/dev/null
+echo 'export PATH="/usr/local/bin:${PATH}"' | sudo tee /etc/profile.d/node24.sh >/dev/null
 
 export PATH="/usr/local/bin:${PATH}"
 hash -r

@@ -2,7 +2,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import ws from "ws";
 
-// supabase-js always builds a realtime client. Node 20 has no global WebSocket.
+// supabase-js always builds a realtime client. Keep a fallback for runtimes without a global WebSocket.
 if (typeof globalThis.WebSocket === "undefined") {
   globalThis.WebSocket = ws as unknown as typeof globalThis.WebSocket;
 }
