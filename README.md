@@ -16,7 +16,7 @@ The dev server listens on port 3000. The local API port is chosen when the stack
 
 Leave `NEXT_PUBLIC_SITE_URL` empty on this machine. Sign-in then sends magic links back to the local address the browser opened, `localhost:3000` or `127.0.0.1:3000`. On Vercel, set it to the site's `https://` address and redeploy. `http://` is accepted only for localhost, and a missing or invalid address in production shows the existing "couldn't send a sign-in link" message. Steps for the real project are in [Inviting family](docs/family-invites.md).
 
-Set `OPENROUTER_API_KEY` to send a prompt. The model list works without that key. The starter chat route still reads `OPENROUTER_MODEL`. The gateway will read `model_configs` instead, and that variable can be removed once the starter route is replaced.
+Model calls go through `src/lib/ai/gateway.ts`. It reads the model from `model_configs`, checks the workspace monthly cap, calls OpenRouter, and logs the cost. Set `OPENROUTER_API_KEY` and `SUPABASE_SERVICE_ROLE_KEY` in `.env.local` for the dev server. Neither name is prefixed with `NEXT_PUBLIC_`.
 
 ## First app admin
 
@@ -51,6 +51,29 @@ node scripts/invite.mjs cousin@example.com --join <workspace-id> --role member
 Use the same environment variables as the admin script. The person then opens the app, enters that email, and follows the link in the local mail inbox (no email is sent to a real provider). The inbox is part of `npx supabase start`.
 
 Those scripts, and `npx supabase db query`, cannot be pointed at the hosted project. The dashboard steps for the real Supabase project are in [docs/family-invites.md](docs/family-invites.md).
+
+## One logged test call
+
+This is the check that the gateway bills a real model and writes a row. Run it on your machine with your own dev key. CI never calls OpenRouter, and this repo does not contain a key.
+
+1. Start the local stack and the app: `npx supabase start --runtime native --eager`, then `npm run dev`.
+2. In `.env.local`, set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` from `npx supabase status --env` (`API_URL` and `ANON_KEY`). Set `SUPABASE_SERVICE_ROLE_KEY` to that stack's `SERVICE_ROLE_KEY`. Set `OPENROUTER_API_KEY` to your dev key. Restart `npm run dev` after saving. Do not commit the file.
+3. Create the app admin if you have not (see above). A new workspace starts at a $0 cap, and the gateway refuses every call until that changes. This query talks to the local database only. Do not point it at a hosted project.
+
+```bash
+npx supabase db query "update public.workspaces set monthly_spend_cap_usd = 5 where name = 'Home';"
+```
+
+Use the workspace name you gave the admin script. The placeholder text/draft max cost is $0.05, so a cap of $5 covers a short call.
+
+4. Open http://127.0.0.1:3000 and sign in with the magic link from the local inbox (see [Inviting someone](#inviting-someone)). On the home page, pick that workspace, leave asset type on Text and tier on Draft, and send a short prompt.
+5. The page shows the reply, the model id, and the cost. Confirm the ledger:
+
+```bash
+npx supabase db query "select model_id, left(prompt, 80) as prompt, input_tokens, output_tokens, image_count, cost_usd from public.generations order by created_at desc limit 5;"
+```
+
+`model_id` should be the enabled `text` / `draft` row in `model_configs` (placeholder `openrouter/auto`). `cost_usd` is the usage cost OpenRouter returned for that call.
 
 ## Checks
 

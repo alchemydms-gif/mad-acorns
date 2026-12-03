@@ -26,6 +26,10 @@ test("an invited email signs in and an uninvited email is refused", async ({ pag
   await page.goto(link);
   await expect(page.getByRole("heading", { name: workspace })).toBeVisible();
   await expect(page.getByText(`Signed in as ${invited}`)).toBeVisible();
+
+  await page.getByLabel("Ask a model").fill("Say hello in one sentence");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect(page.getByText("monthly cap is $0")).toBeVisible();
 });
 
 async function magicLink(email: string, requestedAt: number) {
