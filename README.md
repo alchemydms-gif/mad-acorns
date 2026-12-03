@@ -37,6 +37,17 @@ npx supabase db query "insert into public.app_admins (user_id) select id from au
 
 That talks to the local database as a superuser. Do not point it at a hosted project.
 
+## Inviting someone
+
+Sign-up is off, so a magic link only works for an email already on the invite list. The invite script is the way to add someone until the invite screens exist. It refuses any host other than localhost. A new name gives that person their own workspace. `--join` adds them to a workspace that already exists.
+
+```bash
+node scripts/invite.mjs sister@example.com --workspace "Sister"
+node scripts/invite.mjs cousin@example.com --join <workspace-id> --role member
+```
+
+Use the same environment variables as the admin script. The person then opens the app, enters that email, and follows the link in the local mail inbox (no email is sent to a real provider). The inbox is part of `npx supabase start`.
+
 ## Checks
 
 ```bash
@@ -47,7 +58,7 @@ npm run typecheck
 npm run build
 ```
 
-`npm test` runs the Vitest unit tests. `npm run test:rls` needs the local stack from `npx supabase start --runtime native --eager`. It reads `API_URL`, `ANON_KEY`, and `SERVICE_ROLE_KEY` from `supabase status --env` (or the names in `.env.example`) and refuses any host other than localhost.
+`npm test` runs the Vitest unit tests. `npm run test:rls` needs the local stack from `npx supabase start --runtime native --eager`. It reads `API_URL`, `ANON_KEY`, and `SERVICE_ROLE_KEY` from `supabase status --env` (or the names in `.env.example`) and refuses any host other than localhost. `npm run test:e2e` signs in through the local mail inbox. It needs the same stack, plus `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY`.
 
 `npm run typecheck` runs `next typegen` before `tsc`. Next.js writes route helpers such as `LayoutProps` into gitignored files, so a clean checkout does not have them until that step runs.
 
