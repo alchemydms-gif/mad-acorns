@@ -14,11 +14,11 @@ npm run dev
 
 The dev server listens on port 3000. The local API port is chosen when the stack starts. `supabase status --env` prints the API URL and keys as JSON. Put `API_URL` in `NEXT_PUBLIC_SUPABASE_URL` and `ANON_KEY` in `NEXT_PUBLIC_SUPABASE_ANON_KEY` in `.env.local`. See `.env.example`.
 
-Set `OPENROUTER_API_KEY` to send a prompt. The model list works without that key.
+Set `OPENROUTER_API_KEY` to send a prompt. The model list works without that key. The starter chat route still reads `OPENROUTER_MODEL`. The gateway will read `model_configs` instead, and that variable can be removed once the starter route is replaced.
 
 ## First app admin
 
-Only an app admin can create a workspace or change a monthly spend cap. Family members cannot. The generation log is written by the server (the service role), not by a signed-in user. Nobody can insert into `app_admins` from the app. The first admin is recorded locally, and the key stays on this machine:
+Only an app admin can create a workspace, change a monthly spend cap, or edit `model_configs`. Family members cannot. Signed-in users can read the model table. The migration inserts placeholder OpenRouter ids, including `openrouter/auto` for text; the real picks come later. The generation log is written by the server (the service role), not by a signed-in user. Nobody can insert into `app_admins` from the app. The first admin is recorded locally, and the key stays on this machine:
 
 ```bash
 npx supabase status --env --output-format text > /tmp/sb.env

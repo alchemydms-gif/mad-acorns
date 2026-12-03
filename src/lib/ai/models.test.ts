@@ -1,0 +1,99 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { expect, test } from "vitest";
+import { type AssetType, type QualityTier, ModelConfigError, getModel } from "./models";
+
+type Row = {
+  asset_type: string;
+  quality_tier: string;
+  model_id: string;
+  max_cost_usd: number | string;
+  enabled: boolean;
+};
+
+const draft: Row = {
+  asset_type: "text",
+  quality_tier: "draft",
+  model_id: "openrouter/auto",
+  max_cost_usd: "0.050000",
+  enabled: true,
+};
+
+function fakeClient(
+  result: { data: Row | null; error: { message: string } | null },
+  calls: [string, string | boolean][] = [],
+): SupabaseClient {
+  const filter = {
+    eq(column: string, value: string | boolean) {
+      calls.push([column, value]);
+      return filter;
+    },
+    maybeSingle() {
+      return Promise.resolve(result);
+    },
+  };
+  return {
+    from(table: string) {
+      if (table !== "model_configs") throw new Error(`unexpected table ${table}`);
+      return { select: () => filter };
+    },
+  } as unknown as SupabaseClient;
+}
+
+test("reads the enabled model and its max cost", async () => {
+  const calls: [string, string | boolean][] = [];
+  const choice = await getModel(fakeClient({ data: draft, error: null }, calls), "text", "draft");
+  expect(choice).toEqual({
+    assetType: "text",
+    qualityTier: "draft",
+    modelId: "openrouter/auto",
+    maxCostUsd: 0.05,
+  });
+  expect(calls).toEqual([
+    ["asset_type", "text"],
+    ["quality_tier", "draft"],
+    ["enabled", true],
+  ]);
+});
+
+test("accepts a numeric max cost", async () => {
+  const choice = await getModel(
+    fakeClient({ data: { ...draft, max_cost_usd: 0.2 }, error: null }),
+    "text",
+    "draft",
+  );
+  expect(choice.maxCostUsd).toBe(0.2);
+});
+
+test("rejects an unknown asset type or tier before querying", async () => {
+  const supabase = {
+    from() {
+      throw new Error("should not query");
+    },
+  } as unknown as SupabaseClient;
+  await expect(getModel(supabase, "poster" as AssetType, "draft")).rejects.toThrow(/asset type/);
+  await expect(getModel(supabase, "text", "ultra" as QualityTier)).rejects.toThrow(ModelConfigError);
+});
+
+test("fails when nothing is enabled for that pair", async () => {
+  await expect(getModel(fakeClient({ data: null, error: null }), "image", "best")).rejects.toThrow(
+    "No enabled model for image/best.",
+  );
+});
+
+test("fails when the query returns an error", async () => {
+  await expect(
+    getModel(fakeClient({ data: null, error: { message: "connection refused" } }), "text", "draft"),
+  ).rejects.toThrow("Model config lookup failed: connection refused");
+});
+
+test("fails when the row is disabled, blank, or has a bad max cost", async () => {
+  await expect(
+    getModel(fakeClient({ data: { ...draft, enabled: false }, error: null }), "text", "draft"),
+  ).rejects.toThrow(/did not match/);
+  await expect(
+    getModel(fakeClient({ data: { ...draft, model_id: "  " }, error: null }), "text", "draft"),
+  ).rejects.toThrow(/model id/);
+  await expect(
+    getModel(fakeClient({ data: { ...draft, max_cost_usd: "-1" }, error: null }), "text", "draft"),
+  ).rejects.toThrow(/max cost/);
+});
