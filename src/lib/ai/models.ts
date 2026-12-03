@@ -1,5 +1,5 @@
-// Enabled row from model_configs. The gateway (next PR) passes its server
-// client. This module does not call OpenRouter and does not read OPENROUTER_MODEL.
+// Enabled row from model_configs. The gateway passes its server client.
+// This module does not call OpenRouter and does not read OPENROUTER_MODEL.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 
