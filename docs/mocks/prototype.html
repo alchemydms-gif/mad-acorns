@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MadAcorns clickable mocks</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE everyday app for a family: warm, plain, calm; one decision per screen
+   IDEA an acorn sprouting: an idea (acorn) grows through questions into a finished post (oak)
+   PICTURE each screen is the real working app; the draft screen's post preview is the hero
+   COLOUR white ground, oak green leads, acorn brown accent for money and warnings, pale leaf for picks
+   TYPE Outfit headings + Inter text
+   LAYOUT laptop: app header + one main column with a side panel where useful; phone: stacked, nav scrolls */
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0f1411);--panel:light-dark(#f3f7f1,#171f1a);--line:light-dark(#d6e0d3,#2b372f);
+--ink:light-dark(#15201a,#e7eee9);--muted:light-dark(#4b5b51,#a7b6ac);
+--oak:light-dark(#2d6a3e,#7fc792);--on-oak:light-dark(#ffffff,#0b1a10);
+--leaf:light-dark(#e2f0df,#1c3324);--acorn:light-dark(#9a5217,#e7a160);--acorn-bg:light-dark(#fbefe3,#2e2116);
+--danger:light-dark(#b3261e,#f2a59f)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Outfit,Inter,sans-serif;letter-spacing:-.02em;line-height:1.1;margin:0}
+h1{font-size:clamp(28px,4vw,38px)}h2{font-size:22px}h3{font-size:17px}
+p{margin:0}
+button,input,select,textarea{font:inherit;color:inherit}
+a{color:var(--oak)}
+:focus-visible{outline:3px solid var(--oak);outline-offset:2px}
+.proto{background:#15201a;color:#e7eee9;padding:10px max(16px,3vw);display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.proto b{font-family:Outfit,sans-serif;font-weight:600}
+.proto small{color:#b9c8be;font-size:13px}
+.jump{display:flex;gap:6px;overflow-x:auto;flex:1 1 420px;padding-block:2px}
+.jump button{flex:none;background:transparent;border:1px solid #3c4c41;color:#e7eee9;border-radius:999px;padding:6px 12px;font-size:13px;cursor:pointer;min-height:36px}
+.jump button[aria-current=true]{background:#7fc792;color:#0b1a10;border-color:#7fc792}
+.tog{display:flex;gap:8px;align-items:center;font-size:13px;color:#e7eee9}
+.tog input{width:18px;height:18px;accent-color:#7fc792}
+.top{display:flex;align-items:center;gap:16px;padding:12px max(16px,3vw);border-bottom:1px solid var(--line);flex-wrap:wrap}
+.logo{display:flex;align-items:center;gap:8px;font-family:Outfit,sans-serif;font-weight:700;font-size:20px;color:var(--ink);text-decoration:none}
+.wsbtn{display:flex;align-items:center;gap:8px;border:1px solid var(--line);background:var(--bg);border-radius:10px;padding:6px 10px;cursor:pointer;min-height:44px}
+.av{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;font-weight:600;font-size:13px;color:#fff;flex:none}
+nav.main{display:flex;gap:4px;overflow-x:auto;flex:1 1 auto}
+nav.main button{flex:none;background:none;border:0;padding:10px 12px;border-radius:8px;cursor:pointer;color:var(--muted);font-weight:500;min-height:44px}
+nav.main button[aria-current=true]{color:var(--ink);background:var(--panel)}
+.tag{font-size:12px;padding:2px 8px;border-radius:999px;background:var(--acorn-bg);color:var(--acorn);font-weight:600;white-space:nowrap}
+.spend{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--muted);white-space:nowrap}
+.meter{height:8px;border-radius:99px;background:var(--line);overflow:hidden;width:90px}
+.meter i{display:block;height:100%;background:var(--oak);border-radius:99px}
+main{max-width:1180px;margin:0 auto;padding:clamp(20px,3vw,40px) max(16px,3vw) 64px}
+.note{margin:0 auto;max-width:1180px;padding:0 max(16px,3vw)}
+.note div{margin-top:16px;border:1px dashed var(--acorn);background:var(--acorn-bg);border-radius:12px;padding:12px 16px;font-size:14px}
+.note b{color:var(--acorn)}
+.note ul{margin:6px 0 0;padding-left:20px}
+.hide-notes .note{display:none}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:10px 18px;border-radius:10px;border:1px solid var(--line);background:var(--bg);cursor:pointer;font-weight:600;text-decoration:none;color:var(--ink)}
+.btn.pri{background:var(--oak);border-color:var(--oak);color:var(--on-oak)}
+.btn.ghost{border-color:transparent;background:transparent;color:var(--oak)}
+.btn.sm{min-height:36px;padding:6px 12px;font-size:14px}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.spread{justify-content:space-between}
+.muted{color:var(--muted)}
+.small{font-size:14px}
+.card{border:1px solid var(--line);border-radius:14px;background:var(--bg);padding:20px}
+.panel{background:var(--panel);border-radius:14px;padding:20px}
+label.f{display:block;font-weight:600;font-size:14px;margin-bottom:6px}
+input[type=text],input[type=email],input[type=number],select,textarea{width:100%;font-size:16px;padding:11px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg)}
+textarea{resize:vertical;min-height:90px;line-height:1.5}
+.field{margin-bottom:16px}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{border:1px solid var(--line);background:var(--bg);border-radius:999px;padding:9px 16px;cursor:pointer;min-height:44px;font-weight:500}
+.chip[aria-pressed=true]{background:var(--leaf);border-color:var(--oak);color:var(--ink);box-shadow:inset 0 0 0 1px var(--oak)}
+.chip:disabled{opacity:.55;cursor:not-allowed}
+.chip .tag{margin-left:6px}
+.grid2{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:24px;align-items:start}
+.grid2.l{grid-template-columns:minmax(0,1fr) minmax(0,2fr)}
+
+.vh{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden}
+.insp{display:grid;gap:8px;margin:12px 0}
+.ins{display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:12px;align-items:center;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:6px 8px}
+.ins .thumb,.lk{width:44px;height:44px;border-radius:8px}
+.lk{display:grid;place-items:center;background:var(--leaf);color:var(--oak)}
+.warn{color:var(--acorn);font-size:13px;font-weight:600}
+.ideas5{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;margin-top:20px}
+.ideas5 .card{display:grid;gap:10px;align-content:start}
+.hook{font-family:Outfit,sans-serif;font-size:20px;line-height:1.2;font-weight:600}
+.src{justify-self:start}
+.picked{display:flex;gap:12px;align-items:center;flex-wrap:wrap;background:var(--leaf);border-radius:12px;padding:12px 16px;margin-bottom:20px}
+.keybox{margin-top:20px;border-top:1px solid var(--line);padding-top:20px}
+.signin{min-height:calc(100vh - 60px);display:grid;place-items:center;padding:32px 16px;background:var(--panel)}
+.signin .card{width:min(420px,100%);padding:32px}
+.wsgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;margin-top:24px}
+.ws{text-align:left;cursor:pointer;display:grid;gap:12px;min-height:150px}
+.ws:hover{border-color:var(--oak)}
+.idea{display:grid;gap:12px}
+.idea textarea{font-size:18px;min-height:110px}
+.modes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.mode{text-align:left;cursor:pointer;display:grid;gap:4px;padding:16px}
+.mode[aria-pressed=true]{border-color:var(--oak);background:var(--leaf)}
+.list{display:grid;gap:0;border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.item{display:grid;grid-template-columns:56px minmax(0,1fr) auto;gap:14px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line);background:var(--bg);cursor:pointer;text-align:left;border-left:0;border-right:0;border-top:0;width:100%}
+.item:last-child{border-bottom:0}
+.item:hover{background:var(--panel)}
+.thumb{width:56px;height:56px;border-radius:10px;overflow:hidden}
+.status{font-size:13px;font-weight:600;padding:2px 10px;border-radius:99px;white-space:nowrap}
+.st-draft{background:var(--acorn-bg);color:var(--acorn)}
+.st-ok{background:var(--leaf);color:var(--oak)}
+.steps{display:flex;gap:6px;margin:8px 0 24px}
+.steps i{height:6px;flex:1;border-radius:99px;background:var(--line)}
+.steps i.on{background:var(--oak)}
+.ask{max-width:720px}
+.ask h1{margin:6px 0 8px}
+.saved{display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:14px;margin-bottom:24px}
+.saved span{background:var(--panel);border-radius:8px;padding:4px 10px}
+.ideas{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-top:16px}
+.ideacard{text-align:left;cursor:pointer;display:grid;gap:6px;padding:16px}
+.ideacard[aria-pressed=true]{border-color:var(--oak);background:var(--leaf)}
+.ideacard b{font-family:Outfit,sans-serif;font-size:17px}
+.foot{display:flex;gap:12px;justify-content:space-between;align-items:center;margin-top:32px;flex-wrap:wrap}
+.slider{display:grid;grid-template-columns:7em minmax(0,1fr) 7em;gap:10px;align-items:center;font-size:14px}
+.slider span:last-child{text-align:right}
+input[type=range]{width:100%;accent-color:var(--oak);height:28px}
+.brief .bf{display:grid;grid-template-columns:11em minmax(0,1fr);gap:12px;align-items:start;padding:12px 0;border-bottom:1px solid var(--line)}
+.brief .bf:last-child{border-bottom:0}
+.brief .bf>label{font-weight:600;font-size:14px;padding-top:10px}
+.cost{font-family:Outfit,sans-serif;font-size:40px;font-weight:600;color:var(--acorn);line-height:1}
+details{border-top:1px solid var(--line);padding-top:12px;margin-top:16px}
+summary{cursor:pointer;font-weight:600;min-height:32px}
+pre{white-space:pre-wrap;font-size:13px;background:var(--panel);padding:12px;border-radius:10px;overflow-x:auto}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:16px;overflow-x:auto}
+.tabs button{flex:none;border:0;background:none;padding:10px 14px;cursor:pointer;font-weight:600;color:var(--muted);border-bottom:3px solid transparent;min-height:44px}
+.tabs button[aria-selected=true]{color:var(--ink);border-bottom-color:var(--oak)}
+.post{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px;align-items:start}
+.shot{position:relative;border-radius:14px;overflow:hidden;background:var(--panel)}
+.shot svg{display:block;width:100%;height:100%}
+.shot .ratio{position:absolute;top:10px;left:10px;background:rgba(0,0,0,.6);color:#fff;font-size:12px;padding:2px 8px;border-radius:6px}
+.busy{opacity:.35;transition:opacity .2s}
+.count{font-size:13px;text-align:right;margin-top:4px}
+.count.over{color:var(--danger);font-weight:600}
+.hash{display:inline-flex;align-items:center;gap:4px;background:var(--panel);border-radius:999px;padding:4px 6px 4px 12px;font-size:14px}
+.hash button{border:0;background:none;cursor:pointer;width:28px;height:28px;border-radius:99px;color:var(--muted)}
+.okbar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;background:var(--leaf);border-radius:12px;padding:14px 16px;margin-top:16px}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#15201a;color:#e7eee9;padding:12px 18px;border-radius:12px;font-size:14px;max-width:min(520px,calc(100vw - 32px));box-shadow:0 6px 24px rgba(0,0,0,.25);z-index:9}
+.gen{display:grid;place-items:center;gap:16px;min-height:50vh;text-align:center}
+.bar{width:min(360px,80vw);height:10px;border-radius:99px;background:var(--line);overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:var(--oak);animation:fill 1.6s ease-out forwards}
+@keyframes fill{to{width:100%}}
+@media(prefers-reduced-motion:reduce){.bar i{animation:none;width:100%}.busy{transition:none}}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
+th{font-size:13px;color:var(--muted);font-weight:600}
+td.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.capin{width:90px}
+.swatches{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.sw{width:40px;height:40px;border-radius:10px;border:1px solid var(--line)}
+@media(max-width:860px){.grid2,.post,.grid2.l{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){
+ .top{gap:8px}.spend .meter{display:none}
+ nav.main{order:3;flex-basis:100%}
+ .modes{grid-template-columns:minmax(0,1fr)}
+ .brief .bf{grid-template-columns:minmax(0,1fr);gap:4px}.brief .bf>label{padding-top:0}
+ .slider{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.slider input{grid-column:1/-1;grid-row:2}
+ .item{grid-template-columns:44px minmax(0,1fr)}.item .status{grid-column:2;justify-self:start}.thumb{width:44px;height:44px}
+ .stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:4px 0}.stack td::before{content:attr(data-l);color:var(--muted);font-size:13px}
+}
+</style>
+</head>
+<body>
+<div class="proto" role="region" aria-label="Prototype controls">
+ <b>MadAcorns mocks</b><small>Clickable prototype. All names, posts and numbers are sample content.</small>
+ <div class="jump" id="jump"></div>
+ <label class="tog"><input type="checkbox" id="shownotes" checked> Design notes</label>
+</div>
+<div id="app"></div>
+<div id="toast" class="toast" hidden role="status"></div>
+<script>
+{
+const app=document.getElementById('app');
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const money=n=>'$'+n.toFixed(2);
+const ACORN='<svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 4v4" stroke="#6b3d14" stroke-width="2.4" stroke-linecap="round"/><path d="M5 13c0-4 5-6 11-6s11 2 11 6v1H5z" fill="#6b3d14"/><path d="M7 14h18c0 8-4 14-9 14S7 22 7 14z" fill="#c9792f"/><path d="M11 16c0 5 2 9 5 10" stroke="#e9ad6a" stroke-width="2" fill="none" stroke-linecap="round"/></svg>';
+
+const SCREENS=[['sign-in','Sign in'],['workspaces','Pick workspace'],['home','What\'s on your mind'],['ideas','Pick an idea'],['brand','Handles and voice'],['settings','Workspace settings'],['ask','Shape the post'],['brief','Check the brief'],['draft','Review the draft'],['history','History'],['admin','Admin']];
+const WS=[
+ {id:'dave',name:'Dave',sub:'Personal: garden, cooking, family',color:'#2d6a3e',init:'D',spent:4.2,cap:20,posts:14,handles:[{id:'h1',h:'@dave.grows',p:'Instagram'},{id:'h2',h:'@dave.grows',p:'Threads'},{id:'h3',h:'Dave (personal page)',p:'Facebook'}]},
+ {id:'sauce',name:'Backyard Heat',sub:'Hot sauce side project',color:'#b3471e',init:'BH',spent:1.35,cap:10,posts:5,handles:[{id:'h4',h:'@backyardheat',p:'Instagram'},{id:'h5',h:'@backyardheat',p:'TikTok'}]}
+];
+const PLATS=['Instagram','Threads','Facebook','TikTok','X','Pinterest','Bluesky','YouTube Shorts','LinkedIn'];
+const hById=id=>WS.flatMap(w=>w.handles).find(h=>h.id===id);
+const handlesOf=ids=>ids.map(hById).filter(Boolean);
+const hLabel=h=>h.h+' · '+h.p;
+const TONES=['Funny','Irreverent','Sarcastic','Informative','Heartfelt','Inspiring','Nostalgic','Calm','Excited','Matter-of-fact'];
+const GOALS=['Get noticed','Start a conversation','Send people to a link','Sell or sign up','Build community','Share know-how','Just for fun'];
+const Q={
+ handles:{q:'Which accounts is this for?',hint:"Pick one or more handles. Each gets an image sized for its platform and its own caption.",type:'handles'},
+ tone:{q:'What tone?',hint:'Pick one or more, or add your own word. This is for this post only.',type:'tone'},
+ type:{q:'What kind of post?',hint:'Decides what gets made: an image, a carousel or just text.',type:'one',opts:['Single image','Carousel','Text post','Quote or stat card','Story','Meme','Pin'],later:['Short video'],sug:'Single image'},
+ style:{q:'What should it look like?',hint:'Your own photo beats a generated one, so you can add it on the next screen.',type:'one',opts:['Photo-real','Illustration','3D','Phone-camera style','Minimal type','Brand template'],sug:'Phone-camera style'},
+ details:{q:'Anything else?',hint:'All optional. Skip straight to the brief if nothing comes to mind.',type:'details'}
+};
+const ORDER={full:['handles','tone','type','style','details']};
+const IDEAS=[
+ {t:'The first taste test',hook:'12 peppers, 1 blender, 0 regrets.',why:'A reaction moment people relate to. Your note and kitchen photo already tell the story.',src:'From your note and photo'},
+ {t:'Garden to bottle',hook:'From garden bed to bottle in one afternoon.',why:'Before-and-after is easy to shoot and does well on Instagram.',src:'From your photo'},
+ {t:'Rate my heat',hook:'How hot is too hot? Three batches, ranked.',why:'Asks a question, so people answer in the comments. Same format as the TikTok you screenshotted.',src:'From your screenshot'},
+ {t:'Lesson learned',hook:'Batch one lesson: wear gloves. Trust me.',why:'Self-deprecating, which matches how your past posts sound.',src:'From your past posts'},
+ {t:'Homemade gift',hook:"This year everyone's getting hot sauce.",why:"It's December. Homemade gifts are timely, and it gives the post a reason to exist now.",src:'From the season'},
+ {t:'Recipe on a card',hook:'My 4-ingredient hot sauce, on one card.',why:'People save recipe cards. The article you linked has the method.',src:'From your link'},
+ {t:'Pepper of the week',hook:'Meet the habanero: small, orange, rude.',why:'Could become a weekly series, so you are never stuck for a post.',src:'From the season and your past posts'},
+ {t:'The neighbor taste panel',hook:'I made the neighbors try it. Reactions below.',why:'Faces and reactions get more comments than a product shot.',src:'From your note'}
+];
+const INSPIRE=[4,6,3,1,7];
+const LIMITS={Instagram:2200,Threads:500,Facebook:5000,TikTok:2200,X:280,Pinterest:500,Bluesky:300,'YouTube Shorts':100,LinkedIn:3000};
+const RATIO={Instagram:[4,5],Threads:[4,5],Facebook:[1,1],X:[16,9],Pinterest:[2,3],Bluesky:[1,1],TikTok:[9,16],'YouTube Shorts':[9,16],LinkedIn:[1,1]};
+const HIST=[
+ {t:'Homemade hot sauce, batch one',h:['@dave.grows · Instagram','@dave.grows · Threads'],d:'Today',c:.11,s:'Draft',hue:22,open:true},
+ {t:'Tomato harvest carousel',h:['@dave.grows · Instagram'],d:'Nov 28',c:.19,s:'Approved',hue:4},
+ {t:'Thanksgiving table tip',h:['Dave (personal page) · Facebook'],d:'Nov 26',c:.05,s:'Approved',hue:38},
+ {t:'Pepper myths, busted',h:['@dave.grows · Threads'],d:'Nov 21',c:.03,s:'Approved',hue:110},
+ {t:'Raised bed before and after',h:['@dave.grows · Instagram'],d:'Nov 14',c:.09,s:'Approved',hue:95},
+ {t:'Fall planting checklist',h:['Dave (personal page) · Facebook'],d:'Nov 9',c:.06,s:'Draft',hue:48}
+];
+const CAPS=[
+ {Instagram:"12 peppers. 1 blender. 0 regrets.\n\nThe garden finally gave up its last habaneros, so batch one of Backyard Heat happened this afternoon. Roasted, blended, strained, bottled. My eyes are still watering.\n\nVerdict: fruity first, then it sneaks up on you.\n\nHow hot do you go? Mild, medium, or call-the-fire-department?",
+  short:"12 peppers. 1 blender. 0 regrets. Batch one of homemade hot sauce is bottled: fruity first, then it sneaks up on you. How hot do you go?"},
+ {Instagram:"From garden bed to bottle in one afternoon.\n\nIn August these were knee-high pepper plants. Today they're six bottles of hot sauce lined up on the counter.\n\nNothing fancy: roast, blend, a splash of vinegar, strain. The garden did the hard part.\n\nComment \"recipe\" and I'll send the steps.",
+  short:"In August: knee-high pepper plants. Today: six bottles of homemade hot sauce. The garden did the hard part. Want the recipe?"}
+];
+const TAGS=['#hotsauce','#homegrown','#gardentotable','#homecooking','#peppers'];
+
+const st={sent:false,email:'dave@example.com',ws:'dave',mode:'full',idea:'First batch of hot sauce from the garden peppers',step:0,
+ ans:{goal:'',handles:['h1','h2'],tone:['Funny'],takeaway:'',type:'Single image',concept:'Behind the scenes',hook:'',style:'Photo-real',must:'Habaneros from our own garden. Batch one.',cta:'Ask a question',when:'',photo:'',variations:2},
+ ideas:false,sugg:{},mind:'Finally used the last of the garden peppers. Made hot sauce. Kitchen still smells like fire.',insp:[{k:'img',n:'kitchen-peppers.jpg',hue:22},{k:'img',n:'Screenshot of a TikTok I liked',hue:300},{k:'link',n:'seriouseats.com/hot-sauce-guide',ok:true}],ideaOff:0,inspire:false,remix:-1,remixed:{},pick:0,ctone:[],tab:'h1',ph:'h1',hf:'All',variant:0,cap:{},tags:[...TAGS],alt:'Glass bottle of orange hot sauce on a wooden board, surrounded by fresh red and orange peppers.',ai:true,approved:false,seed:0,busy:'',filter:'All',q:'',open:-1,
+ prof:{h1:{learned:'Short and jokey, a little self-deprecating. Mostly garden and cooking. Uses 1 or 2 emojis and 3 to 5 hashtags. Often ends with a question.',kept:9,tone:['Funny'],aud:'',avoid:['#blessed'],ex:''},
+  h2:{learned:'Chattier and shorter than Instagram. One thought per post.',kept:4,tone:[],aud:'',avoid:[],ex:''},
+  h3:{learned:'',kept:0,tone:[],aud:'',avoid:[],ex:''},
+  h4:{learned:'Loud and funny. Heat jokes, and always names the pepper.',kept:3,tone:['Funny','Irreverent'],aud:'',avoid:['mild'],ex:''},
+  h5:{learned:'',kept:0,tone:[],aud:'',avoid:[],ex:''}},
+ pay:{dave:'dave',sauce:'own',jen:'dave',sam:'dave'},keySaved:{sauce:'Dec 2'},keyProv:'OpenRouter',ownLimit:{sauce:''},
+ caps:{dave:20,sauce:10,jen:15,sam:10},invites:[{e:'sam@example.com',w:'Sam',s:'Invite sent Dec 1'}],models:{text:'Top text model',img:'Photoreal'}};
+const ws=()=>WS.find(w=>w.id===st.ws)||WS[0];
+
+const NOTES={
+'sign-in':['Invite-only. An email that was not invited gets the same "check your email" message, so nobody can test which emails are on the list.','No password and no sign-up link anywhere.'],
+'workspaces':['Shows only workspaces this person belongs to. Family members never see each other\'s.','Each card lists its handles and who pays for its AI: Dave\'s key with a cap, or the workspace\'s own key.','Skip this screen when the person has only one workspace.','Decided: as admin, Dave sees each workspace\'s spend only, never its posts.'],
+'home':['The app starts open-ended. People often don\'t know what to post yet, so nothing here is required: a half thought, a photo, a link, or nothing at all.','"I\'ve got nothing, inspire me" works with no input. It draws on the season and upcoming dates, the handle\'s past posts and ideas saved earlier.','Links to Instagram, TikTok, Facebook, X and Threads usually can\'t be read automatically: they need a login or block automated reading. Detect those links, keep them, and suggest a screenshot. Screenshots are the reliable path. Articles and blogs can usually be fetched and summarized; if one fails, say so plainly.','Reading photos and screenshots needs a vision-capable model. Give it its own row in the model config table.'],
+'ideas':['This is the heart of the app: the AI pitches 5 ideas, each with a hook, a one-line "why" and a tag saying what it came from.','On each idea: Use this, Remix (say what to change), and More like this. Below: a box to steer and "Show different ideas".','No goal or takeaway is needed to get here. Those are optional extras later.','Ideas the person did not use can be saved for later, so "inspire me" has more to draw on next time.'],
+'brand':['Structure: Workspace, then its social handles (for example @dave.grows on Instagram), then posts. Every post package is tagged to exactly one handle.','Profiles are optional and light. Personal users are not asked to describe a "voice" or an audience.','"Learn it from examples": paste past posts or links, or add screenshots, and the AI writes a short plain summary the person can edit.','The summary keeps building from the posts the person approves ("kept posts").','A default tone per handle is optional and only pre-selects chips. Who it\'s for, words to avoid and look are tucked under "More".','Handles are labels only. No platform logins and no direct posting.'],
+'settings':['Default: the workspace uses Dave\'s OpenRouter key, limited by the monthly cap Dave sets in Admin.','Option: the workspace pastes its own OpenRouter (or other OpenAI-compatible) key and pays its own costs. This matters most once video arrives.','The key is write-only: stored encrypted on the server, never shown again, only replaced or removed. Check it with one tiny test call before saving.','The gateway picks the key per workspace. Logging of model, tokens and cost works the same either way.','Workspace owner and Dave can change this.'],
+'ask':['The format questions come only after an idea is picked. 5 short screens, each with "Suggest for me"; "Skip to the brief" is always there.','Tone is chips, not sliders: pick one or more, or add your own word. It is chosen per post. A handle\'s default tone, if it has one, is pre-selected and marked.','Goal, takeaway, must-include facts and call to action are optional extras on the last screen.','Short video is shown but disabled with a "Later" tag, since video comes in a later phase.'],
+'brief':['Requirement: the brief is shown and editable before anything is generated. Editing here changes the same answers, so there is one source of truth.','People edit the brief, not the prompt. The prompt is shown read-only under "See the prompt" for the curious.','The brief carries the picked idea, the inspiration used, and each handle\'s learned style.','Estimated cost and who pays sit next to the button. With Dave\'s key, a post that would go over the cap is blocked. With an own key chosen but not saved, it asks for the key.'],
+'draft':['One tab per handle. Each caption follows that handle\'s learned style, is sized for its platform, and is tagged to that handle.','Redo the image or the caption alone, each with its cost. "Change the brief" goes back to the brief, never to a raw prompt.','Nothing posts from here: Approve, then download the package or copy the caption. Approving makes this a "kept post" that teaches the handle\'s style.'],
+'history':['Every post, with its brief, prompts and model versions one click away.','Search, and filter by status or handle. Open a draft to keep editing.'],
+'admin':['Dave only. Members never see this tab.','Admin shows spend, caps and key type per workspace, never posts (decided by Dave).','The Pays column shows each workspace\'s key. Caps only apply to workspaces on Dave\'s key.','Caps are per workspace per month. Generation stops cleanly at the cap with a clear message.','Invites go to an email plus a workspace. Model picks come from the model config table, so changing one is a setting, not code.']
+};
+
+const chipsHtml=(key,opts,many,later)=>{const v=st.ans[key];return '<div class="chips" role="group">'+opts.map(o=>{const on=many?v.includes(o):v===o;return `<button class="chip" data-act="${many?'pickm':'pick'}" data-k="${key}" data-v="${esc(o)}" aria-pressed="${on}">${esc(o)}${st.sugg[key]===o?' <span class="tag">Suggested</span>':''}</button>`}).join('')+(later||[]).map(o=>`<button class="chip" disabled>${esc(o)} <span class="tag">Later</span></button>`).join('')+'</div>'};
+const header=cur=>{const w=ws();const pct=Math.min(100,w.spent/st.caps[w.id]*100);return `<header class="top"><a class="logo" href="#home">${ACORN}MadAcorns</a>
+<button class="wsbtn" data-act="go" data-v="workspaces" aria-label="Switch workspace, current ${esc(w.name)}"><span class="av" style="background:${w.color}">${w.init}</span><span>${esc(w.name)}</span><span class="muted" aria-hidden="true">▾</span></button>
+<nav class="main" aria-label="Main">${[['home','New post'],['history','History'],['brand','Handles'],['settings','Settings'],['admin','Admin']].map(([r,l])=>`<button data-act="go" data-v="${r}" aria-current="${cur===r||(r==='home'&&['ideas','ask','brief','draft'].includes(cur))}">${l}${r==='admin'?' <span class="tag">Dave only</span>':''}</button>`).join('')}</nav>
+<div class="spend" title="Spent this month">${st.pay[w.id]==='own'?`Own key · ${money(w.spent)} this month`:`<span class="meter"><i style="width:${pct}%"></i></span>${money(w.spent)} of ${money(st.caps[w.id])}`}</div></header>`};
+const handleChips=()=>'<div class="chips" role="group">'+ws().handles.map(h=>`<button class="chip" data-act="pickm" data-k="handles" data-v="${h.id}" aria-pressed="${st.ans.handles.includes(h.id)}">${esc(h.h)} <span class="muted small">${esc(h.p)}</span></button>`).join('')+`<button class="chip" data-act="go" data-v="brand">+ Add a handle</button></div>`;
+const thumb=(hue,s=56)=>`<svg class="thumb" viewBox="0 0 56 56" aria-hidden="true"><rect width="56" height="56" fill="hsl(${hue} 70% 55%)"/><circle cx="40" cy="16" r="10" fill="hsl(${hue} 80% 75%)"/><path d="M0 44 Q20 30 56 40 V56 H0z" fill="hsl(${hue} 55% 35%)"/></svg>`;
+const sauceArt=(v,seed)=>{const hue=v?95:22;const h=(hue+seed*18)%360;return `<svg viewBox="0 0 400 500" preserveAspectRatio="xMidYMid slice" role="img" aria-label="${esc(st.alt)}">
+<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="hsl(${h} 75% 88%)"/><stop offset="1" stop-color="hsl(${h} 60% 70%)"/></linearGradient>
+<linearGradient id="sc" x1="0" x2="1"><stop offset="0" stop-color="hsl(${h} 90% 45%)"/><stop offset="1" stop-color="hsl(${h+8} 95% 58%)"/></linearGradient></defs>
+<rect width="400" height="500" fill="url(#bg)"/><rect y="350" width="400" height="150" fill="hsl(28 45% 45%)"/><rect y="350" width="400" height="10" fill="hsl(28 45% 58%)"/>
+<ellipse cx="200" cy="392" rx="80" ry="12" fill="rgba(0,0,0,.18)"/>
+<rect x="183" y="110" width="34" height="40" rx="6" fill="#2a2a2a"/><path d="M188 150h24v30c22 10 34 30 34 60v130c0 10-8 18-18 18h-56c-10 0-18-8-18-18V240c0-30 12-50 34-60z" fill="url(#sc)"/>
+<path d="M170 250v110" stroke="rgba(255,255,255,.45)" stroke-width="8" stroke-linecap="round"/>
+<rect x="160" y="260" width="80" height="60" rx="8" fill="#fff8ee"/><text x="200" y="287" text-anchor="middle" font-family="Outfit,sans-serif" font-size="15" font-weight="700" fill="#6b3d14">BACKYARD</text><text x="200" y="306" text-anchor="middle" font-family="Outfit,sans-serif" font-size="15" font-weight="700" fill="hsl(${h} 80% 40%)">HEAT</text>
+${[[70,380,-20],[110,395,15],[300,385,25],[335,370,-10],[260,405,5]].map(([x,y,r],i)=>`<g transform="translate(${x} ${y}) rotate(${r})"><path d="M0 0c18-6 40 0 52 14-16 6-38 6-52-14z" fill="hsl(${(v?100:i%2?8:28)} 85% ${45+i*3}%)"/><path d="M0 0c-4-6-2-12 4-14" stroke="#2f6b2f" stroke-width="4" fill="none" stroke-linecap="round"/></g>`).join('')}
+</svg>`};
+
+const V={};
+V['sign-in']=()=>`<div class="signin"><form class="card" id="signform" novalidate>
+<div class="logo" style="margin-bottom:20px">${ACORN}MadAcorns</div>
+${st.sent?`<h1 style="font-size:28px">Check your email</h1><p class="muted" style="margin:10px 0 20px">If <b>${esc(st.email)}</b> is on the invite list, a sign-in link is on its way. It works once and expires in an hour.</p>
+<div class="row"><button type="button" class="btn pri" data-act="go" data-v="workspaces">Open the link (prototype)</button><button type="button" class="btn ghost" data-act="resend">Use a different email</button></div>`
+:`<h1 style="font-size:28px">Sign in</h1><p class="muted" style="margin:10px 0 20px">We'll email you a link. No password needed.</p>
+<div class="field"><label class="f" for="email">Email</label><input type="email" id="email" data-bind="email" value="${esc(st.email)}" autocomplete="email"></div>
+<button class="btn pri" style="width:100%">Email me a sign-in link</button><p class="small muted" style="margin-top:14px">MadAcorns is invite-only. Ask Dave if you need access.</p>`}
+</form></div>`;
+V.workspaces=()=>`<main><div class="row spread"><div><h1>Which workspace?</h1><p class="muted" style="margin-top:8px">Each workspace has its own handles, posts and AI budget.</p></div></div>
+<div class="wsgrid">${WS.map(w=>`<button class="card ws" data-act="ws" data-v="${w.id}"><div class="row"><span class="av" style="background:${w.color};width:44px;height:44px;font-size:16px">${w.init}</span><div><h2 style="font-size:20px">${esc(w.name)}</h2><p class="small muted">${esc(w.sub)}</p></div></div>
+<p class="small">${w.handles.map(h=>esc(hLabel(h))).join('<br>')}</p><div class="small">${st.pay[w.id]==='own'?`<div class="row spread"><span>${w.posts} posts</span><span>Own AI key · ${money(w.spent)} this month</span></div>`:`<div class="row spread"><span>${w.posts} posts</span><span>${money(w.spent)} of ${money(st.caps[w.id])} this month</span></div><div class="meter" style="width:100%;margin-top:6px"><i style="width:${w.spent/st.caps[w.id]*100}%"></i></div>`}</div></button>`).join('')}</div></main>`;
+V.home=()=>`${header('home')}<main><div class="grid2"><div class="idea"><h1>What's on your mind?</h1><p class="muted">Half a thought is fine. Add a photo, a screenshot or a link if something inspired you. Or add nothing at all.</p>
+<label class="vh" for="mind">What's on your mind</label><textarea id="mind" data-bind="mind" placeholder="Something that happened, something you saw, something you want to share…">${esc(st.mind)}</textarea>
+<div class="panel" style="padding:16px"><h3>Inspiration <span class="muted small">(optional)</span></h3>
+<div class="insp">${st.insp.map((x,i)=>`<div class="ins">${x.k==='img'?thumb(x.hue):'<span class="lk" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></svg></span>'}<span><span class="small">${esc(x.n)}</span>${x.k==='link'&&!x.ok?`<br><span class="warn">This site usually can't be read automatically. Add a screenshot of the post instead.</span>`:''}</span><button class="btn ghost sm" data-act="rmins" data-v="${i}" aria-label="Remove ${esc(x.n)}">✕</button></div>`).join('')}</div>
+<div class="row"><label class="btn sm" for="up">Add photos or screenshots</label><input type="file" id="up" class="vh" accept="image/*" multiple></div>
+<div class="row" style="margin-top:10px"><label class="vh" for="lnk">Paste a link</label><input type="text" id="lnk" placeholder="Paste a link to a post or web page" style="flex:1 1 220px"><button class="btn sm" data-act="addlink">Add link</button></div>
+<p class="small muted" style="margin-top:8px">Articles and blogs work best. Instagram and TikTok links usually can't be read, so a screenshot is the safer bet.</p></div>
+<div class="row"><button class="btn pri" data-act="getideas">Show me ideas</button><button class="btn" data-act="inspire">I've got nothing, inspire me</button></div></div>
+<aside class="panel"><div class="row spread"><h2>Recent posts</h2><button class="btn ghost sm" data-act="go" data-v="history">See all</button></div>
+<div style="display:grid;gap:12px;margin-top:12px">${HIST.slice(0,4).map((h,i)=>`<button class="item" style="border:0;background:none;padding:4px 0" data-act="hist" data-v="${i}">${thumb(h.hue)}<span><b>${esc(h.t)}</b><br><span class="small muted">${esc(h.h.join(', '))} · ${h.d}</span></span><span class="status ${h.s==='Draft'?'st-draft':'st-ok'}">${h.s}</span></button>`).join('')}</div></aside></div></main>`;
+V.ideas=()=>{const ids=st.inspire?INSPIRE:[0,1,2,3,4,5,6,7].map(i=>(i+st.ideaOff)%8).slice(0,5);const nImg=st.insp.filter(x=>x.k==='img').length,nLk=st.insp.filter(x=>x.k==='link').length;
+return `${header('ideas')}<main><div class="row spread"><div><h1>${st.inspire?'A few ideas to get you going':'Ideas from what you shared'}</h1><p class="muted" style="margin-top:8px">${st.inspire?'Based on the season, upcoming dates and your past posts.':`Based on your note, ${nImg} image${nImg===1?'':'s'} and ${nLk} link${nLk===1?'':'s'}.`} Pick one, remix it, or ask for different ones.</p></div><button class="btn ghost" data-act="go" data-v="home">Change what I shared</button></div>
+<div class="ideas5">${ids.map(i=>{const d=IDEAS[i];return `<article class="card"><span class="tag src">${esc(st.inspire&&i!==3&&i!==6?'From the season':d.src)}</span><h3>${esc(d.t)}</h3><p class="hook">"${esc(d.hook)}"</p><p class="small muted">${esc(d.why)}</p>${st.remixed[i]?`<p class="small"><b>Remixed:</b> ${esc(st.remixed[i])}</p>`:''}
+<div class="row"><button class="btn pri sm" data-act="use" data-v="${i}">Use this</button><button class="btn sm" data-act="remix" data-v="${i}">Remix</button><button class="btn ghost sm" data-act="morelike" data-v="${i}">More like this</button></div>
+${st.remix===i?`<div class="row"><label class="vh" for="rx">What would you change?</label><input type="text" id="rx" placeholder="For example: make it about my dad's recipe" style="flex:1 1 200px"><button class="btn sm" data-act="dorx" data-v="${i}">Remix</button></div>`:''}</article>`}).join('')}
+<div class="card" style="background:var(--panel);border-style:dashed"><h3>Not quite?</h3><label class="f" for="steer">Steer the ideas</label><input type="text" id="steer" placeholder="For example: funnier, about the neighbors, no recipes"><button class="btn" data-act="diff">Show different ideas</button></div></div></main>`};
+V.brand=()=>{const w=ws();let H=w.handles.find(h=>h.id===st.ph)||w.handles[0];st.ph=H.id;const b=st.prof[H.id];
+return `${header('brand')}<main><h1>Handles</h1><p class="muted" style="margin:8px 0 24px">The accounts ${esc(w.name)} makes posts for. Nothing here is required: MadAcorns picks up each handle's style from the posts you keep.</p>
+<div class="grid2 l"><aside class="panel"><h3>Handles</h3><div style="display:grid;gap:8px;margin:12px 0 24px">${w.handles.map(h=>`<button class="card mode" style="padding:12px" data-act="ph" data-v="${h.id}" aria-pressed="${h.id===H.id}"><b>${esc(h.h)}</b><span class="small muted">${esc(h.p)}</span></button>`).join('')}</div>
+<h3>Add a handle</h3><div class="field" style="margin-top:10px"><label class="f" for="np">Platform</label><select id="np">${PLATS.map(p=>`<option>${p}</option>`).join('')}</select></div>
+<div class="field"><label class="f" for="nh">Handle or page name</label><input type="text" id="nh" placeholder="@yourname"></div>
+<button class="btn sm" data-act="addh">Add handle</button><p class="small muted" style="margin-top:12px">A label for tagging posts. MadAcorns never signs in to your accounts or posts for you.</p></aside>
+<div class="card"><h2>${esc(H.h)}</h2><p class="small muted">${esc(H.p)}</p>
+<h3 style="margin:20px 0 8px">What MadAcorns has picked up</h3>${b.learned?`<label class="vh" for="lrn">Learned style</label><textarea id="lrn" data-bind="prof.${H.id}.learned" style="min-height:70px">${esc(b.learned)}</textarea><p class="small muted">From ${b.kept} post${b.kept===1?'':'s'} you kept${b.ex?' and your examples':''}. It updates as you keep more. Fix anything that's off.</p>`:`<p class="small">Nothing yet, and that's fine. It learns from the posts you keep, or from a few examples below.</p>`}
+<h3 style="margin:24px 0 8px">Learn it from examples <span class="muted small">(optional)</span></h3><p class="small muted" style="margin-bottom:8px">Paste a few past posts or links to them, or add screenshots. Instagram and TikTok links usually can't be read, so screenshots work better.</p>
+<label class="vh" for="exin">Examples</label><textarea id="exin" data-bind="prof.${H.id}.ex" placeholder="Paste past posts or links, one per line">${esc(b.ex)}</textarea>
+<div class="row" style="margin-top:8px"><label class="btn sm" for="exup">Add screenshots</label><input type="file" id="exup" class="vh" accept="image/*" multiple><button class="btn pri sm" data-act="learn">Learn from these</button></div>
+<h3 style="margin:24px 0 8px">Default tone <span class="muted small">(optional)</span></h3><p class="small muted" style="margin-bottom:8px">Pre-selected on new posts. You can always change it per post.</p>
+<div class="chips">${TONES.map(t=>`<button class="chip" data-act="deftone" data-v="${t}" aria-pressed="${b.tone.includes(t)}">${t}</button>`).join('')}</div>
+<details><summary>More (optional): who it's for, words to avoid, look</summary>
+<div class="field" style="margin-top:12px"><label class="f" for="aud">Who it's for</label><input type="text" id="aud" data-bind="prof.${H.id}.aud" value="${esc(b.aud)}" placeholder="For example: friends, family and other gardeners"></div>
+<div class="field"><label class="f" for="avoidin">Words to avoid</label><div class="chips" style="margin-bottom:8px">${b.avoid.map((a,i)=>`<span class="hash">${esc(a)}<button data-act="unavoid" data-v="${i}" aria-label="Remove ${esc(a)}">✕</button></span>`).join('')}</div>
+<div class="row"><input type="text" id="avoidin" placeholder="Add a word" style="flex:1 1 200px"><button class="btn sm" data-act="avoid">Add</button></div></div>
+<div class="field"><span class="f">Colors</span><div class="swatches">${(H.id==='h4'||H.id==='h5'?['#b3471e','#f2a33a','#1d1d1d','#fff4e6']:['#2d6a3e','#c9792f','#f6efe4','#15201a']).map(c=>`<span class="sw" style="background:${c}" title="${c}"></span>`).join('')}<button class="btn sm">+ Color</button></div></div>
+<div class="field"><label class="f" for="logo">Logo or profile picture</label><input type="file" id="logo" accept="image/*"></div></details></div></div></main>`};
+V.settings=()=>{const w=ws(),own=st.pay[w.id]==='own',saved=st.keySaved[w.id];
+return `${header('settings')}<main><h1>Workspace settings</h1><p class="muted" style="margin:8px 0 24px">${esc(w.name)}</p>
+<div class="grid2"><div class="card"><h2>Who pays for AI</h2><p class="small muted" style="margin-top:6px">Text and images cost cents. Video, when it arrives, can cost a few dollars a clip, so a busy workspace may want its own key.</p>
+<div style="display:grid;gap:12px;margin-top:16px" role="group" aria-label="Who pays">
+<button class="card mode" data-act="pay" data-v="dave" aria-pressed="${!own}"><b>Dave's key</b><span class="small muted">Nothing to set up. Limited to the ${money(st.caps[w.id])} a month Dave sets; making posts pauses at the cap until next month.</span></button>
+<button class="card mode" data-act="pay" data-v="own" aria-pressed="${own}"><b>Your own key</b><span class="small muted">You pay your AI provider directly, and Dave's cap no longer applies.</span></button></div>
+${own?`<div class="keybox">${saved?`<p><b>A key is saved</b> <span class="muted small">(added ${esc(saved)})</span></p><p class="small muted" style="margin:4px 0 12px">For safety it is never shown again. You can replace it or remove it.</p><div class="row"><button class="btn sm" data-act="keyrep">Replace key</button><button class="btn sm ghost" data-act="keyrm" style="color:var(--danger)">Remove key</button></div>`
+:`<div class="field"><label class="f" for="kp">Provider</label><select id="kp" data-bind="keyProv"><option ${st.keyProv==='OpenRouter'?'selected':''}>OpenRouter</option><option ${st.keyProv!=='OpenRouter'?'selected':''}>Other OpenAI-compatible service</option></select></div>
+${st.keyProv!=='OpenRouter'?`<div class="field"><label class="f" for="ku">Service address</label><input type="text" id="ku" placeholder="https://api.example.com/v1"></div>`:''}
+<div class="field"><label class="f" for="kk">API key</label><input type="password" id="kk" autocomplete="off" placeholder="Paste your key"><p class="small muted" style="margin-top:4px">We check it with one tiny test call, then store it encrypted. It is never shown again.</p></div>
+<button class="btn pri" data-act="keysave">Check and save key</button>`}
+<div class="field" style="margin-top:20px"><label class="f" for="ol">Your own monthly limit (optional)</label><div class="row"><span>$</span><input type="number" id="ol" min="0" style="width:120px" data-bind="ownLimit.${w.id}" value="${esc(st.ownLimit[w.id]||'')}" placeholder="None"></div></div></div>`:''}</div>
+<aside class="panel"><h3>This month</h3><p class="cost" style="margin:8px 0">${money(w.spent)}</p><p class="small">${own?'Billed to this workspace\'s own key.':`Of a ${money(st.caps[w.id])} cap on Dave's key.`}</p>
+<h3 style="margin-top:24px">People</h3><p class="small" style="margin-top:6px">${w.id==='dave'||w.id==='sauce'?'Dave (owner)':''}</p><p class="small muted" style="margin-top:12px">Only Dave can invite people or change caps, from Admin.</p></aside></div></main>`};
+const toneChips=()=>{const dflt=new Set(handlesOf(st.ans.handles).flatMap(h=>st.prof[h.id].tone));return '<div class="chips" role="group">'+[...TONES,...st.ctone].map(t=>`<button class="chip" data-act="pickm" data-k="tone" data-v="${esc(t)}" aria-pressed="${st.ans.tone.includes(t)}">${esc(t)}${dflt.has(t)?' <span class="tag">Default</span>':''}</button>`).join('')+'</div>'};
+V.ask=()=>{const ord=ORDER.full;const k=ord[st.step];const q=Q[k];const a=st.ans;const d=IDEAS[st.pick];let body='';
+ if(q.type==='one')body=chipsHtml(k,q.opts,false,q.later);
+ else if(q.type==='handles')body=handleChips();
+ else if(q.type==='tone')body=toneChips()+`<div class="row" style="margin-top:16px"><label class="vh" for="ct">Your own word</label><input type="text" id="ct" placeholder="Your own word, like dry or cheeky" style="flex:1 1 220px"><button class="btn sm" data-act="addtone">Add</button></div>`;
+ else body=`<div class="field"><span class="f">Goal</span>${chipsHtml('goal',GOALS,false)}</div>
+<div class="field"><label class="f" for="tk">The one thing people should take away</label><input type="text" id="tk" data-bind="ans.takeaway" value="${esc(a.takeaway)}" placeholder="Leave blank and the idea decides"></div>
+<div class="field"><label class="f" for="must">Must-include facts, offer, link or hashtags</label><input type="text" id="must" data-bind="ans.must" value="${esc(a.must)}"></div>
+<div class="field"><span class="f">Call to action</span>${chipsHtml('cta',['Ask a question','Link in bio','Save this','Comment for the recipe'],false)}</div>
+<div class="field"><label class="f" for="when">Timing or occasion</label><input type="text" id="when" data-bind="ans.when" value="${esc(a.when)}" placeholder="For example: game day, Mother's Day, this weekend"></div>
+<div class="field"><label class="f" for="photo">Use your own photo</label><input type="file" id="photo" accept="image/*"></div>
+<div class="field"><span class="f">How many versions?</span><div class="row"><button class="btn sm" data-act="var" data-v="-1" aria-label="Fewer">−</button><b style="min-width:2ch;text-align:center">${a.variations}</b><button class="btn sm" data-act="var" data-v="1" aria-label="More">+</button><span class="small muted">Each version costs about ${money(.05)}</span></div></div>`;
+ return `${header('ask')}<main class="ask"><div class="picked"><span class="small muted">Your idea</span><b>${esc(d.t)}</b><span class="small">"${esc(a.hook||d.hook)}"</span><button class="btn ghost sm" data-act="go" data-v="ideas">Change</button></div>
+<div class="row spread"><span class="small muted">Shape the post · ${st.step+1} of ${ord.length}</span><button class="btn ghost sm" data-act="go" data-v="brief">Skip to the brief</button></div>
+<div class="steps" aria-hidden="true">${ord.map((_,i)=>`<i class="${i<=st.step?'on':''}"></i>`).join('')}</div>
+<h1>${q.q}</h1><p class="muted" style="margin-bottom:20px">${q.hint}</p>${body}
+<div class="foot"><button class="btn" data-act="back">Back</button><div class="row">${q.type!=='details'?'<button class="btn ghost" data-act="suggest">Suggest for me</button>':''}<button class="btn pri" data-act="next">${st.step===ord.length-1?'See the brief':'Next'}</button></div></div></main>`};
+V.brief=()=>{const a=st.ans,w=ws();const est=a.variations*.055;const left=st.caps[w.id]-w.spent;const own=st.pay[w.id]==='own';const nokey=own&&!st.keySaved[w.id];const block=nokey||(!own&&est>left);const nh=a.handles.length;
+ const f=(l,id,inner)=>`<div class="bf"><label for="${id}">${l}</label><div>${inner}</div></div>`;
+ return `${header('brief')}<main><div class="row spread"><div><h1>Check the brief</h1><p class="muted" style="margin-top:8px">This is what MadAcorns will make. Fix anything here; it's cheaper than fixing the post.</p></div></div>
+<div class="grid2" style="margin-top:24px"><div class="card brief">
+${f('Idea','b-hook',`<input type="text" id="b-hook" data-bind="ans.hook" value="${esc(a.hook||IDEAS[st.pick].hook)}"><p class="small muted" style="margin-top:4px">${esc(IDEAS[st.pick].t)}</p>`)}
+${f('Inspiration','b-insp',`<p class="small">${st.insp.length?st.insp.map(x=>esc(x.n)).join('<br>'):'None'}</p>`)}
+${f('Tone','b-tone',toneChips())}
+${f('Goal','b-goal',`<select id="b-goal" data-bind="ans.goal"><option value="">Not set</option>${GOALS.map(o=>`<option ${o===a.goal?'selected':''}>${o}</option>`).join('')}</select>`)}
+${f('Takeaway','b-tk',`<input type="text" id="b-tk" data-bind="ans.takeaway" value="${esc(a.takeaway)}" placeholder="Optional">`)}
+${f('Handles','b-pl',handleChips())}
+${f('Post type','b-type',`<select id="b-type" data-bind="ans.type">${Q.type.opts.map(o=>`<option ${o===a.type?'selected':''}>${o}</option>`).join('')}</select>`)}
+${f('Look','b-style',`<select id="b-style" data-bind="ans.style">${Q.style.opts.map(o=>`<option ${o===a.style?'selected':''}>${o}</option>`).join('')}</select>`)}
+${f('Must include','b-must',`<input type="text" id="b-must" data-bind="ans.must" value="${esc(a.must)}">`)}
+${f('Call to action','b-cta',`<input type="text" id="b-cta" data-bind="ans.cta" value="${esc(a.cta)}">`)}
+${f('From handles','b-prof',handlesOf(a.handles).map(h=>`<p class="small" style="margin-bottom:8px"><b>${esc(hLabel(h))}</b><br>${esc(st.prof[h.id].learned||'Nothing learned yet. Uses a plain, friendly style.')}</p>`).join(''))}
+<details><summary>See the prompt (read-only)</summary><pre>You write social posts for "${esc(w.name)}".
+${handlesOf(a.handles).map(h=>`For ${esc(hLabel(h))}: style "${esc(st.prof[h.id].learned||'plain and friendly')}"${st.prof[h.id].avoid.length?`, never use: ${esc(st.prof[h.id].avoid.join(', '))}`:''}`).join('\n')}
+Idea: ${esc(IDEAS[st.pick].t)}. Inspiration: ${esc(st.insp.map(x=>x.n).join('; ')||'none')}. Note: ${esc(st.mind)}
+Tone: ${esc(a.tone.join(', '))}.${a.goal?` Goal: ${esc(a.goal)}.`:''}${a.takeaway?` Takeaway: ${esc(a.takeaway)}.`:''}
+Format: ${esc(a.type)}, one package per handle. Hook: ${esc(a.hook||IDEAS[st.pick].hook)}
+Must include: ${esc(a.must)}.
+Write ${a.variations} versions. Respect each platform's caption limit.</pre></details></div>
+<aside class="panel"><p class="small muted">Estimated cost</p><p class="cost">about ${money(est)}</p><p class="small" style="margin:8px 0 16px">${a.variations} version${a.variations>1?'s':''} × (caption + 1 image), sized for ${nh} handle${nh>1?'s':''}.</p>
+<p class="small" style="margin-bottom:8px">Paid by: <b>${own?'this workspace\'s own key':'Dave\'s key'}</b></p>
+${own?'':`<div class="small"><div class="row spread"><span>${esc(w.name)} this month</span><span>${money(left)} left</span></div><div class="meter" style="width:100%;margin:6px 0 16px"><i style="width:${w.spent/st.caps[w.id]*100}%"></i></div></div>`}
+<button class="btn pri" style="width:100%;margin-top:8px" data-act="gen" ${block||!nh?'disabled':''}>Make ${a.variations>1?'the posts':'the post'}</button>
+${!nh?'<p class="small" style="color:var(--danger);margin-top:8px">Pick at least one handle.</p>':nokey?'<p class="small" style="color:var(--danger);margin-top:8px">This workspace is set to use its own key, but none is saved. <a href="#settings">Add it in Settings</a>.</p>':block?'<p class="small" style="color:var(--danger);margin-top:8px">This would go over the monthly budget. Ask Dave to raise the cap, or switch to your own key in Settings.</p>':''}
+<button class="btn ghost" style="width:100%;margin-top:8px" data-act="go" data-v="ask">Back to the questions</button></aside></div></main>`};
+V.gen=()=>`${header('brief')}<main class="gen"><div>${ACORN.replace(/28/g,'64')}</div><h2>Writing captions and making the image…</h2><div class="bar"><i></i></div><p class="small muted">Usually 20 to 40 seconds. You can leave this page; the draft lands in History.</p></main>`;
+V.draft=()=>{const a=st.ans;const hs=handlesOf(a.handles);const pl=hs.length?hs:[ws().handles[0]];if(!pl.some(h=>h.id===st.tab))st.tab=pl[0].id;const H=pl.find(h=>h.id===st.tab);const t=H.p;const lim=LIMITS[t]||2200;const key=st.variant+'|'+H.id;
+ if(st.cap[key]==null)st.cap[key]=(t==='Instagram'||t==='Facebook'?CAPS[st.variant].Instagram:CAPS[st.variant].short);
+ const [rw,rh]=RATIO[t]||[1,1];const len=st.cap[key].length;
+ return `${header('draft')}<main><div class="row spread"><div><h1>Review the draft</h1><p class="muted" style="margin-top:8px">${esc(a.hook||IDEAS[st.pick].hook)}</p></div>
+<div class="row" role="group" aria-label="Version">${Array.from({length:Math.max(1,Math.min(2,a.variations))},(_,i)=>`<button class="chip" data-act="variant" data-v="${i}" aria-pressed="${st.variant===i}">Version ${'AB'[i]}</button>`).join('')}</div></div>
+<div class="tabs" role="tablist" style="margin-top:20px">${pl.map(h=>`<button role="tab" aria-selected="${h.id===H.id}" data-act="tab" data-v="${h.id}">${esc(h.h)} <span class="small muted">${esc(h.p)}</span></button>`).join('')}</div>
+<div class="post"><div><div class="shot ${st.busy==='img'?'busy':''}" style="aspect-ratio:${rw}/${rh};max-height:620px">${sauceArt(st.variant,st.seed)}<span class="ratio">${rw}:${rh} for ${esc(t)}</span></div>
+<div class="row" style="margin-top:12px"><button class="btn sm" data-act="redo" data-v="img">Redo image · about ${money(.04)}</button><label class="row small"><input type="checkbox" data-act="ai" ${st.ai?'checked':''} style="width:20px;height:20px;accent-color:var(--oak)"> Label as AI-made when posted</label></div></div>
+<div><div class="field"><label class="f" for="cap">Caption</label><textarea id="cap" class="${st.busy==='cap'?'busy':''}" data-bind="cap" data-lim="${lim}" style="min-height:220px">${esc(st.cap[key])}</textarea><p class="count ${len>lim?'over':''}" id="cnt">${len} / ${lim.toLocaleString()} characters</p><p class="small muted">Tagged to ${esc(H.h)} on ${esc(t)}, written in that handle's voice.</p></div>
+<div class="field"><span class="f">Hashtags</span><div class="chips">${st.tags.map((h,i)=>`<span class="hash">${esc(h)}<button data-act="untag" data-v="${i}" aria-label="Remove ${esc(h)}">✕</button></span>`).join('')}</div></div>
+<div class="field"><label class="f" for="alt">Alt text</label><textarea id="alt" data-bind="alt" style="min-height:64px">${esc(st.alt)}</textarea></div>
+<div class="row"><button class="btn sm" data-act="redo" data-v="cap">Redo caption · about ${money(.01)}</button><button class="btn ghost sm" data-act="go" data-v="brief">Change the brief</button></div>
+${st.approved?`<div class="okbar"><b>Approved.</b><button class="btn pri sm" data-act="dl">Download package</button><button class="btn sm" data-act="copy">Copy caption</button></div>`:`<div class="row" style="margin-top:20px"><button class="btn pri" data-act="approve">Approve</button><span class="small muted">Nothing is posted. You download it and post it yourself.</span></div>`}
+</div></div></main>`};
+V.history=()=>{const rows=HIST.map((h,i)=>[h,i]).filter(([h])=>(st.filter==='All'||h.s===st.filter.replace('s',''))&&(st.hf==='All'||h.h.includes(st.hf))&&h.t.toLowerCase().includes(st.q.toLowerCase()));const hopts=[...new Set(HIST.flatMap(h=>h.h))];
+ return `${header('history')}<main><div class="row spread"><h1>History</h1><span class="muted small">${HIST.length} posts · ${money(HIST.reduce((s,h)=>s+h.c,0))} spent</span></div>
+<div class="row" style="margin:20px 0"><input type="text" id="hq" data-bind="q" value="${esc(st.q)}" placeholder="Search posts" aria-label="Search posts" style="flex:1 1 240px;max-width:360px"><div class="chips">${['All','Drafts','Approved'].map(f=>`<button class="chip" data-act="filter" data-v="${f}" aria-pressed="${st.filter===f}">${f}</button>`).join('')}</div><select data-bind="hf" aria-label="Filter by handle" style="width:auto"><option value="All">All handles</option>${hopts.map(o=>`<option ${o===st.hf?'selected':''}>${esc(o)}</option>`).join('')}</select></div>
+<div class="list" id="hl">${rows.length?rows.map(([h,i])=>`<button class="item" data-act="hist" data-v="${i}" aria-expanded="${st.open===i}">${thumb(h.hue)}<span><b>${esc(h.t)}</b><br><span class="small muted">${esc(h.h.join(', '))} · ${h.d} · ${money(h.c)}</span>${st.open===i?`<span class="small" style="display:block;margin-top:8px">Brief v2 · Angle: behind the scenes · Captions by the default text model, image by the photoreal model (from Admin settings) · 3 prompts saved</span>`:''}</span><span class="status ${h.s==='Draft'?'st-draft':'st-ok'}">${h.s}</span></button>`).join(''):'<p style="padding:20px" class="muted">No posts match. Try another word.</p>'}</div></main>`};
+V.admin=()=>{const rows=[...WS.map(w=>({id:w.id,n:w.name,m:'Dave',sp:w.spent,s:'Active'})),{id:'jen',n:'Jen',m:'Jen',sp:6.8,s:'Active'},{id:'sam',n:'Sam',m:'Sam',sp:0,s:'Invite pending'}];const tot=rows.reduce((s,r)=>s+r.sp,0);
+ return `${header('admin')}<main><div class="row spread"><div><h1>Admin</h1><p class="muted" style="margin-top:8px">Only you see this. Sign-up is off: only invited emails can get in.</p></div><span class="tag">${money(tot)} spent across all workspaces this month</span></div>
+<h2 style="margin:28px 0 12px">Workspaces and monthly caps</h2><div class="scroll"><table class="stack"><thead><tr><th>Workspace</th><th>People</th><th>Spent</th><th>Pays</th><th>Monthly cap</th><th>Status</th></tr></thead><tbody>
+${rows.map(r=>`<tr><td data-l="Workspace"><b>${esc(r.n)}</b></td><td data-l="People">${esc(r.m)}</td><td data-l="Spent" class="num">${money(r.sp)} <span class="meter" style="display:inline-block;width:60px;vertical-align:middle"><i style="width:${Math.min(100,r.sp/st.caps[r.id]*100)}%"></i></span></td><td data-l="Pays">${st.pay[r.id]==='own'?'Own key':'Dave\'s key'}</td><td data-l="Monthly cap" class="num">${st.pay[r.id]==='own'?'<span class="muted">Not needed</span>':`$ <input type="number" class="capin" min="0" step="1" value="${st.caps[r.id]}" data-bind="caps.${r.id}" aria-label="Monthly cap for ${esc(r.n)}">`}</td><td data-l="Status">${r.s}</td></tr>`).join('')}</tbody></table></div>
+<div class="grid2" style="margin-top:32px"><div class="card"><h2>Invite someone</h2><p class="small muted" style="margin:6px 0 16px">They get a sign-in link by email. Each person gets their own workspace on your key, with the cap you set above. They can switch to their own key later in Settings.</p>
+<div class="field"><label class="f" for="ie">Email</label><input type="email" id="ie" placeholder="name@example.com"></div>
+<div class="field"><label class="f" for="iw">Workspace</label><select id="iw"><option>New workspace for this person</option>${WS.map(w=>`<option>${esc(w.name)}</option>`).join('')}<option>Jen</option></select></div>
+<button class="btn pri" data-act="invite">Send invite</button>
+<div style="margin-top:16px">${st.invites.map(i=>`<p class="small row spread" style="padding:8px 0;border-top:1px solid var(--line)"><span>${esc(i.e)} → ${esc(i.w)}</span><span class="muted">${esc(i.s)}</span></p>`).join('')}</div></div>
+<div class="panel"><h2>Models</h2><p class="small muted" style="margin:6px 0 16px">Which model does each job. Changing one is a setting, not a code change.</p>
+<div class="field"><label class="f" for="mt">Ideas and captions</label><select id="mt" data-bind="models.text">${['Top text model','Budget text model'].map(o=>`<option ${o===st.models.text?'selected':''}>${o}</option>`).join('')}</select></div>
+<div class="field"><label class="f" for="mi">Images</label><select id="mi" data-bind="models.img">${['Photoreal','Images with text','Cheap drafts'].map(o=>`<option ${o===st.models.img?'selected':''}>${o}</option>`).join('')}</select></div>
+<div class="field"><label class="f" for="mv">Reading photos, screenshots and links</label><select id="mv"><option>Vision model</option><option>Budget vision model</option></select></div><p class="small muted">Names come from the model config table.</p></div></div></main>`};
+
+let toastT;
+const toast=m=>{const t=document.getElementById('toast');t.textContent=m;t.hidden=false;clearTimeout(toastT);toastT=setTimeout(()=>t.hidden=true,3200)};
+const route=()=>{const r=location.hash.slice(1);return V[r]&&r!=='gen'?r:'sign-in'};
+let gen=false;
+const render=()=>{const r=gen?'gen':route();app.innerHTML=V[r]()+(NOTES[r]?`<div class="note"><div><b>Design note for the build.</b><ul>${NOTES[r].map(n=>`<li>${esc(n)}</li>`).join('')}</ul></div></div>`:'');
+ document.getElementById('jump').innerHTML=SCREENS.map(([k,l])=>`<button data-act="go" data-v="${k}" aria-current="${k===route()}">${l}</button>`).join('');};
+const go=r=>{gen=false;if(location.hash==='#'+r)render();else location.hash=r;window.scrollTo(0,0)};
+const setPath=(p,v)=>{const ks=p.split('.');let o=st;for(let i=0;i<ks.length-1;i++)o=o[ks[i]];o[ks.at(-1)]=v};
+const A={
+ go:v=>go(v),resend:()=>{st.sent=false;render()},
+ ws:v=>{st.ws=v;const w=ws();st.ans.handles=w.handles.slice(0,2).map(h=>h.id);st.ph=w.handles[0].id;st.tab=w.handles[0].id;st.cap={};go('home')},
+ getideas:()=>{st.inspire=false;go('ideas')},inspire:()=>{st.inspire=true;go('ideas')},
+ rmins:v=>{st.insp.splice(+v,1);render()},
+ addlink:()=>{const u=document.getElementById('lnk').value.trim();if(!u){toast('Paste a link first.');return}const bad=/instagram\.|tiktok\.|facebook\.|fb\.|x\.com|twitter\.|threads\./i.test(u);st.insp.push({k:'link',n:u.replace(/^https?:\/\//,''),ok:!bad});render();if(!bad)toast('Link added. The page will be read and summarized for ideas.')},
+ use:v=>{st.pick=+v;st.ans.hook=IDEAS[+v].hook;st.ans.concept=IDEAS[+v].t;st.step=0;go('ask')},
+ remix:v=>{st.remix=st.remix===+v?-1:+v;render()},
+ dorx:v=>{const t=document.getElementById('rx').value.trim();if(!t){toast('Say what you would change first.');return}st.remixed[+v]=t;st.remix=-1;render();toast('Idea remixed (prototype: the real app rewrites the hook and the why).')},
+ morelike:v=>{st.inspire=false;st.ideaOff=(st.ideaOff+3)%8;render();toast('In the real app: new ideas in the same direction as "'+IDEAS[+v].t+'".')},
+ diff:()=>{st.inspire=false;st.ideaOff=(st.ideaOff+5)%8;render();window.scrollTo(0,0)},
+ addtone:()=>{const t=document.getElementById('ct').value.trim();if(t){st.ctone.push(t);st.ans.tone.push(t);render()}},
+ deftone:v=>{const a=st.prof[st.ph].tone;const i=a.indexOf(v);i<0?a.push(v):a.splice(i,1);render()},
+ learn:()=>{const p=st.prof[st.ph];if(!p.ex.trim()){toast('Paste a post or link, or add a screenshot, first.');return}if(!p.learned)p.learned='Warm and plain, a bit nostalgic. Mostly family photos with a short story under them. Rarely uses hashtags.';render();toast('Learned from your examples. Check the summary and fix anything off.')},
+ pick:(v,b)=>{const k=b.dataset.k;st.ans[k]=(st.ans[k]===v&&(k==='goal'||k==='cta'))?'':v;delete st.sugg[b.dataset.k];render()},
+ pickm:(v,b)=>{const k=b.dataset.k,arr=st.ans[k];const i=arr.indexOf(v);i<0?arr.push(v):arr.splice(i,1);render()},
+ next:()=>{const ord=ORDER.full;if(st.step<ord.length-1){st.step++;render();window.scrollTo(0,0)}else go('brief')},
+ back:()=>{if(st.step>0){st.step--;render()}else go('ideas')},
+ suggest:()=>{const k=ORDER.full[st.step],q=Q[k];if(q.type==='handles'){st.ans.handles=ws().handles.slice(0,2).map(h=>h.id)}else if(q.type==='tone'){const d=handlesOf(st.ans.handles).flatMap(h=>st.prof[h.id].tone);st.ans.tone=d.length?[...new Set(d)]:['Funny']}else{st.ans[k]=q.sug;st.sugg[k]=q.sug}render();toast('Suggested from your idea and past posts. Change it if it is not right.')},
+ var:v=>{st.ans.variations=Math.max(1,Math.min(5,st.ans.variations+ +v));render()},
+ gen:()=>{gen=true;render();setTimeout(()=>{gen=false;st.approved=false;st.cap={};go('draft')},1700)},
+ variant:v=>{st.variant=+v;render()},tab:v=>{st.tab=v;render()},
+ redo:v=>{st.busy=v;render();setTimeout(()=>{st.busy='';if(v==='img')st.seed++;else{const k=st.variant+'|'+st.tab;const pp=hById(st.tab).p;st.cap[k]=CAPS[1-st.variant][pp==='Instagram'||pp==='Facebook'?'Instagram':'short']}render();toast(v==='img'?'New image made. The caption was not touched.':'New caption written. The image was not touched.')},900)},
+ ai:(v,b)=>{st.ai=b.checked},
+ untag:v=>{st.tags.splice(+v,1);render()},
+ approve:()=>{st.approved=true;HIST[0].s='Approved';handlesOf(st.ans.handles).forEach(h=>st.prof[h.id].kept++);render();toast('Approved and kept. Its style now feeds each handle\'s profile.')},
+ dl:()=>toast('In the real app this downloads a zip: the image sized for each platform, captions, hashtags and alt text.'),
+ copy:()=>{const k=st.variant+'|'+st.tab;try{navigator.clipboard.writeText(st.cap[k]+'\n\n'+st.tags.join(' ')).then(()=>toast('Caption copied.'),()=>toast('Copy is blocked here; it works in the real app.'))}catch(e){toast('Copy is blocked here; it works in the real app.')}},
+ filter:v=>{st.filter=v;render()},
+ hist:v=>{const h=HIST[+v];if(h.open){go('draft')}else if(route()==='history'){st.open=st.open===+v?-1:+v;render()}else{st.open=+v;go('history')}},
+ savebrand:()=>toast('Saved. Posts for this handle will use this voice without asking.'),
+ ph:v=>{st.ph=v;render()},
+ addh:()=>{const n=document.getElementById('nh').value.trim(),p=document.getElementById('np').value;if(!n){toast('Type the handle or page name first.');return}const id='h'+Date.now();ws().handles.push({id,h:n,p});st.prof[id]={voice:'',aud:'',avoid:[],examples:'',tone:[50,50]};st.ph=id;render();toast('Handle added. Fill in its voice, or copy it from another handle.')},
+ copyprof:()=>{const from=document.getElementById('cpf').value;st.prof[st.ph]=JSON.parse(JSON.stringify(st.prof[from]));render();toast('Copied. Change anything that should be different for this handle.')},
+ pay:v=>{st.pay[ws().id]=v;render()},
+ keysave:()=>{const k=document.getElementById('kk').value.trim();if(!k){toast('Paste a key first.');return}st.keySaved[ws().id]='just now';render();toast('Key checked and saved. It will never be shown again (prototype: nothing was stored).')},
+ keyrep:()=>{delete st.keySaved[ws().id];render()},
+ keyrm:()=>{delete st.keySaved[ws().id];st.pay[ws().id]='dave';render();toast('Key removed. This workspace is back on Dave\'s key and cap.')},
+ avoid:()=>{const i=document.getElementById('avoidin');const w=i.value.trim();if(w){st.prof[st.ph].avoid.push(w);render()}},
+ unavoid:v=>{st.prof[st.ph].avoid.splice(+v,1);render()},
+ invite:()=>{const e=document.getElementById('ie').value.trim(),w=document.getElementById('iw').value;if(!/^\S+@\S+\.\S+$/.test(e)){toast('Enter an email address first.');return}st.invites.unshift({e,w,s:'Invite sent just now'});render();toast('Invite sent (prototype: no email actually goes out).')}
+};
+document.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(!b)return;const a=b.dataset.act;if(a==='ai')return A.ai(null,b);e.preventDefault();A[a]?.(b.dataset.v,b)});
+document.addEventListener('submit',e=>{e.preventDefault();if(e.target.id==='signform'){st.sent=true;render()}});
+document.addEventListener('input',e=>{const t=e.target,p=t.dataset.bind;if(!p)return;
+ if(p==='cap'){const k=st.variant+'|'+st.tab;st.cap[k]=t.value;const c=document.getElementById('cnt');const lim=+t.dataset.lim;c.textContent=`${t.value.length} / ${lim.toLocaleString()} characters`;c.classList.toggle('over',t.value.length>lim);return}
+ setPath(p,t.type==='range'||t.type==='number'?+t.value:t.value);
+ if(p==='q'){const pos=t.selectionStart;render();const n=document.getElementById('hq');n.focus();n.setSelectionRange(pos,pos)}
+ if(p.startsWith('caps.')&&t.type==='number'&&e.type==='input'){}
+});
+document.addEventListener('change',e=>{const t=e.target;if(t.id==='up'&&t.files.length){[...t.files].forEach((f,i)=>st.insp.push({k:'img',n:f.name,hue:(st.insp.length*67)%360}));render()}if(t.id==='exup'&&t.files.length){const p=st.prof[st.ph];p.ex=(p.ex?p.ex+'\n':'')+[...t.files].map(f=>'Screenshot: '+f.name).join('\n');render()}if(t.id==='photo'&&t.files[0]){st.ans.photo=t.files[0].name;toast('Photo added: '+t.files[0].name+'. It will be used instead of a generated image.')}if(t.dataset.bind&&(t.dataset.bind.startsWith('caps.')||t.dataset.bind==='hf'||t.dataset.bind==='keyProv'))render()});
+document.getElementById('shownotes').addEventListener('change',e=>document.body.classList.toggle('hide-notes',!e.target.checked));
+window.addEventListener('hashchange',render);
+render();
+}
+</script>
+</body>
+</html>
