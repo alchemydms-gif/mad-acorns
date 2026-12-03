@@ -1,6 +1,6 @@
 # Mad Acorns
 
-Next.js app for private family workspaces, with OpenRouter for model calls. It runs on Node.js 20.
+Next.js app for private family workspaces, with OpenRouter for model calls. It runs on Node.js 24 (Vercel stopped building Node 20 projects on October 1, 2026).
 
 The product requirements and build order are in [docs/requirements.md](docs/requirements.md) and [docs/build-plan.md](docs/build-plan.md). The local stack is Next.js, Supabase's native runtime (no Docker), and OpenRouter. Public sign-up is off (`auth.enable_signup` in `supabase/config.jsonc`, this CLI's config file).
 

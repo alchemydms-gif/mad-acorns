@@ -2,7 +2,7 @@
 
 This is the checklist for the live site: the Vercel project and the hosted Supabase project. It is for someone who is not a developer. Every address and email below is a placeholder. Replace it with the real one.
 
-The service role key can read and change every row in the database. Never paste it into this repo, into a chat, or into a Vercel variable (especially one whose name starts with `NEXT_PUBLIC_`). These steps use the Supabase website while you are signed in. They do not use that key.
+The service role key can read and change every row in the database. Never paste it into this repo or into a chat. It has exactly one home outside Supabase: the server-only Vercel variable `SUPABASE_SERVICE_ROLE_KEY`, which the AI gateway needs to check spend and write the generation log. Never give it a name that starts with `NEXT_PUBLIC_`, because those values are sent to every browser. The invite steps below use the Supabase website while you are signed in. They do not use that key.
 
 `scripts/bootstrap-admin.mjs` and `scripts/invite.mjs` only talk to the database on your computer. They stop if the address is not `localhost` or `127.0.0.1`. There is no safe way to run them against the real project. Use the website steps below. `npx supabase db query` in the README is also only for the database on your computer.
 
@@ -16,8 +16,9 @@ The app builds the magic-link return address from `NEXT_PUBLIC_SITE_URL`. When t
 
 1. Open the Vercel project and go to Settings, then Environment Variables.
 2. Add `NEXT_PUBLIC_SITE_URL` for the Production environment. The value is the public site with no path on the end, for example `https://madacorns.example`.
-3. On the same screen, the site also needs `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` from the real project. In Supabase those are under Project Settings, then API. Copy the project URL and the anon public key. Leave the service role key where it is.
-4. Save, then redeploy Production (Deployments, the menu on the latest production deployment, Redeploy). Vercel includes `NEXT_PUBLIC_` values when it builds, so saving without a redeploy leaves the live site unchanged.
+3. On the same screen, the site also needs `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` from the real project. In Supabase those are under Project Settings, then API. Copy the project URL and the anon (publishable) key.
+4. Add two server-only variables for the AI gateway: `SUPABASE_SERVICE_ROLE_KEY` (the service role or secret key, from the same Supabase page) and `OPENROUTER_API_KEY` (a dedicated OpenRouter key with a low credit limit). Neither name may start with `NEXT_PUBLIC_`.
+5. Save, then redeploy Production (Deployments, the menu on the latest production deployment, Redeploy). Vercel includes `NEXT_PUBLIC_` values when it builds, so saving without a redeploy leaves the live site unchanged.
 
 Leave `NEXT_PUBLIC_SITE_URL` empty on a developer machine. Local sign-in then uses whichever of `localhost:3000` or `127.0.0.1:3000` the browser opened. That is what the Magic link sign-in check uses.
 
@@ -144,7 +145,7 @@ Custom SMTP is the fix. Use an email service that gives you SMTP settings.
 - **That email isn't on the invite list.** There is no `invites` row for that exact lowercase email. Run the SQL in step 5 again.
 - **No email at all.** Check the spam folder. With the built-in sender, the address has to belong to a member of the Supabase organization, and the project only sends about 2 messages an hour. Set up custom SMTP (step 6). Wait about a minute before asking again for the same person. Supabase's rate limits default to that pause.
 - **You're signed in, and you're not in a workspace yet.** The user exists, and `provision_invited_user` did not place them. Run the last `select` in step 5 again and confirm it returns a workspace id. "This email is not invited" means the `invites` row is missing or the letters do not match.
-- **The SQL says permission denied, or a script prints "Refusing to use the service role".** The SQL Editor on the real project is the place to run these statements. A script pointed at the hosted database stops on purpose. Keep the service role key out of the command, the repo, chat, and Vercel.
+- **The SQL says permission denied, or a script prints "Refusing to use the service role".** The SQL Editor on the real project is the place to run these statements. A script pointed at the hosted database stops on purpose. Keep the service role key out of the command, the repo, and chat. Its only place in Vercel is the server-only `SUPABASE_SERVICE_ROLE_KEY` variable.
 - **A stranger can create an account.** Allow new users to sign up is still on. Turn it off (step 3).
 
 To see who is invited:
