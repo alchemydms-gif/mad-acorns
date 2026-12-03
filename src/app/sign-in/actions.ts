@@ -13,7 +13,11 @@ export async function requestMagicLink(formData: FormData) {
   const invited = await supabase.rpc("email_is_invited", { target_email: email });
   if (invited.error || invited.data !== true) redirect("/sign-in?status=refused");
 
-  const redirectTo = callbackUrl((await headers()).get("host"));
+  const redirectTo = callbackUrl(
+    process.env.NEXT_PUBLIC_SITE_URL,
+    process.env.NODE_ENV,
+    (await headers()).get("host"),
+  );
   if (!redirectTo) redirect("/sign-in?status=failed");
 
   const sent = await supabase.auth.signInWithOtp({

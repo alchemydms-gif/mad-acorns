@@ -1,0 +1,156 @@
+# Inviting family on the real project
+
+This is the checklist for the live site: the Vercel project and the hosted Supabase project. It is for someone who is not a developer. Every address and email below is a placeholder. Replace it with the real one.
+
+The service role key can read and change every row in the database. Never paste it into this repo, into a chat, or into a Vercel variable (especially one whose name starts with `NEXT_PUBLIC_`). These steps use the Supabase website while you are signed in. They do not use that key.
+
+`scripts/bootstrap-admin.mjs` and `scripts/invite.mjs` only talk to the database on your computer. They stop if the address is not `localhost` or `127.0.0.1`. There is no safe way to run them against the real project. Use the website steps below. `npx supabase db query` in the README is also only for the database on your computer.
+
+If a SQL step says a table does not exist, the app's migrations are not on this project yet. Stop, and apply the files in `supabase/migrations` before continuing.
+
+Use the same site address in every step. Include `www` when the real site uses it, and leave `www` off when it does not.
+
+## 1. Set the site URL in Vercel
+
+The app builds the magic-link return address from `NEXT_PUBLIC_SITE_URL`. When that value is missing, or it is not a public `https://` address, production sign-in stops and shows "We couldn't send a sign-in link. Try again in a minute."
+
+1. Open the Vercel project and go to Settings, then Environment Variables.
+2. Add `NEXT_PUBLIC_SITE_URL` for the Production environment. The value is the public site with no path on the end, for example `https://madacorns.example`.
+3. On the same screen, the site also needs `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` from the real project. In Supabase those are under Project Settings, then API. Copy the project URL and the anon public key. Leave the service role key where it is.
+4. Save, then redeploy Production (Deployments, the menu on the latest production deployment, Redeploy). Vercel includes `NEXT_PUBLIC_` values when it builds, so saving without a redeploy leaves the live site unchanged.
+
+Leave `NEXT_PUBLIC_SITE_URL` empty on a developer machine. Local sign-in then uses whichever of `localhost:3000` or `127.0.0.1:3000` the browser opened. That is what the Magic link sign-in check uses.
+
+Use the family's real domain. A Vercel preview address changes on every update, so it is a poor Site URL for family.
+
+## 2. Add the site URL and the callback address in Supabase
+
+Supabase only sends someone back to an address on its allow list.
+
+1. Open the Supabase dashboard and select the real project, the one the live site uses.
+2. Go to Authentication, then URL Configuration.
+3. Set Site URL to the same address as `NEXT_PUBLIC_SITE_URL`, for example `https://madacorns.example`.
+4. Under Redirect URLs, add the callback address exactly: `https://madacorns.example/auth/callback`.
+5. Save.
+
+Add that exact callback address. A wildcard such as `https://*.vercel.app/**` is broader than this app needs.
+
+`supabase/config.jsonc` in the repo only affects the database on your computer. It does not change the hosted project. Set the hosted Site URL on this screen. It often starts as `http://localhost:3000`, which sends the family back to their own computer.
+
+## 3. Confirm public sign-up stays off
+
+1. In the same real project, go to Authentication, then Sign In / Providers.
+2. Turn off Allow new users to sign up. When that switch is on a different screen, it is with Authentication's general settings. [Supabase's description](https://supabase.com/docs/guides/auth/general-configuration) is the same switch: with it off, only existing users can sign in.
+3. Leave the Email provider switched on. Magic links are email. Switching the Email provider off stops every sign-in link.
+
+The sign-in page cannot create an account for a stranger. You create each invited person in the next steps, and they request a link after that.
+
+The local file `supabase/config.jsonc` already has `enable_signup` off. That line does not change the hosted project. Check the switch on the real project itself.
+
+## 4. Make Dave the first app admin
+
+Only an app admin can create workspaces from the app and change a monthly spend cap. Family members are not app admins.
+
+1. Go to Authentication, then Users, then Add user, then Create new user.
+2. Email: Dave's real email, typed in lowercase. The examples use `dave@example.com`.
+3. Turn on Auto Confirm User.
+4. When the form requires a password, store it in a password manager. The app signs people in with a magic link and does not ask for this password. Keep the password out of the repo, out of chat, and out of the SQL.
+5. Open the SQL Editor and run the following. Replace both copies of the email, and the workspace name. Keep the email lowercase. A workspace name can be up to 80 characters. Leave single quotes out of the name.
+
+```sql
+insert into public.app_admins (user_id)
+select id
+from auth.users
+where email = 'dave@example.com'
+on conflict do nothing;
+
+insert into public.invites (email, workspace_name, role)
+values ('dave@example.com', 'Dave', 'owner')
+on conflict (email) do update
+set workspace_name = excluded.workspace_name,
+    workspace_id = null,
+    role = excluded.role;
+
+select public.provision_invited_user(id) as workspace_id
+from auth.users
+where email = 'dave@example.com';
+```
+
+6. The last query should return one workspace id. An empty result means that email is not a user yet. Check Authentication, then Users, and run the SQL again with the same lowercase email.
+
+A new workspace starts with a monthly spend cap of 0, so generation stays off until an admin raises the cap. This checklist creates the room and the invite.
+
+## 5. Create a workspace and invite each person
+
+Repeat this for each family member. Do not add them to `app_admins`.
+
+1. Authentication, then Users, then Add user, then Create new user. Use their email in lowercase, turn on Auto Confirm User, and store any required password outside the repo.
+2. For their own workspace, run this in the SQL Editor. Change the email and the workspace name.
+
+```sql
+insert into public.invites (email, workspace_name, role)
+values ('sister@example.com', 'Sister', 'owner')
+on conflict (email) do update
+set workspace_name = excluded.workspace_name,
+    workspace_id = null,
+    role = excluded.role;
+
+select public.provision_invited_user(id) as workspace_id
+from auth.users
+where email = 'sister@example.com';
+```
+
+3. To add someone to a workspace that already exists, copy its id first:
+
+```sql
+select id, name from public.workspaces order by name;
+```
+
+Then run this. Replace the email, replace the all-zero id with the id you copied, and keep the role as `member` or `owner`. Leaving the zeros in place fails, because that workspace does not exist.
+
+```sql
+insert into public.invites (email, workspace_id, role)
+values ('cousin@example.com', '00000000-0000-0000-0000-000000000000', 'member')
+on conflict (email) do update
+set workspace_id = excluded.workspace_id,
+    workspace_name = null,
+    role = excluded.role;
+
+select public.provision_invited_user(id) as workspace_id
+from auth.users
+where email = 'cousin@example.com';
+```
+
+4. Ask the person to open the real site (the `https://` address from step 1) and enter that same email on the sign-in page. They open the link in that same browser. The link is tied to the browser that asked for it. A link requested on a laptop and opened on a phone will not sign them in. They can request a new link in the browser they want to use.
+
+The Invite button on Supabase's Users page sends Supabase's own invite mail. This app does not use that mail. Create the user, run the SQL, then let them request a link from the site.
+
+## 6. If the link does not arrive, set up custom SMTP
+
+Supabase's built-in email sender is only for trying Auth out. [Their SMTP guide](https://supabase.com/docs/guides/auth/auth-smtp) says it sends 2 messages an hour, and only to email addresses of people who are members of the Supabase organization. Anyone else gets no mail. There is no delivery guarantee.
+
+Custom SMTP is the fix. Use an email service that gives you SMTP settings.
+
+1. In the real project, go to Authentication, then Emails, then SMTP Settings.
+2. Turn custom SMTP on and enter the host, port, username, password, and From address from that email service.
+3. The SMTP password stays in that Supabase form. Keep it out of the repo, out of chat, and out of Vercel.
+4. Save. Supabase's guide says a new custom sender starts at 30 messages an hour, which is enough for a few family members. Raise it later under Authentication, then Rate Limits, if you ever need more.
+
+## 7. Troubleshooting
+
+- **We couldn't send a sign-in link.** `NEXT_PUBLIC_SITE_URL` is missing on Production, is still `http://`, or is still a localhost address, or Production was not redeployed after you set it. It can also be Supabase refusing the email. Check steps 1 and 6.
+- **The email link opens localhost.** The Supabase Site URL or `NEXT_PUBLIC_SITE_URL` is still the local address. Repeat steps 1 and 2 with the public `https://` address, then request a new link.
+- **That sign-in link didn't work.** The callback address is missing from Redirect URLs, the Site URL and the Vercel address disagree (including `www`), the link was already opened, or it was opened in a different browser from the one that requested it. Request a new link in the browser they want to stay signed in on. Some mail apps open links on their own, and a link works once.
+- **That email isn't on the invite list.** There is no `invites` row for that exact lowercase email. Run the SQL in step 5 again.
+- **No email at all.** Check the spam folder. With the built-in sender, the address has to belong to a member of the Supabase organization, and the project only sends about 2 messages an hour. Set up custom SMTP (step 6). Wait about a minute before asking again for the same person. Supabase's rate limits default to that pause.
+- **You're signed in, and you're not in a workspace yet.** The user exists, and `provision_invited_user` did not place them. Run the last `select` in step 5 again and confirm it returns a workspace id. "This email is not invited" means the `invites` row is missing or the letters do not match.
+- **The SQL says permission denied, or a script prints "Refusing to use the service role".** The SQL Editor on the real project is the place to run these statements. A script pointed at the hosted database stops on purpose. Keep the service role key out of the command, the repo, chat, and Vercel.
+- **A stranger can create an account.** Allow new users to sign up is still on. Turn it off (step 3).
+
+To see who is invited:
+
+```sql
+select email, workspace_id, workspace_name, role
+from public.invites
+order by email;
+```

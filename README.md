@@ -14,6 +14,8 @@ npm run dev
 
 The dev server listens on port 3000. The local API port is chosen when the stack starts. `supabase status --env` prints the API URL and keys as JSON. Put `API_URL` in `NEXT_PUBLIC_SUPABASE_URL` and `ANON_KEY` in `NEXT_PUBLIC_SUPABASE_ANON_KEY` in `.env.local`. See `.env.example`.
 
+Leave `NEXT_PUBLIC_SITE_URL` empty on this machine. Sign-in then sends magic links back to the local address the browser opened, `localhost:3000` or `127.0.0.1:3000`. On Vercel, set it to the site's `https://` address and redeploy. `http://` is accepted only for localhost, and a missing or invalid address in production shows the existing "couldn't send a sign-in link" message. Steps for the real project are in [Inviting family](docs/family-invites.md).
+
 Set `OPENROUTER_API_KEY` to send a prompt. The model list works without that key. The starter chat route still reads `OPENROUTER_MODEL`. The gateway will read `model_configs` instead, and that variable can be removed once the starter route is replaced.
 
 ## First app admin
@@ -47,6 +49,8 @@ node scripts/invite.mjs cousin@example.com --join <workspace-id> --role member
 ```
 
 Use the same environment variables as the admin script. The person then opens the app, enters that email, and follows the link in the local mail inbox (no email is sent to a real provider). The inbox is part of `npx supabase start`.
+
+Those scripts, and `npx supabase db query`, cannot be pointed at the hosted project. The dashboard steps for the real Supabase project are in [docs/family-invites.md](docs/family-invites.md).
 
 ## Checks
 
