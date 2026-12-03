@@ -405,16 +405,161 @@ test("a member cannot write the other workspace's rows", async () => {
   expect(Number(workspace.data?.monthly_spend_cap_usd)).toBe(20);
 });
 
-test("the anon key cannot read workspace data", async () => {
+const placeholderModels: [string, string, string, number][] = [
+  ["text", "draft", "openrouter/auto", 0.05],
+  ["text", "standard", "openrouter/auto", 0.2],
+  ["text", "best", "openrouter/auto", 1],
+  ["image", "draft", "google/gemini-3.1-flash-lite-image", 0.05],
+  ["image", "standard", "google/gemini-3.1-flash-image", 0.15],
+  ["image", "best", "openai/gpt-5.4-image-2", 0.4],
+  ["video", "draft", "google/gemini-omni-1.1-flash", 1],
+  ["video", "standard", "google/gemini-omni-1.2-flash", 4],
+  ["video", "best", "google/gemini-omni-1.2-flash", 12],
+  ["audio", "draft", "openai/gpt-audio-mini", 0.05],
+  ["audio", "standard", "openai/gpt-audio", 0.25],
+  ["audio", "best", "google/lyria-3-pro-preview", 1],
+];
+
+test("a signed-in member can read placeholder model config and nothing else is enabled twice", async () => {
+  const memberA = sessions.memberA;
+  if (!memberA) throw new Error("member setup missing");
+
+  const rows = await memberA.client
+    .from("model_configs")
+    .select("asset_type, quality_tier, model_id, max_cost_usd, enabled, note");
+  expect(rows.error).toBeNull();
+  expect(rows.data).toHaveLength(placeholderModels.length);
+
+  for (const [assetType, qualityTier, modelId, maxCost] of placeholderModels) {
+    const row = rows.data?.find((item) => item.asset_type === assetType && item.quality_tier === qualityTier);
+    expect(row?.model_id).toBe(modelId);
+    expect(Number(row?.max_cost_usd)).toBeCloseTo(maxCost);
+    expect(row?.enabled).toBe(true);
+    expect(row?.note.startsWith("Placeholder.")).toBe(true);
+  }
+});
+
+test("a normal member cannot insert, update, or delete model config", async () => {
+  const admin = sessions.admin;
+  const memberA = sessions.memberA;
+  if (!admin || !memberA) throw new Error("member setup missing");
+
+  const before = await admin
+    .from("model_configs")
+    .select("id, model_id, max_cost_usd, note")
+    .eq("asset_type", "text")
+    .eq("quality_tier", "draft")
+    .single();
+  if (before.error || !before.data) throw new Error(before.error?.message ?? "text draft missing");
+
+  const inserted = await memberA.client
+    .from("model_configs")
+    .insert({
+      asset_type: "text",
+      quality_tier: "draft",
+      model_id: "test/member-write",
+      max_cost_usd: 1,
+      enabled: false,
+      note: "A member must not write model config.",
+    })
+    .select("id");
+  const updated = await memberA.client
+    .from("model_configs")
+    .update({ max_cost_usd: 99, note: "A member rewrote model config." })
+    .eq("id", before.data.id)
+    .select("id");
+  const removed = await memberA.client.from("model_configs").delete().eq("id", before.data.id).select("id");
+
+  expect(inserted.error).not.toBeNull();
+  expect(inserted.data ?? []).toEqual([]);
+  expect(updated.data ?? []).toEqual([]);
+  expect(removed.data ?? []).toEqual([]);
+
+  const after = await admin
+    .from("model_configs")
+    .select("model_id, max_cost_usd, note")
+    .eq("id", before.data.id)
+    .single();
+  expect(after.data).toEqual({
+    model_id: before.data.model_id,
+    max_cost_usd: before.data.max_cost_usd,
+    note: before.data.note,
+  });
+  const smuggled = await admin.from("model_configs").select("id").eq("model_id", "test/member-write");
+  expect(smuggled.data ?? []).toEqual([]);
+});
+
+test("an app admin can write model config, and only one row per asset and tier stays enabled", async () => {
+  const admin = sessions.admin;
+  const appAdmin = sessions.appAdmin;
+  if (!admin || !appAdmin) throw new Error("app admin missing");
+
+  const created = await appAdmin.client
+    .from("model_configs")
+    .insert({
+      asset_type: "audio",
+      quality_tier: "draft",
+      model_id: "test/disabled-extra",
+      max_cost_usd: 0.01,
+      enabled: false,
+      note: "RLS test row. Not a model pick.",
+    })
+    .select("id")
+    .single();
+  expect(created.error).toBeNull();
+  const id = created.data?.id;
+  expect(id).toBeTruthy();
+
+  try {
+    const changed = await appAdmin.client
+      .from("model_configs")
+      .update({ max_cost_usd: 0.02 })
+      .eq("id", id)
+      .select("max_cost_usd")
+      .single();
+    expect(changed.error).toBeNull();
+    expect(Number(changed.data?.max_cost_usd)).toBeCloseTo(0.02);
+
+    const second = await appAdmin.client
+      .from("model_configs")
+      .insert({
+        asset_type: "text",
+        quality_tier: "draft",
+        model_id: "test/second-enabled",
+        max_cost_usd: 0.01,
+        enabled: true,
+        note: "Should be rejected. One enabled row per asset and tier.",
+      })
+      .select("id");
+    expect(second.error).not.toBeNull();
+    expect(second.data ?? []).toEqual([]);
+
+    const enabled = await appAdmin.client.from("model_configs").update({ enabled: true }).eq("id", id);
+    expect(enabled.error).not.toBeNull();
+    const stillDisabled = await admin.from("model_configs").select("enabled").eq("id", id).single();
+    expect(stillDisabled.data?.enabled).toBe(false);
+
+    const removed = await appAdmin.client.from("model_configs").delete().eq("id", id).select("id");
+    expect(removed.error).toBeNull();
+    expect(removed.data).toEqual([{ id }]);
+  } finally {
+    await admin.from("model_configs").delete().eq("id", id);
+    await admin.from("model_configs").delete().in("model_id", ["test/disabled-extra", "test/second-enabled"]);
+  }
+});
+
+test("the anon key cannot read workspace data or model config", async () => {
   const anon = userClient();
   const workspaces = await anon.from("workspaces").select("id, name");
   const generations = await anon.from("generations").select("prompt");
   const members = await anon.from("workspace_members").select("user_id");
   const spend = await anon.from("workspace_monthly_spend").select("workspace_id, spend_usd");
+  const models = await anon.from("model_configs").select("model_id, note");
 
-  for (const result of [workspaces, generations, members, spend]) {
+  for (const result of [workspaces, generations, members, spend, models]) {
     expect(result.error).not.toBeNull();
     expect(JSON.stringify(result.data ?? [])).not.toContain(promptA);
     expect(JSON.stringify(result.data ?? [])).not.toContain(promptB);
+    expect(JSON.stringify(result.data ?? [])).not.toContain("openrouter/auto");
   }
 });
