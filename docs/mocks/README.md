@@ -1,0 +1,56 @@
+# UI mocks (approved by Dave, Dec 3, 2026)
+
+`prototype.html` is a clickable prototype of every main screen. Open it in a browser (double-click the file, or download it from GitHub and open it). The dark bar at the top jumps between screens. Each screen ends with a "Design note for the build" box. **Those notes are part of the spec.**
+
+All names, posts, handles and numbers in the prototype are sample content. It is a single static HTML file, not app code. Don't import from it or copy its markup. Build the screens with the repo's stack (Next.js, Tailwind) to match its layout, flow and wording.
+
+## How these mocks relate to the other docs
+
+- They cover the UI for build-plan **Phase 2** (handles, the idea stage, the questions, the brief) and **Phase 3** (draft review, history), plus the Settings and Admin screens.
+- Where the mocks and `requirements.md` or `build-plan.md` disagree about screens, flow or wording, **the mocks win**. Those docs predate Dave's review and haven't been updated yet. The main differences are listed below.
+- If something can't be built as drawn, ask Dave one clear question. Don't guess.
+
+## Key design decisions
+
+1. **Ideas come first.** People often don't know what to post yet. The flow is:
+   1. **"What's on your mind?"** An optional note, plus optional inspiration: uploaded photos or screenshots, and pasted links. Or press "I've got nothing, inspire me", which needs no input and draws on the season, upcoming dates, the handle's past posts and ideas saved earlier.
+   2. **Pick an idea.** The AI suggests 5 ideas. Each one has a hook, a one-line "why", and a tag saying what it came from. Each idea offers Use this, Remix (say what to change) and More like this. There is also a box to steer the whole set and a "Show different ideas" button.
+   3. **Shape the post.** Five short screens, in this order: which handles, tone, post type, look, and optional extras. The extras are goal, takeaway, must-include facts, call to action, timing, your own photo, and the number of versions. Every screen has "Suggest for me". "Skip to the brief" is always available.
+   4. **Check the brief.** It is editable before anything is generated.
+   5. **Review the draft.**
+   6. **History.**
+
+   This replaces the earlier 15-question set and the Quick/Full modes in `requirements.md`. **Goal and takeaway are optional, not required.**
+2. **Workspace, then handles, then posts.** A workspace has social handles, for example @dave.grows on Instagram. Every post package is tagged to exactly one handle. Handles are **labels only**: no platform logins and no direct posting. On screen the word is "Workspace". "Tenant" may be used in code.
+3. **Handle profiles are optional and learned.** Don't ask personal users to describe a "voice" or an audience. Each handle keeps an AI-written plain summary of its style that the user can edit. It is built from:
+   - examples the user pastes, or screenshots they add ("Learn from these");
+   - posts the user approves, called "kept posts".
+
+   Audience, words to avoid, colors and logo are optional, under "More".
+4. **Tone is chips, chosen per post.** Funny, Irreverent, Sarcastic, Informative, Heartfelt, Inspiring, Nostalgic, Calm, Excited and Matter-of-fact, plus custom words. Pick one or more. A handle can have an optional default tone that is pre-selected and marked "Default". There are no sliders.
+5. **The user edits the brief, not the prompt.** The compiled prompt is visible read-only. The brief carries the picked idea, the inspiration used, the tone, the handles and each handle's learned style.
+6. **Cost before spend.** The brief screen shows the estimated cost and who pays. The draft screen shows the cost of redoing only the image or only the caption.
+7. **Who pays for AI, per workspace (Settings).**
+   - The default is Dave's OpenRouter key, limited by the monthly cap Dave sets in Admin.
+   - Optionally, a workspace pastes its own OpenRouter (or other OpenAI-compatible) key and pays its own costs. Dave's cap then doesn't apply.
+   - The key is **write-only**. It is stored encrypted on the server and never shown again: it can only be replaced or removed. Check it with one tiny test call before saving.
+   - The gateway picks the key per workspace, and logging stays the same either way.
+   - If a workspace chose its own key but none is saved, generation is blocked with a link to Settings.
+8. **Nothing posts.** The user approves, then downloads the package or copies the caption. Approving makes the post a "kept post" that teaches the handle's style.
+9. **Short video** is visible but disabled, with a "Later" tag.
+
+## Technical limits to design around
+
+- **Social links usually can't be read.** Links to Instagram, TikTok, Facebook, X and Threads normally need a login or block automated reading. Detect those links, keep them, and show a hint to add a screenshot instead. Articles and blogs can usually be fetched and summarized. When a fetch fails, say so plainly.
+- **Reading images needs a vision-capable model.** Give it its own row in the model config table. Admin shows it as "Reading photos, screenshots and links".
+
+## Data model changes these imply (for the Phase 2 task list)
+
+- `handles` (workspace_id, platform, name). Plus a handle profile: learned summary, kept-post count, default tones, optional audience, words to avoid and look. RLS applies to both, as for every table with user data.
+- A post's inspiration items (uploaded images, links, and whether each link could be read). Uploads go in Supabase Storage, scoped by workspace.
+- Brief schema fields: picked idea and hook, inspiration references, handles, tones (array), and optional goal and takeaway.
+- Workspace billing mode (Dave's key or own key), plus an encrypted own-key record that is never returned to the client.
+
+## Decided after review
+
+- **Admin sees spend only, never posts** (Dave, Dec 3, 2026). Admin shows each workspace's spend, cap and key type, but Dave can't open a family member's workspace or see their posts. Family members can't see each other's either.
