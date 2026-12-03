@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { expect, test, vi } from "vitest";
 import { GatewayError, SpendCapError, generate, type GenerateRequest } from "./gateway";
@@ -260,4 +262,30 @@ test("the key is sent to OpenRouter and never returned or logged", async () => {
   } finally {
     spies.forEach((spy) => spy.mockRestore());
   }
+});
+
+test("only the gateway calls OpenRouter", () => {
+  const src = join(import.meta.dirname, "../..");
+  const offenders: string[] = [];
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir)) {
+      const path = join(dir, name);
+      if (statSync(path).isDirectory()) {
+        walk(path);
+        continue;
+      }
+      if (!/\.(ts|tsx|mjs)$/.test(path) || path.endsWith("gateway.test.ts")) continue;
+      const text = readFileSync(path, "utf8");
+      const rel = path.slice(src.length + 1);
+      const gateway = path.endsWith(`${join("lib", "ai", "gateway.ts")}`);
+      if (text.includes("process.env.OPENROUTER_MODEL")) offenders.push(`${rel} reads OPENROUTER_MODEL`);
+      if (!gateway && text.includes("openrouter.ai")) offenders.push(`${rel} calls OpenRouter`);
+      if (!gateway && text.includes("OPENROUTER_API_KEY")) offenders.push(`${rel} reads the API key`);
+      if (text.includes("use client") && text.includes("@/lib/ai/gateway")) {
+        offenders.push(`${rel} imports the gateway into the client`);
+      }
+    }
+  };
+  walk(src);
+  expect(offenders).toEqual([]);
 });
