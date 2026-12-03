@@ -20,7 +20,7 @@ Model calls go through `src/lib/ai/gateway.ts`. It reads the model from `model_c
 
 ## First app admin
 
-Only an app admin can create a workspace, change a monthly spend cap, or edit `model_configs`. Family members cannot. Signed-in users can read the model table. The migration inserts placeholder OpenRouter ids, including `openrouter/auto` for text; the real picks come later. The generation log is written by the server (the service role), not by a signed-in user. Nobody can insert into `app_admins` from the app. The first admin is recorded locally, and the key stays on this machine:
+Only an app admin can create a workspace, change a monthly spend cap, or edit `model_configs`. Family members cannot. Signed-in users can read the model table. The migration inserts placeholder OpenRouter ids, including `openrouter/auto` for text; the real picks come later. Each row also has `max_output_tokens` (sent as `max_tokens`) and placeholder prices: USD per million prompt tokens, USD per million completion tokens, and USD per image. The gateway sends those as OpenRouter `provider.max_price` (`prompt`, `completion`, and `image` for images) and refuses before the call when the worst case from the prompt length and those limits would exceed `max_cost_usd`. Video is not sent: the video API has no `max_price`. Audio is not sent: `max_price` has no audio field. The generation log is written by the server (the service role), not by a signed-in user. Nobody can insert into `app_admins` from the app. The first admin is recorded locally, and the key stays on this machine:
 
 ```bash
 npx supabase status --env --output-format text > /tmp/sb.env

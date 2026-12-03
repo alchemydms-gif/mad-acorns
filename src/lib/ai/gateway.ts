@@ -3,7 +3,7 @@
 // never from a NEXT_PUBLIC_ name, and never written to logs or responses.
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { getModel, type AssetType, type QualityTier } from "./models";
+import { getModel, type AssetType, type ModelChoice, type QualityTier } from "./models";
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 const MICRO = 1_000_000;
@@ -26,6 +26,13 @@ export class SpendCapError extends GatewayError {
   }
 }
 
+export class CostCeilingError extends GatewayError {
+  constructor(message: string) {
+    super(message, 400);
+    this.name = "CostCeilingError";
+  }
+}
+
 export type GenerateRequest = {
   workspaceId: string;
   userId: string;
@@ -42,6 +49,7 @@ export type GenerateResult = {
   outputTokens: number | null;
   imageCount: number | null;
   costUsd: number;
+  warning?: string;
 };
 
 export type GatewayDeps = {
@@ -75,7 +83,28 @@ function toMicros(value: unknown): number | null {
 }
 
 function dollars(micros: number): string {
-  return `$${(micros / MICRO).toFixed(2)}`;
+  const [whole, fraction = ""] = (micros / MICRO).toFixed(6).split(".");
+  const trimmed = fraction.replace(/0+$/, "");
+  return `$${whole}.${(trimmed + "00").slice(0, Math.max(2, trimmed.length))}`;
+}
+
+// One token per character is an upper bound: a token is at least one character.
+function reservationMicros(model: ModelChoice, prompt: string): number {
+  const promptPrice = toMicros(model.maxPromptUsdPerMillion) ?? 0;
+  const completionPrice = toMicros(model.maxCompletionUsdPerMillion) ?? 0;
+  const imagePrice = model.assetType === "image" ? (toMicros(model.maxImageUsd) ?? 0) : 0;
+  const promptCost = Math.ceil((promptPrice * prompt.length) / MICRO);
+  const completionCost = Math.ceil((completionPrice * model.maxOutputTokens) / MICRO);
+  return promptCost + completionCost + imagePrice;
+}
+
+function maxPrice(model: ModelChoice): Record<string, number> {
+  const price: Record<string, number> = {
+    prompt: model.maxPromptUsdPerMillion,
+    completion: model.maxCompletionUsdPerMillion,
+  };
+  if (model.assetType === "image") price.image = model.maxImageUsd;
+  return price;
 }
 
 function scrub(message: string, secret: string): string {
@@ -176,6 +205,28 @@ export async function generate(request: GenerateRequest, deps: GatewayDeps = {})
   const fetchImpl = deps.fetchImpl ?? fetch;
   const apiKey = deps.apiKey !== undefined ? deps.apiKey : await openRouterKey();
   const model = await getModel(supabase, request.assetType, request.qualityTier);
+  if (request.assetType === "video" || request.assetType === "audio") {
+    throw new CostCeilingError(
+      request.assetType === "video"
+        ? "OpenRouter does not enforce a price ceiling for video, so this call was not sent."
+        : "OpenRouter has no per-audio price ceiling, so this call was not sent.",
+    );
+  }
+  if (model.maxPromptUsdPerMillion <= 0 || model.maxCompletionUsdPerMillion <= 0) {
+    throw new CostCeilingError("This model has no token price ceiling, so the call was not sent.");
+  }
+  if (request.assetType === "image" && model.maxImageUsd <= 0) {
+    throw new CostCeilingError("This image model has no per-image price ceiling, so the call was not sent.");
+  }
+
+  const reserved = reservationMicros(model, prompt);
+  const ceiling = toMicros(model.maxCostUsd);
+  if (ceiling === null) throw new GatewayError("The model ceiling is not a valid number.");
+  if (reserved > ceiling) {
+    throw new CostCeilingError(
+      `This call could cost up to ${dollars(reserved)}, over the ${dollars(ceiling)} ceiling for this model.`,
+    );
+  }
 
   const spend = await supabase
     .from("workspace_monthly_spend")
@@ -189,8 +240,7 @@ export async function generate(request: GenerateRequest, deps: GatewayDeps = {})
 
   const cap = toMicros(spend.data.monthly_spend_cap_usd);
   const spent = toMicros(spend.data.spend_usd);
-  const reserved = toMicros(model.maxCostUsd);
-  if (cap === null || spent === null || reserved === null) {
+  if (cap === null || spent === null) {
     throw new GatewayError("Spend figures are not valid numbers.");
   }
   // A cap of 0 refuses even a free model. Any positive reservation also loses to it.
@@ -214,6 +264,8 @@ export async function generate(request: GenerateRequest, deps: GatewayDeps = {})
       body: JSON.stringify({
         model: model.modelId,
         messages: [{ role: "user", content: prompt }],
+        max_tokens: model.maxOutputTokens,
+        provider: { max_price: maxPrice(model) },
         usage: { include: true },
         ...(request.assetType === "image" ? { modalities: ["image", "text"] } : {}),
       }),
@@ -263,6 +315,12 @@ export async function generate(request: GenerateRequest, deps: GatewayDeps = {})
     );
   }
 
+  const charged = toMicros(parsed.costUsd);
+  const warning =
+    charged !== null && charged > ceiling
+      ? `OpenRouter charged ${dollars(charged)}, over the ${dollars(ceiling)} ceiling for this model. The real cost was logged.`
+      : undefined;
+
   return {
     generationId: inserted.data.id,
     modelId: model.modelId,
@@ -271,5 +329,6 @@ export async function generate(request: GenerateRequest, deps: GatewayDeps = {})
     outputTokens: parsed.outputTokens,
     imageCount: parsed.imageCount,
     costUsd: parsed.costUsd,
+    ...(warning ? { warning } : {}),
   };
 }

@@ -14,6 +14,10 @@ export type ModelChoice = {
   qualityTier: QualityTier;
   modelId: string;
   maxCostUsd: number;
+  maxOutputTokens: number;
+  maxPromptUsdPerMillion: number;
+  maxCompletionUsdPerMillion: number;
+  maxImageUsd: number;
 };
 
 export class ModelConfigError extends Error {
@@ -28,13 +32,24 @@ type ModelConfigRow = {
   quality_tier?: string;
   model_id?: string;
   max_cost_usd?: number | string;
+  max_output_tokens?: number | string;
+  max_prompt_usd_per_million?: number | string;
+  max_completion_usd_per_million?: number | string;
+  max_image_usd?: number | string;
   enabled?: boolean;
 };
 
-const columns = "asset_type, quality_tier, model_id, max_cost_usd, enabled";
+const columns =
+  "asset_type, quality_tier, model_id, max_cost_usd, max_output_tokens, max_prompt_usd_per_million, max_completion_usd_per_million, max_image_usd, enabled";
 
 function isListed(value: string, allowed: readonly string[]): boolean {
   return allowed.includes(value);
+}
+
+function positiveInt(value: unknown): number | null {
+  if (typeof value === "string" && value.trim()) value = Number(value);
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) return null;
+  return value;
 }
 
 function maxCostUsd(value: unknown): number | null {
@@ -81,6 +96,10 @@ export async function getModel(
 
   const modelId = typeof row.model_id === "string" ? row.model_id.trim() : "";
   const cost = maxCostUsd(row.max_cost_usd);
+  const maxOutputTokens = positiveInt(row.max_output_tokens);
+  const maxPromptUsdPerMillion = maxCostUsd(row.max_prompt_usd_per_million);
+  const maxCompletionUsdPerMillion = maxCostUsd(row.max_completion_usd_per_million);
+  const maxImageUsd = maxCostUsd(row.max_image_usd);
   const matches =
     row.enabled === true && row.asset_type === assetType && row.quality_tier === qualityTier;
   if (!matches) {
@@ -92,6 +111,25 @@ export async function getModel(
   if (cost === null) {
     throw new ModelConfigError(`Enabled model for ${assetType}/${qualityTier} has an invalid max cost.`);
   }
+  if (maxOutputTokens === null) {
+    throw new ModelConfigError(`Enabled model for ${assetType}/${qualityTier} has an invalid output token cap.`);
+  }
+  if (
+    maxPromptUsdPerMillion === null ||
+    maxCompletionUsdPerMillion === null ||
+    maxImageUsd === null
+  ) {
+    throw new ModelConfigError(`Enabled model for ${assetType}/${qualityTier} has an invalid price limit.`);
+  }
 
-  return { assetType, qualityTier, modelId, maxCostUsd: cost };
+  return {
+    assetType,
+    qualityTier,
+    modelId,
+    maxCostUsd: cost,
+    maxOutputTokens,
+    maxPromptUsdPerMillion,
+    maxCompletionUsdPerMillion,
+    maxImageUsd,
+  };
 }
