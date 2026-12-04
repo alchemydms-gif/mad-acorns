@@ -205,6 +205,7 @@ test("no enabled row in the migrations is a router, and video and audio stay unp
   const ceilings = readFileSync(join(root, "20261203180000_model_cost_ceiling.sql"), "utf8");
   const named = migrationSql();
   const imageApi = readFileSync(join(root, "20261204200000_image_api_tiers.sql"), "utf8");
+  const standardBest = readFileSync(join(root, "20261204220000_image_standard_best_models.sql"), "utf8");
   const fluxId = /model_id = '([^']+)'/.exec(imageApi)?.[1] ?? "";
   expect(fluxId).toBe("black-forest-labs/flux-3-1-image");
   const seeded = [
@@ -222,6 +223,8 @@ test("no enabled row in the migrations is a router, and video and audio stay unp
   const replaced = new Map(updated.map((row) => [`${row.assetType}/${row.qualityTier}`, row]));
   const finalIds = seeded.map((row) => {
     if (row.assetType === "image" && row.qualityTier === "draft") return fluxId;
+    if (row.assetType === "image" && row.qualityTier === "standard") return "microsoft/mai-image-2.7";
+    if (row.assetType === "image" && row.qualityTier === "best") return "openai/gpt-image-2.6-sunburst";
     return replaced.get(`${row.assetType}/${row.qualityTier}`)?.modelId ?? row.modelId;
   });
   expect(finalIds.filter(isRouter)).toEqual([]);
@@ -240,6 +243,12 @@ test("no enabled row in the migrations is a router, and video and audio stay unp
   expect(named).not.toMatch(/update\s+public\.generations/i);
   expect(imageApi).not.toMatch(/delete\s+from\s+public\.(model_configs|generations)/i);
   expect(imageApi).not.toMatch(/update\s+public\.generations/i);
+  expect(standardBest).not.toMatch(/delete\s+from\s+public\.(model_configs|generations)/i);
+  expect(standardBest).not.toMatch(/update\s+public\.generations/i);
+  expect(executableSql(standardBest)).toContain("microsoft/mai-image-2.7");
+  expect(executableSql(standardBest)).toContain("openai/gpt-image-2.6-sunburst");
+  expect(executableSql(standardBest)).not.toContain("google/gemini");
+  expect(executableSql(standardBest)).not.toContain("nano-banana");
 });
 
 test("image draft uses the published FLUX 3.1 per-image price plus 25 percent", () => {
@@ -278,4 +287,65 @@ test("image draft uses the published FLUX 3.1 per-image price plus 25 percent", 
   expect(dollarsToMicros(/max_completion_usd_per_million = ([0-9.]+)/.exec(update)?.[1] ?? "")).toBe(0);
   expect(sql).toContain("add column if not exists request_api");
   expect(sql).not.toMatch(/delete\s+from/i);
+});
+
+function executableSql(sql: string): string {
+  return sql
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("--"))
+    .join("\n");
+}
+
+test("image standard and best use temporary ceilings and keep a commented Gemini restore", () => {
+  const sql = readFileSync(
+    join(import.meta.dirname, "../../../supabase/migrations/20261204220000_image_standard_best_models.sql"),
+    "utf8",
+  );
+  const live = executableSql(sql);
+  expect(live).toContain("add column if not exists image_aspect_ratio");
+  expect(live).toContain("'1:1', '4:3', '3:4', '16:9', '9:16', '3:2', '2:3', 'auto'");
+  expect(live).toContain("'microsoft/mai-image-2.7'");
+  expect(live).toContain("'openai/gpt-image-2.6-sunburst'");
+  expect(live).toContain("request_api = 'images'");
+  expect(live).toContain("image_resolution = null");
+  expect(live).toContain("'1:1'");
+  expect(live).toContain("'high'");
+  expect(live).not.toContain("'xhigh'");
+  expect(live).not.toContain("'max'");
+  expect(live).not.toContain("google/gemini");
+  expect(live).not.toContain("nano-banana");
+  expect(live).not.toMatch(/delete\s+from/i);
+
+  for (const amount of ["0.100000", "0.300000"]) {
+    expect(live).toContain(amount);
+  }
+  const notes = [...live.matchAll(/'((?:MAI-Image|GPT Image)[^']*)'/g)].map((match) => match[1] ?? "");
+  expect(notes).toHaveLength(2);
+  for (const note of notes) {
+    expect(note.length).toBeGreaterThan(0);
+    expect(note.length).toBeLessThanOrEqual(280);
+    expect(note).toBe(note.trim());
+  }
+
+  const commented = sql
+    .split("\n")
+    .filter((line) => line.trim().startsWith("--"))
+    .join("\n");
+  expect(commented).toContain("google/gemini-3.1-flash-lite-image");
+  expect(commented).toContain("google/gemini-nano-banana-2.1");
+  expect(commented).toContain("0.048340");
+  expect(commented).toContain("0.076200");
+  expect(commented).toContain("0.042000");
+  expect(commented).toContain("0.312500");
+  expect(commented).toContain("1.875000");
+  expect(commented).toContain("9.375000");
+  expect(commented).toContain("2048");
+  const restore = /\/\*([\s\S]*?)\*\//.exec(sql)?.[1]?.trim() ?? "";
+  expect(restore.startsWith("update public.model_configs as config")).toBe(true);
+  expect(restore).toContain("request_api = 'chat'");
+  expect(restore).toContain("image_resolution = null");
+  expect(restore).toContain("image_quality = null");
+  expect(restore).toContain("image_aspect_ratio = null");
+  expect(restore.endsWith(";")).toBe(true);
 });

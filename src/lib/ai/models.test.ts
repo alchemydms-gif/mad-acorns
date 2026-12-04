@@ -15,6 +15,7 @@ type Row = {
   request_api?: string | null;
   image_resolution?: string | null;
   image_quality?: string | null;
+  image_aspect_ratio?: string | null;
 };
 
 const draft: Row = {
@@ -65,6 +66,7 @@ test("reads the enabled model and its max cost", async () => {
     requestApi: "chat",
     imageResolution: null,
     imageQuality: null,
+    imageAspectRatio: null,
   });
   expect(calls).toEqual([
     ["asset_type", "text"],
@@ -123,6 +125,73 @@ test("reads an Image API row's size and quality", async () => {
   expect(choice.requestApi).toBe("images");
   expect(choice.imageResolution).toBe("1K");
   expect(choice.imageQuality).toBe("low");
+  expect(choice.imageAspectRatio).toBeNull();
+});
+
+test("reads an image aspect ratio", async () => {
+  const choice = await getModel(
+    fakeClient({
+      data: {
+        ...draft,
+        asset_type: "image",
+        quality_tier: "standard",
+        request_api: "images",
+        image_resolution: null,
+        image_quality: null,
+        image_aspect_ratio: "1:1",
+      },
+      error: null,
+    }),
+    "image",
+    "standard",
+  );
+  expect(choice.imageAspectRatio).toBe("1:1");
+  expect(choice.imageResolution).toBeNull();
+  expect(choice.imageQuality).toBeNull();
+});
+
+test("keeps Image API settings when only the aspect-ratio column is missing", async () => {
+  const imageRow: Row = {
+    ...draft,
+    asset_type: "image",
+    quality_tier: "draft",
+    request_api: "images",
+    image_resolution: "1K",
+    image_quality: "low",
+  };
+  let selects = 0;
+  const supabase = {
+    from(table: string) {
+      if (table !== "model_configs") throw new Error(`unexpected table ${table}`);
+      return {
+        select(columns: string) {
+          selects += 1;
+          const missingAspect = columns.includes("image_aspect_ratio");
+          const result = missingAspect
+            ? { data: null, error: { message: "column model_configs.image_aspect_ratio does not exist", code: "42703" } }
+            : columns.includes("request_api")
+              ? { data: imageRow, error: null }
+              : { data: draft, error: null };
+          const filter = {
+            eq() {
+              return filter;
+            },
+            maybeSingle() {
+              return Promise.resolve(result);
+            },
+          };
+          return filter;
+        },
+      };
+    },
+  } as unknown as SupabaseClient;
+
+  const choice = await getModel(supabase, "image", "draft");
+  expect(selects).toBe(2);
+  expect(choice.requestApi).toBe("images");
+  expect(choice.imageResolution).toBe("1K");
+  expect(choice.imageQuality).toBe("low");
+  expect(choice.imageAspectRatio).toBeNull();
 });
 
 test("uses chat completions when the call columns are not in the database yet", async () => {

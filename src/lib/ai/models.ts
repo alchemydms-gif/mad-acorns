@@ -23,6 +23,7 @@ export type ModelChoice = {
   requestApi: RequestApi;
   imageResolution: string | null;
   imageQuality: string | null;
+  imageAspectRatio: string | null;
 };
 
 export class ModelConfigError extends Error {
@@ -45,12 +46,14 @@ type ModelConfigRow = {
   request_api?: string | null;
   image_resolution?: string | null;
   image_quality?: string | null;
+  image_aspect_ratio?: string | null;
 };
 
 const columns =
   "asset_type, quality_tier, model_id, max_cost_usd, max_output_tokens, max_prompt_usd_per_million, max_completion_usd_per_million, max_image_usd, enabled";
 
 const columnsWithCall = `${columns}, request_api, image_resolution, image_quality`;
+const columnsWithAspect = `${columnsWithCall}, image_aspect_ratio`;
 
 function isListed(value: string, allowed: readonly string[]): boolean {
   return allowed.includes(value);
@@ -79,9 +82,14 @@ type QueryError = { message?: string; code?: string };
 
 // The call columns ship in a later migration. Until that SQL is applied,
 // Postgres reports 42703 and PostgREST reports PGRST204. The message names the
-// missing column. Every row keeps the chat path until the columns exist.
+// missing column. A missing aspect-ratio column keeps the earlier Image API
+// columns. A missing request_api column keeps the chat path.
 function missingCallColumn(error: QueryError): boolean {
   return /request_api|image_resolution|image_quality/.test(error.message ?? "");
+}
+
+function missingAspectColumn(error: QueryError): boolean {
+  return /image_aspect_ratio/.test(error.message ?? "");
 }
 
 function requestApiOf(value: unknown): RequestApi {
@@ -120,7 +128,10 @@ export async function getModel(
       .eq("enabled", true)
       .maybeSingle();
 
-  let { data, error } = await lookup(columnsWithCall);
+  let { data, error } = await lookup(columnsWithAspect);
+  if (error && missingAspectColumn(error) && !missingCallColumn(error)) {
+    ({ data, error } = await lookup(columnsWithCall));
+  }
   if (error && missingCallColumn(error)) {
     ({ data, error } = await lookup(columns));
   }
@@ -174,5 +185,6 @@ export async function getModel(
     requestApi: requestApiOf(row.request_api),
     imageResolution: imageSetting(row.image_resolution),
     imageQuality: imageSetting(row.image_quality),
+    imageAspectRatio: imageSetting(row.image_aspect_ratio),
   };
 }

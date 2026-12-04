@@ -29,6 +29,7 @@ type ModelRow = {
   request_api?: string;
   image_resolution?: string | null;
   image_quality?: string | null;
+  image_aspect_ratio?: string | null;
 };
 
 // "Say hello" is 9 characters. At $1/M and 100 output tokens the worst case is $0.000109.
@@ -372,16 +373,112 @@ test("an Image API reply keeps the link and drops raw image bytes", async () => 
   expect(JSON.stringify(inserted)).not.toContain("aaaa");
 });
 
-test("refuses GPT Image when quality is missing or max, and sends an explicit other quality", async () => {
-  for (const imageQuality of [undefined, "max", "auto"] as const) {
-    const { deps, requests } = setup({
-      model: imageApiRow({
-        quality_tier: "best",
-        model_id: "openai/gpt-image-2.6-sunburst",
-        image_quality: imageQuality ?? null,
-        max_cost_usd: "1.000000",
-        max_image_usd: "0.050000",
-      }),
+function maiRow(overrides: Partial<ModelRow> = {}): ModelRow {
+  return imageApiRow({
+    quality_tier: "standard",
+    model_id: "microsoft/mai-image-2.7",
+    max_cost_usd: "0.100000",
+    max_output_tokens: 1,
+    max_prompt_usd_per_million: "0",
+    max_completion_usd_per_million: "0",
+    max_image_usd: "0.100000",
+    image_resolution: null,
+    image_quality: null,
+    image_aspect_ratio: "1:1",
+    ...overrides,
+  });
+}
+
+function gptImageRow(overrides: Partial<ModelRow> = {}): ModelRow {
+  return imageApiRow({
+    quality_tier: "best",
+    model_id: "openai/gpt-image-2.6-sunburst",
+    max_cost_usd: "0.300000",
+    max_output_tokens: 1,
+    max_prompt_usd_per_million: "0",
+    max_completion_usd_per_million: "0",
+    max_image_usd: "0.300000",
+    image_resolution: null,
+    image_quality: "high",
+    image_aspect_ratio: null,
+    ...overrides,
+  });
+}
+
+test("MAI sends aspect ratio 1:1 and no resolution or quality", async () => {
+  const { deps, requests, inserted } = setup({
+    model: maiRow(),
+    spend: { monthly_spend_cap_usd: "0.100000", spend_usd: "0" },
+    body: imageApiBody,
+  });
+  const result = await generate(
+    { ...request, assetType: "image", qualityTier: "standard", prompt: "a red maple leaf on a white background" },
+    deps,
+  );
+  expect(result.modelId).toBe("microsoft/mai-image-2.7");
+  expect(result.costUsd).toBe(0.0075);
+  expect(inserted[0]?.model_id).toBe("microsoft/mai-image-2.7");
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.url).toBe("https://openrouter.ai/api/v1/images");
+  const body = JSON.parse(String(requests[0]?.init?.body));
+  expect(body).toEqual({
+    model: "microsoft/mai-image-2.7",
+    prompt: "a red maple leaf on a white background",
+    n: 1,
+    response_format: "url",
+    aspect_ratio: "1:1",
+  });
+  expect(body.resolution).toBeUndefined();
+  expect(body.quality).toBeUndefined();
+});
+
+test("a MAI per-image ceiling does not grow with the prompt and the monthly cap still applies", async () => {
+  const longPrompt = "leaf ".repeat(400);
+  const allowed = setup({
+    model: maiRow(),
+    spend: { monthly_spend_cap_usd: "0.100000", spend_usd: "0" },
+    body: imageApiBody,
+  });
+  const result = await generate({ ...request, assetType: "image", qualityTier: "standard", prompt: longPrompt }, allowed.deps);
+  expect(result.costUsd).toBe(0.0075);
+  expect(allowed.requests).toHaveLength(1);
+
+  const refused = setup({
+    model: maiRow(),
+    spend: { monthly_spend_cap_usd: "0.050000", spend_usd: "0" },
+  });
+  await expect(
+    generate({ ...request, assetType: "image", qualityTier: "standard", prompt: longPrompt }, refused.deps),
+  ).rejects.toBeInstanceOf(SpendCapError);
+  expect(refused.requests).toHaveLength(0);
+  expect(refused.inserted).toHaveLength(0);
+});
+
+test("logs an Image API charge that exceeds the temporary ceiling", async () => {
+  const { deps, inserted, requests } = setup({
+    model: maiRow(),
+    spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+    body: {
+      data: [{ url: imageUrl, media_type: "image/png" }],
+      usage: { prompt_tokens: 20, completion_tokens: 1200, cost: 0.14 },
+    },
+  });
+  const result = await generate(
+    { ...request, assetType: "image", qualityTier: "standard", prompt: "a red maple leaf on a white background" },
+    deps,
+  );
+  expect(requests).toHaveLength(1);
+  expect(result.costUsd).toBe(0.14);
+  expect(result.warning).toMatch(/over the \$0\.10 ceiling/);
+  expect(result.warning).toMatch(/The real cost was logged/);
+  expect(inserted[0]?.cost_usd).toBe(0.14);
+  expect(inserted[0]?.model_id).toBe("microsoft/mai-image-2.7");
+});
+
+test("GPT Image sends quality high and refuses every other quality", async () => {
+  for (const imageQuality of [undefined, "xhigh", "max", "auto", "low", "medium"] as const) {
+    const { deps, requests, inserted } = setup({
+      model: gptImageRow({ image_quality: imageQuality ?? null }),
       spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
     });
     const error = await generate({ ...request, assetType: "image", qualityTier: "best" }, deps).then(
@@ -390,31 +487,46 @@ test("refuses GPT Image when quality is missing or max, and sends an explicit ot
     );
     expect(error).toBeInstanceOf(CostCeilingError);
     expect(String(error)).toMatch(/quality/i);
+    expect(String(error)).toMatch(/high/);
     expect(String(error)).not.toMatch(/token price/);
     expect(requests).toHaveLength(0);
+    expect(inserted).toHaveLength(0);
   }
 
   const { deps, requests } = setup({
-    model: imageApiRow({
-      quality_tier: "best",
-      model_id: "openai/gpt-image-2.6-sunburst",
-      image_quality: "high",
-      image_resolution: null,
-      max_cost_usd: "1.000000",
-      max_image_usd: "0.050000",
-    }),
+    model: gptImageRow(),
     spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
     body: imageApiBody,
   });
-  const result = await generate({ ...request, assetType: "image", qualityTier: "best" }, deps);
+  const result = await generate(
+    { ...request, assetType: "image", qualityTier: "best", prompt: "a red maple leaf on a white background" },
+    deps,
+  );
   expect(result.modelId).toBe("openai/gpt-image-2.6-sunburst");
-  const body = JSON.parse(String(requests[0]?.init?.body));
-  expect(body.quality).toBe("high");
-  expect(body.quality).not.toBe("max");
-  expect(JSON.stringify(body)).not.toContain("max");
-  expect(body.n).toBe(1);
-  expect(body.resolution).toBeUndefined();
+  expect(requests).toHaveLength(1);
   expect(requests[0]?.url).toBe("https://openrouter.ai/api/v1/images");
+  const body = JSON.parse(String(requests[0]?.init?.body));
+  expect(body).toEqual({
+    model: "openai/gpt-image-2.6-sunburst",
+    prompt: "a red maple leaf on a white background",
+    n: 1,
+    response_format: "url",
+    quality: "high",
+  });
+  expect(body.quality).toBe("high");
+  expect(body.resolution).toBeUndefined();
+  expect(body.aspect_ratio).toBeUndefined();
+});
+
+test("refuses an image shape the aspect-ratio list does not include", async () => {
+  const { deps, requests } = setup({
+    model: maiRow({ image_aspect_ratio: "21:9" }),
+    spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+  });
+  await expect(
+    generate({ ...request, assetType: "image", qualityTier: "standard" }, deps),
+  ).rejects.toBeInstanceOf(CostCeilingError);
+  expect(requests).toHaveLength(0);
 });
 
 test("a chat image row still needs token prices", async () => {
