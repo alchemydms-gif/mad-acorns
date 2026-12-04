@@ -46,7 +46,7 @@ const successBody = {
   usage: { prompt_tokens: 11, completion_tokens: 4, cost: 0.012345 },
 };
 
-function chain(result: { data: unknown; error: { message: string } | null }) {
+function chain(result: { data: unknown; error: { message: string; code?: string } | null }) {
   const filter = {
     eq() {
       return filter;
@@ -66,6 +66,7 @@ function setup(options: {
   spend?: { monthly_spend_cap_usd: string; spend_usd: string } | null;
   spendError?: string;
   insertError?: string;
+  insertOutcomes?: { error?: string; code?: string; id?: string }[];
   apiKey?: string;
   status?: number;
   body?: unknown;
@@ -104,12 +105,15 @@ function setup(options: {
       if (table === "generations") {
         return {
           insert(row: Record<string, unknown>) {
+            const scripted = options.insertOutcomes?.[inserted.length];
             inserted.push(row);
+            const failed = scripted ? scripted.error !== undefined : Boolean(options.insertError);
+            const message = scripted?.error ?? options.insertError ?? "insert failed";
             return {
               select: () =>
                 chain({
-                  data: options.insertError ? null : { id: "gen-1" },
-                  error: options.insertError ? { message: options.insertError } : null,
+                  data: failed ? null : { id: scripted?.id ?? "gen-1" },
+                  error: failed ? { message, ...(scripted?.code ? { code: scripted.code } : {}) } : null,
                 }),
             };
           },
@@ -124,6 +128,12 @@ function setup(options: {
     inserted,
     requests,
   };
+}
+
+function consoleSpies() {
+  return (["log", "info", "warn", "error", "debug"] as const).map((method) =>
+    vi.spyOn(console, method).mockImplementation(() => {}),
+  );
 }
 
 test("refuses when spend plus the worst case would exceed the cap", async () => {
@@ -183,18 +193,18 @@ test("allows a call that lands on the cap, logs the row, and records provider co
       imageCount: null,
       costUsd: 0.012345,
     });
-    expect(inserted).toEqual([
-      {
-        workspace_id: workspaceId,
-        user_id: userId,
-        model_id: "openrouter/auto",
-        prompt: "Say hello",
-        input_tokens: 11,
-        output_tokens: 4,
-        image_count: null,
-        cost_usd: 0.012345,
-      },
-    ]);
+    expect(inserted).toHaveLength(1);
+    expect(inserted[0]?.id).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(inserted[0]).toMatchObject({
+      workspace_id: workspaceId,
+      user_id: userId,
+      model_id: "openrouter/auto",
+      prompt: "Say hello",
+      input_tokens: 11,
+      output_tokens: 4,
+      image_count: null,
+      cost_usd: 0.012345,
+    });
     expect(requests).toHaveLength(1);
     const body = JSON.parse(String(requests[0]?.init?.body));
     expect(body).toMatchObject({
@@ -277,15 +287,133 @@ test("a failed OpenRouter call logs nothing billable", async () => {
 });
 
 test("the log insert failure does not call OpenRouter again", async () => {
-  const { deps, requests } = setup({ insertError: "disk full" });
-  await expect(generate(request, deps)).rejects.toThrow(/generation log could not be saved/);
-  expect(requests).toHaveLength(1);
+  const spies = consoleSpies();
+  try {
+    const { deps, requests, inserted } = setup({ insertError: "disk full" });
+    const result = await generate(request, deps);
+    expect(requests).toHaveLength(1);
+    expect(inserted).toHaveLength(3);
+    expect(result.costLogged).toBe(false);
+    expect(result.costUsd).toBe(0.012345);
+    expect(result.warning).toMatch(/could not be saved to the generation log/);
+  } finally {
+    spies.forEach((spy) => spy.mockRestore());
+  }
+});
+
+test("saves the generation log on the first try", async () => {
+  const spies = consoleSpies();
+  try {
+    const { deps, inserted, requests } = setup();
+    const result = await generate(request, deps);
+    expect(requests).toHaveLength(1);
+    expect(inserted).toHaveLength(1);
+    expect(result.generationId).toBe("gen-1");
+    expect(result.costUsd).toBe(0.012345);
+    expect(result.costLogged).toBeUndefined();
+    expect(result.warning).toBeUndefined();
+    expect(JSON.stringify(spies.map((spy) => spy.mock.calls))).not.toContain("generation_cost_unlogged");
+  } finally {
+    spies.forEach((spy) => spy.mockRestore());
+  }
+});
+
+test("saves the generation log when an earlier insert fails", async () => {
+  const spies = consoleSpies();
+  try {
+    const { deps, inserted, requests } = setup({
+      insertOutcomes: [{ error: "timeout" }, { error: "timeout" }, { id: "gen-retry" }],
+    });
+    const result = await generate(request, deps);
+    expect(requests).toHaveLength(1);
+    expect(inserted).toHaveLength(3);
+    expect(inserted.every((row) => row.id === inserted[0]?.id)).toBe(true);
+    expect(result.generationId).toBe("gen-retry");
+    expect(result.costUsd).toBe(0.012345);
+    expect(result.reply).toBe("Hello there");
+    expect(result.costLogged).toBeUndefined();
+    expect(result.warning).toBeUndefined();
+    expect(JSON.stringify(spies.map((spy) => spy.mock.calls))).not.toContain("generation_cost_unlogged");
+  } finally {
+    spies.forEach((spy) => spy.mockRestore());
+  }
+});
+
+test("a duplicate key means the cost was already saved", async () => {
+  const spies = consoleSpies();
+  try {
+    const { deps, inserted, requests } = setup({
+      insertOutcomes: [{ error: "duplicate key value", code: "23505" }],
+    });
+    const result = await generate(request, deps);
+    expect(requests).toHaveLength(1);
+    expect(inserted).toHaveLength(1);
+    expect(result.generationId).toBe(inserted[0]?.id);
+    expect(result.costLogged).toBeUndefined();
+    expect(result.warning).toBeUndefined();
+    expect(JSON.stringify(spies.map((spy) => spy.mock.calls))).not.toContain("generation_cost_unlogged");
+  } finally {
+    spies.forEach((spy) => spy.mockRestore());
+  }
+});
+
+test("records the cost when every generation log insert fails, without leaking the key", async () => {
+  const spies = consoleSpies();
+  try {
+    const { deps, inserted, requests } = setup({
+      insertError: `disk full ${KEY}`,
+      body: {
+        choices: [{ message: { content: `echo ${KEY}` } }],
+        usage: { prompt_tokens: 11, completion_tokens: 4, cost: 0.012345 },
+      },
+    });
+    const paid = { ...request, prompt: `  hello ${KEY}  ` };
+    const result = await generate(paid, deps);
+    expect(requests).toHaveLength(1);
+    expect(inserted).toHaveLength(3);
+    expect(inserted.every((row) => row.id === inserted[0]?.id)).toBe(true);
+    expect(result.generationId).toBe("");
+    expect(result.costLogged).toBe(false);
+    expect(result.costUsd).toBe(0.012345);
+    expect(result.modelId).toBe("openrouter/auto");
+    expect(result.inputTokens).toBe(11);
+    expect(result.outputTokens).toBe(4);
+    expect(result.reply).toBe("echo [redacted]");
+    expect(result.warning).toMatch(/This call was paid \(\$0\.012345\)/);
+    expect(result.warning).toMatch(/could not be saved to the generation log after 3 tries/);
+    expect(result.warning).toMatch(/has not been counted toward the monthly cap/);
+    expect(result.warning).not.toContain(KEY);
+
+    const errorLines = spies
+      .find((spy) => spy.mock.calls.some((call) => String(call[0]).includes("generation_cost_unlogged")))
+      ?.mock.calls.map((call) => call.map(String).join(" "))
+      .filter((line) => line.includes("generation_cost_unlogged"));
+    expect(errorLines).toHaveLength(1);
+    const logged = JSON.parse(String(errorLines?.[0]).slice(String(errorLines?.[0]).indexOf("{")));
+    expect(logged).toMatchObject({
+      event: "generation_cost_unlogged",
+      generationId: inserted[0]?.id,
+      workspaceId,
+      userId,
+      modelId: "openrouter/auto",
+      prompt: "hello [redacted]",
+      inputTokens: 11,
+      outputTokens: 4,
+      imageCount: null,
+      costUsd: 0.012345,
+      attempts: 3,
+    });
+    expect(logged.error).toContain("[redacted]");
+    expect(logged.error).not.toContain(KEY);
+    expect(JSON.stringify(spies.map((spy) => spy.mock.calls))).not.toContain(KEY);
+    expect(JSON.stringify(result)).not.toContain(KEY);
+  } finally {
+    spies.forEach((spy) => spy.mockRestore());
+  }
 });
 
 test("the key is sent to OpenRouter and never returned or logged", async () => {
-  const spies = (["log", "info", "warn", "error", "debug"] as const).map((method) =>
-    vi.spyOn(console, method).mockImplementation(() => {}),
-  );
+  const spies = consoleSpies();
   try {
     const leaked = setup({
       status: 401,
