@@ -409,7 +409,7 @@ const namedModels: [string, string, string, number][] = [
   ["text", "draft", "anthropic/claude-haiku-5.5", 0.00114],
   ["text", "standard", "anthropic/claude-sonnet-5.5", 0.0456],
   ["text", "best", "anthropic/claude-opus-5.5", 0.1824],
-  ["image", "draft", "google/gemini-3.1-flash-lite-image", 0.04709],
+  ["image", "draft", "black-forest-labs/flux-3-1-image", 0.009375],
   ["image", "standard", "google/gemini-3.1-flash-lite-image", 0.04834],
   ["image", "best", "google/gemini-nano-banana-2.1", 0.0762],
 ];

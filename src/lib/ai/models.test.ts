@@ -12,6 +12,9 @@ type Row = {
   max_completion_usd_per_million: number | string;
   max_image_usd: number | string;
   enabled: boolean;
+  request_api?: string | null;
+  image_resolution?: string | null;
+  image_quality?: string | null;
 };
 
 const draft: Row = {
@@ -59,6 +62,9 @@ test("reads the enabled model and its max cost", async () => {
     maxPromptUsdPerMillion: 3,
     maxCompletionUsdPerMillion: 15,
     maxImageUsd: 0,
+    requestApi: "chat",
+    imageResolution: null,
+    imageQuality: null,
   });
   expect(calls).toEqual([
     ["asset_type", "text"],
@@ -96,6 +102,60 @@ test("fails when the query returns an error", async () => {
   await expect(
     getModel(fakeClient({ data: null, error: { message: "connection refused" } }), "text", "draft"),
   ).rejects.toThrow("Model config lookup failed: connection refused");
+});
+
+test("reads an Image API row's size and quality", async () => {
+  const choice = await getModel(
+    fakeClient({
+      data: {
+        ...draft,
+        asset_type: "image",
+        quality_tier: "draft",
+        request_api: "images",
+        image_resolution: "1K",
+        image_quality: "low",
+      },
+      error: null,
+    }),
+    "image",
+    "draft",
+  );
+  expect(choice.requestApi).toBe("images");
+  expect(choice.imageResolution).toBe("1K");
+  expect(choice.imageQuality).toBe("low");
+});
+
+test("uses chat completions when the call columns are not in the database yet", async () => {
+  const results = [
+    { data: null, error: { message: "column model_configs.request_api does not exist", code: "42703" } },
+    { data: draft, error: null },
+  ];
+  let call = 0;
+  const supabase = {
+    from(table: string) {
+      if (table !== "model_configs") throw new Error(`unexpected table ${table}`);
+      return {
+        select() {
+          const result = results[call] ?? results[results.length - 1];
+          call += 1;
+          const filter = {
+            eq() {
+              return filter;
+            },
+            maybeSingle() {
+              return Promise.resolve(result);
+            },
+          };
+          return filter;
+        },
+      };
+    },
+  } as unknown as SupabaseClient;
+
+  const choice = await getModel(supabase, "text", "draft");
+  expect(call).toBe(2);
+  expect(choice.requestApi).toBe("chat");
+  expect(choice.modelId).toBe("example/named-model");
 });
 
 test("fails when the row is disabled, blank, or has a bad max cost", async () => {
