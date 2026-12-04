@@ -1,3 +1,3 @@
 -- No seed rows. Workspaces are created by a signed-in admin.
--- Placeholder model_configs rows are inserted by the migration so every
--- environment that applies migrations gets the same stand-in models.
+-- model_configs rows are inserted by the migrations so every environment
+-- that applies them gets the same models.

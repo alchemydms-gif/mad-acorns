@@ -1,0 +1,235 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test } from "vitest";
+
+// Prices read from the public models listing on 2026-12-04.
+// Prompt and completion amounts are USD per million tokens, stored here as
+// micro-dollars (millionths of a dollar) per million tokens.
+// Image rows also publish an image-output rate per million tokens. OpenRouter
+// does not publish a flat per-image dollar amount. imageTokens is the count
+// Google publishes for the size that row bounds, so the per-image price is
+// imageOutputUsdPerMillion * imageTokens / 1_000_000 dollars.
+const MICRO = 1_000_000;
+const MARGIN_NUMERATOR = 5;
+const MARGIN_DENOMINATOR = 4;
+
+type Pick = {
+  assetType: "text" | "image";
+  qualityTier: "draft" | "standard" | "best";
+  modelId: string;
+  promptUsdPerMillionMicros: number;
+  completionUsdPerMillionMicros: number;
+  imageOutputUsdPerMillion: number;
+  imageTokens: number;
+  maxOutputTokens: number;
+  coveredPromptChars: number;
+};
+
+const picks: Pick[] = [
+  {
+    assetType: "text",
+    qualityTier: "draft",
+    modelId: "anthropic/claude-haiku-5.5",
+    promptUsdPerMillionMicros: 100_000,
+    completionUsdPerMillionMicros: 500_000,
+    imageOutputUsdPerMillion: 0,
+    imageTokens: 0,
+    maxOutputTokens: 1024,
+    coveredPromptChars: 4000,
+  },
+  {
+    assetType: "text",
+    qualityTier: "standard",
+    modelId: "anthropic/claude-sonnet-5.5",
+    promptUsdPerMillionMicros: 2_000_000,
+    completionUsdPerMillionMicros: 10_000_000,
+    imageOutputUsdPerMillion: 0,
+    imageTokens: 0,
+    maxOutputTokens: 2048,
+    coveredPromptChars: 8000,
+  },
+  {
+    assetType: "text",
+    qualityTier: "best",
+    modelId: "anthropic/claude-opus-5.5",
+    promptUsdPerMillionMicros: 4_000_000,
+    completionUsdPerMillionMicros: 20_000_000,
+    imageOutputUsdPerMillion: 0,
+    imageTokens: 0,
+    maxOutputTokens: 4096,
+    coveredPromptChars: 16_000,
+  },
+  {
+    assetType: "image",
+    qualityTier: "draft",
+    modelId: "google/gemini-3.1-flash-lite-image",
+    promptUsdPerMillionMicros: 250_000,
+    completionUsdPerMillionMicros: 1_500_000,
+    imageOutputUsdPerMillion: 30,
+    imageTokens: 1120,
+    maxOutputTokens: 2048,
+    coveredPromptChars: 4000,
+  },
+  {
+    assetType: "image",
+    qualityTier: "standard",
+    modelId: "google/gemini-3.1-flash-lite-image",
+    promptUsdPerMillionMicros: 250_000,
+    completionUsdPerMillionMicros: 1_500_000,
+    imageOutputUsdPerMillion: 30,
+    imageTokens: 1120,
+    maxOutputTokens: 2048,
+    coveredPromptChars: 8000,
+  },
+  {
+    assetType: "image",
+    qualityTier: "best",
+    modelId: "google/gemini-nano-banana-2.1",
+    promptUsdPerMillionMicros: 1_500_000,
+    completionUsdPerMillionMicros: 7_500_000,
+    imageOutputUsdPerMillion: 30,
+    imageTokens: 1120,
+    maxOutputTokens: 2048,
+    coveredPromptChars: 8000,
+  },
+];
+
+// Same shape as reservationMicros in gateway.ts: prompt characters and the
+// output cap are priced at the ceiling, and an image row adds one image.
+function reservationMicros(
+  promptPerMillionMicros: number,
+  completionPerMillionMicros: number,
+  imageMicros: number,
+  promptChars: number,
+  maxOutputTokens: number,
+): number {
+  const promptCost = Math.ceil((promptPerMillionMicros * promptChars) / MICRO);
+  const completionCost = Math.ceil((completionPerMillionMicros * maxOutputTokens) / MICRO);
+  return promptCost + completionCost + imageMicros;
+}
+
+function withMargin(micros: number): number {
+  return Math.ceil((micros * MARGIN_NUMERATOR) / MARGIN_DENOMINATOR);
+}
+
+function imageMicros(pick: Pick): number {
+  return pick.imageOutputUsdPerMillion * pick.imageTokens;
+}
+
+function ceiling(pick: Pick) {
+  const prompt = withMargin(pick.promptUsdPerMillionMicros);
+  const completion = withMargin(pick.completionUsdPerMillionMicros);
+  const image = pick.assetType === "image" ? withMargin(imageMicros(pick)) : 0;
+  const maxCost = reservationMicros(prompt, completion, image, pick.coveredPromptChars, pick.maxOutputTokens);
+  return { prompt, completion, image, maxCost };
+}
+
+type SqlRow = {
+  assetType: string;
+  qualityTier: string;
+  modelId: string;
+  maxCostMicros: number;
+  maxOutputTokens: number;
+  promptMicros: number;
+  completionMicros: number;
+  imageMicros: number;
+  note: string;
+};
+
+function dollarsToMicros(text: string): number {
+  const [whole, fraction = ""] = text.split(".");
+  const padded = `${fraction}000000`.slice(0, 6);
+  return Number(whole) * MICRO + Number(padded);
+}
+
+function migrationSql(): string {
+  return readFileSync(
+    join(import.meta.dirname, "../../../supabase/migrations/20261204170000_named_model_prices.sql"),
+    "utf8",
+  );
+}
+
+function rowsFrom(sql: string): SqlRow[] {
+  const valuesAt = sql.indexOf("values");
+  const endAt = sql.indexOf(") as prices");
+  const block = sql.slice(valuesAt, endAt);
+  const tuple =
+    /\(\s*'([^']+)',\s*'([^']+)',\s*'([^']+)',\s*([0-9.]+),\s*(\d+),\s*([0-9.]+),\s*([0-9.]+),\s*([0-9.]+),\s*'([^']*)'\s*\)/g;
+  return [...block.matchAll(tuple)].map((match) => ({
+    assetType: match[1] ?? "",
+    qualityTier: match[2] ?? "",
+    modelId: match[3] ?? "",
+    maxCostMicros: dollarsToMicros(match[4] ?? ""),
+    maxOutputTokens: Number(match[5]),
+    promptMicros: dollarsToMicros(match[6] ?? ""),
+    completionMicros: dollarsToMicros(match[7] ?? ""),
+    imageMicros: dollarsToMicros(match[8] ?? ""),
+    note: match[9] ?? "",
+  }));
+}
+
+function isRouter(modelId: string): boolean {
+  const id = modelId.toLowerCase();
+  if (id.startsWith("~") || id.startsWith("openrouter/")) return true;
+  if (id.includes("router") || id.includes("pareto")) return true;
+  return /(?:^|[/-])auto(?:$|[/-])/.test(id);
+}
+
+test("named text and image rows use listed prices plus a 25 percent ceiling", () => {
+  const rows = rowsFrom(migrationSql());
+  expect(rows).toHaveLength(picks.length);
+
+  for (const pick of picks) {
+    const row = rows.find((item) => item.assetType === pick.assetType && item.qualityTier === pick.qualityTier);
+    const expected = ceiling(pick);
+    expect(row?.modelId).toBe(pick.modelId);
+    expect(isRouter(pick.modelId)).toBe(false);
+    expect(row?.maxOutputTokens).toBe(pick.maxOutputTokens);
+    expect(row?.promptMicros).toBe(expected.prompt);
+    expect(row?.completionMicros).toBe(expected.completion);
+    expect(row?.imageMicros).toBe(expected.image);
+    expect(row?.maxCostMicros).toBe(expected.maxCost);
+    expect(row?.promptMicros).toBeGreaterThanOrEqual(pick.promptUsdPerMillionMicros);
+    expect(row?.completionMicros).toBeGreaterThanOrEqual(pick.completionUsdPerMillionMicros);
+    expect(row?.note.startsWith("Placeholder.")).toBe(false);
+    expect(row?.note.includes("2026-12-04") || row?.note.includes("Prices match the draft row")).toBe(true);
+    expect(row?.note.length).toBeGreaterThan(0);
+    expect(row?.note.length).toBeLessThanOrEqual(280);
+    expect(row?.note).toBe(row?.note.trim());
+  }
+});
+
+test("no enabled row in the migrations is a router, and video and audio stay unpriced", () => {
+  const root = join(import.meta.dirname, "../../../supabase/migrations");
+  const original = readFileSync(join(root, "20261203013000_model_configs.sql"), "utf8");
+  const ceilings = readFileSync(join(root, "20261203180000_model_cost_ceiling.sql"), "utf8");
+  const named = migrationSql();
+  const seeded = [
+    ...original.matchAll(
+      /\('([^']+)', '([^']+)', '([^']+)', ([0-9.]+), true, 'Placeholder\./g,
+    ),
+  ].map((match) => ({
+    assetType: match[1] ?? "",
+    qualityTier: match[2] ?? "",
+    modelId: match[3] ?? "",
+  }));
+  expect(seeded).toHaveLength(12);
+
+  const updated = rowsFrom(named);
+  const replaced = new Map(updated.map((row) => [`${row.assetType}/${row.qualityTier}`, row]));
+  const finalIds = seeded.map((row) => replaced.get(`${row.assetType}/${row.qualityTier}`)?.modelId ?? row.modelId);
+  expect(finalIds.filter(isRouter)).toEqual([]);
+  expect(finalIds).not.toContain("openrouter/auto");
+  expect(updated.every((row) => row.assetType === "text" || row.assetType === "image")).toBe(true);
+  for (const assetType of ["video", "audio"]) {
+    for (const tier of ["draft", "standard", "best"]) {
+      const line = ceilings
+        .split("\n")
+        .find((item) => item.includes(`'${assetType}'`) && item.includes(`'${tier}'`));
+      expect(line).toMatch(/, 0, 0, 0\)/);
+    }
+  }
+
+  expect(named).not.toMatch(/delete\s+from\s+public\.(model_configs|generations)/i);
+  expect(named).not.toMatch(/update\s+public\.generations/i);
+});

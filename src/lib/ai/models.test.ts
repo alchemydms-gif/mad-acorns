@@ -17,7 +17,7 @@ type Row = {
 const draft: Row = {
   asset_type: "text",
   quality_tier: "draft",
-  model_id: "openrouter/auto",
+  model_id: "example/named-model",
   max_cost_usd: "0.050000",
   max_output_tokens: 512,
   max_prompt_usd_per_million: "3.000000",
@@ -53,7 +53,7 @@ test("reads the enabled model and its max cost", async () => {
   expect(choice).toEqual({
     assetType: "text",
     qualityTier: "draft",
-    modelId: "openrouter/auto",
+    modelId: "example/named-model",
     maxCostUsd: 0.05,
     maxOutputTokens: 512,
     maxPromptUsdPerMillion: 3,

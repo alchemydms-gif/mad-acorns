@@ -405,13 +405,16 @@ test("a member cannot write the other workspace's rows", async () => {
   expect(Number(workspace.data?.monthly_spend_cap_usd)).toBe(20);
 });
 
-const placeholderModels: [string, string, string, number][] = [
-  ["text", "draft", "openrouter/auto", 0.05],
-  ["text", "standard", "openrouter/auto", 0.2],
-  ["text", "best", "openrouter/auto", 1],
-  ["image", "draft", "google/gemini-3.1-flash-lite-image", 0.05],
-  ["image", "standard", "google/gemini-3.1-flash-image", 0.15],
-  ["image", "best", "openai/gpt-5.4-image-2", 0.4],
+const namedModels: [string, string, string, number][] = [
+  ["text", "draft", "anthropic/claude-haiku-5.5", 0.00114],
+  ["text", "standard", "anthropic/claude-sonnet-5.5", 0.0456],
+  ["text", "best", "anthropic/claude-opus-5.5", 0.1824],
+  ["image", "draft", "google/gemini-3.1-flash-lite-image", 0.04709],
+  ["image", "standard", "google/gemini-3.1-flash-lite-image", 0.04834],
+  ["image", "best", "google/gemini-nano-banana-2.1", 0.0762],
+];
+
+const refusedModels: [string, string, string, number][] = [
   ["video", "draft", "google/gemini-omni-1.1-flash", 1],
   ["video", "standard", "google/gemini-omni-1.2-flash", 4],
   ["video", "best", "google/gemini-omni-1.2-flash", 12],
@@ -420,7 +423,7 @@ const placeholderModels: [string, string, string, number][] = [
   ["audio", "best", "google/lyria-3-pro-preview", 1],
 ];
 
-test("a signed-in member can read placeholder model config and nothing else is enabled twice", async () => {
+test("a signed-in member can read model config and nothing else is enabled twice", async () => {
   const memberA = sessions.memberA;
   if (!memberA) throw new Error("member setup missing");
 
@@ -428,9 +431,18 @@ test("a signed-in member can read placeholder model config and nothing else is e
     .from("model_configs")
     .select("asset_type, quality_tier, model_id, max_cost_usd, enabled, note");
   expect(rows.error).toBeNull();
-  expect(rows.data).toHaveLength(placeholderModels.length);
+  expect(rows.data).toHaveLength(namedModels.length + refusedModels.length);
 
-  for (const [assetType, qualityTier, modelId, maxCost] of placeholderModels) {
+  for (const [assetType, qualityTier, modelId, maxCost] of namedModels) {
+    const row = rows.data?.find((item) => item.asset_type === assetType && item.quality_tier === qualityTier);
+    expect(row?.model_id).toBe(modelId);
+    expect(Number(row?.max_cost_usd)).toBeCloseTo(maxCost, 6);
+    expect(row?.enabled).toBe(true);
+    expect(row?.note.startsWith("Placeholder.")).toBe(false);
+    expect(row?.model_id).not.toMatch(/auto|router|openrouter\//i);
+  }
+
+  for (const [assetType, qualityTier, modelId, maxCost] of refusedModels) {
     const row = rows.data?.find((item) => item.asset_type === assetType && item.quality_tier === qualityTier);
     expect(row?.model_id).toBe(modelId);
     expect(Number(row?.max_cost_usd)).toBeCloseTo(maxCost);
@@ -561,6 +573,7 @@ test("the anon key cannot read workspace data or model config", async () => {
     expect(JSON.stringify(result.data ?? [])).not.toContain(promptA);
     expect(JSON.stringify(result.data ?? [])).not.toContain(promptB);
     expect(JSON.stringify(result.data ?? [])).not.toContain("openrouter/auto");
+    expect(JSON.stringify(result.data ?? [])).not.toContain("claude-haiku-5.5");
   }
 });
 
