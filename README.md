@@ -20,7 +20,7 @@ Model calls go through `src/lib/ai/gateway.ts`. It reads the model from `model_c
 
 ## First app admin
 
-Only an app admin can create a workspace, change a monthly spend cap, or edit `model_configs`. Family members cannot. Signed-in users can read the model table. The migration inserts placeholder OpenRouter ids, including `openrouter/auto` for text; the real picks come later. Each row also has `max_output_tokens` (sent as `max_tokens`) and placeholder prices: USD per million prompt tokens, USD per million completion tokens, and USD per image. The gateway sends those as OpenRouter `provider.max_price` (`prompt`, `completion`, and `image` for images) and refuses before the call when the worst case from the prompt length and those limits would exceed `max_cost_usd`. Video is not sent: the video API has no `max_price`. Audio is not sent: `max_price` has no audio field. The generation log is written by the server (the service role), not by a signed-in user. Nobody can insert into `app_admins` from the app. The first admin is recorded locally, and the key stays on this machine:
+Only an app admin can create a workspace, change a monthly spend cap, or edit `model_configs`. Family members cannot. Signed-in users can read the model table. Text and image rows name a specific OpenRouter model. The price ceilings sit 25 percent above that model's published price, so one call stays bounded. Each row also has `max_output_tokens` (sent as `max_tokens`) and prices: USD per million prompt tokens, USD per million completion tokens, and USD per image. The gateway sends those as OpenRouter `provider.max_price` (`prompt`, `completion`, and `image` for images) and refuses before the call when the worst case from the prompt length and those limits would exceed `max_cost_usd`. Video is not sent: the video API has no `max_price`. Audio is not sent: `max_price` has no audio field. The generation log is written by the server (the service role), not by a signed-in user. Nobody can insert into `app_admins` from the app. The first admin is recorded locally, and the key stays on this machine:
 
 ```bash
 npx supabase status --env --output-format text > /tmp/sb.env
@@ -64,7 +64,7 @@ This is the check that the gateway bills a real model and writes a row. Run it o
 npx supabase db query "update public.workspaces set monthly_spend_cap_usd = 5 where name = 'Home';"
 ```
 
-Use the workspace name you gave the admin script. The placeholder text/draft max cost is $0.05, so a cap of $5 covers a short call.
+Use the workspace name you gave the admin script. The text/draft per-call ceiling is $0.001140, so a cap of $5 covers a short call.
 
 4. Open http://127.0.0.1:3000 and sign in with the magic link from the local inbox (see [Inviting someone](#inviting-someone)). On the home page, pick that workspace, leave asset type on Text and tier on Draft, and send a short prompt.
 5. The page shows the reply, the model id, and the cost. Confirm the ledger:
@@ -73,7 +73,7 @@ Use the workspace name you gave the admin script. The placeholder text/draft max
 npx supabase db query "select model_id, left(prompt, 80) as prompt, input_tokens, output_tokens, image_count, cost_usd from public.generations order by created_at desc limit 5;"
 ```
 
-`model_id` should be the enabled `text` / `draft` row in `model_configs` (placeholder `openrouter/auto`). `cost_usd` is the usage cost OpenRouter returned for that call.
+`model_id` should be the enabled `text` / `draft` row in `model_configs` (`anthropic/claude-haiku-5.5`). `cost_usd` is the usage cost OpenRouter returned for that call.
 
 ## Checks
 

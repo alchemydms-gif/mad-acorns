@@ -32,7 +32,7 @@ type ModelRow = {
 const draft: ModelRow = {
   asset_type: "text",
   quality_tier: "draft",
-  model_id: "openrouter/auto",
+  model_id: "example/named-model",
   max_cost_usd: "1.000000",
   max_output_tokens: 100,
   max_prompt_usd_per_million: "1.000000",
@@ -186,7 +186,7 @@ test("allows a call that lands on the cap, logs the row, and records provider co
     const result = await generate(request, deps);
     expect(result).toMatchObject({
       generationId: "gen-1",
-      modelId: "openrouter/auto",
+      modelId: "example/named-model",
       reply: "Hello there",
       inputTokens: 11,
       outputTokens: 4,
@@ -198,7 +198,7 @@ test("allows a call that lands on the cap, logs the row, and records provider co
     expect(inserted[0]).toMatchObject({
       workspace_id: workspaceId,
       user_id: userId,
-      model_id: "openrouter/auto",
+      model_id: "example/named-model",
       prompt: "Say hello",
       input_tokens: 11,
       output_tokens: 4,
@@ -208,7 +208,7 @@ test("allows a call that lands on the cap, logs the row, and records provider co
     expect(requests).toHaveLength(1);
     const body = JSON.parse(String(requests[0]?.init?.body));
     expect(body).toMatchObject({
-      model: "openrouter/auto",
+      model: "example/named-model",
       messages: [{ role: "user", content: "Say hello" }],
       max_tokens: 100,
       provider: { max_price: { prompt: 1, completion: 1 } },
@@ -375,7 +375,7 @@ test("records the cost when every generation log insert fails, without leaking t
     expect(result.generationId).toBe("");
     expect(result.costLogged).toBe(false);
     expect(result.costUsd).toBe(0.012345);
-    expect(result.modelId).toBe("openrouter/auto");
+    expect(result.modelId).toBe("example/named-model");
     expect(result.inputTokens).toBe(11);
     expect(result.outputTokens).toBe(4);
     expect(result.reply).toBe("echo [redacted]");
@@ -395,7 +395,7 @@ test("records the cost when every generation log insert fails, without leaking t
       generationId: inserted[0]?.id,
       workspaceId,
       userId,
-      modelId: "openrouter/auto",
+      modelId: "example/named-model",
       prompt: "hello [redacted]",
       inputTokens: 11,
       outputTokens: 4,
