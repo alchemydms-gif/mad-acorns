@@ -5,32 +5,96 @@ const invited = "playwright-invited@example.com";
 const stranger = "playwright-stranger@example.com";
 const workspace = "Playwright room";
 
-test("an invited email signs in and an uninvited email is refused", async ({ page }) => {
-  execFileSync(process.execPath, ["scripts/invite.mjs", invited, "--workspace", workspace], {
-    stdio: "inherit",
-    env: process.env,
-  });
+test("an invited email signs in and a stranger sees the same check-your-email message", async ({
+  page,
+}) => {
+  invite(invited, ["--workspace", workspace]);
 
   await page.goto("/sign-in");
+  const strangerAt = Date.now();
   await page.getByLabel("Email").fill(stranger);
   await page.getByRole("button", { name: "Email me a sign-in link" }).click();
-  await expect(page.getByRole("status")).toContainText("isn't on the invite list");
-  await expect(page.getByRole("heading", { name: "Your workspaces" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
+  await expect(page.getByRole("status")).toHaveText(
+    `If ${stranger} is on the invite list, a sign-in link is on its way. It works once and expires in an hour.`,
+  );
+  await expect(page.getByText("isn't on the invite list")).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Which workspace?" })).toHaveCount(0);
+  await expect.poll(async () => inboxCount(stranger, strangerAt), { timeout: 2_500 }).toBe(0);
+
+  await page.getByRole("link", { name: "Use a different email" }).click();
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
 
   const requestedAt = Date.now();
   await page.getByLabel("Email").fill(invited);
   await page.getByRole("button", { name: "Email me a sign-in link" }).click();
-  await expect(page.getByRole("status")).toContainText("Check your email");
+  await expect(page.getByRole("status")).toHaveText(
+    `If ${invited} is on the invite list, a sign-in link is on its way. It works once and expires in an hour.`,
+  );
 
   const link = await magicLink(invited, requestedAt);
   await page.goto(link);
-  await expect(page.getByRole("heading", { name: workspace })).toBeVisible();
-  await expect(page.getByText(`Signed in as ${invited}`)).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Which workspace?" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Try a generation" })).toBeVisible();
+  await expect(page.locator("header").getByText(workspace, { exact: true })).toBeVisible();
 
   await page.getByLabel("Ask a model").fill("Say hello in one sentence");
   await page.getByRole("button", { name: "Send" }).click();
   await expect(page.getByText("monthly cap is $0")).toBeVisible();
 });
+
+test("a person with two workspaces picks one, and one workspace would skip that screen", async ({
+  page,
+}) => {
+  const email = "playwright-two@example.com";
+  invite(email, ["--workspace", "Playwright garden"]);
+  const otherId = invite("playwright-other@example.com", ["--workspace", "Playwright kitchen"]);
+  invite(email, ["--join", otherId, "--role", "member"]);
+
+  await page.goto("/sign-in");
+  const requestedAt = Date.now();
+  await page.getByLabel("Email").fill(email);
+  await page.getByRole("button", { name: "Email me a sign-in link" }).click();
+  await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
+
+  const link = await magicLink(email, requestedAt);
+  await page.goto(link);
+  await expect(page.getByRole("heading", { name: "Which workspace?" })).toBeVisible();
+  await page.getByRole("button", { name: "Choose Playwright garden" }).click();
+  await expect(page.getByRole("heading", { name: "Try a generation" })).toBeVisible();
+  await expect(page.locator("header").getByText("Playwright garden", { exact: true })).toBeVisible();
+
+  await page.getByRole("link", { name: "Switch workspace, current Playwright garden" }).click();
+  await expect(page.getByRole("heading", { name: "Which workspace?" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Choose Playwright kitchen" })).toBeVisible();
+  await page.getByRole("button", { name: "Choose Playwright kitchen" }).click();
+  await expect(page.locator("header").getByText("Playwright kitchen", { exact: true })).toBeVisible();
+});
+
+function invite(email: string, args: string[]) {
+  const output = execFileSync(process.execPath, ["scripts/invite.mjs", email, ...args], {
+    encoding: "utf8",
+    env: process.env,
+  });
+  const found = output.match(/Workspace ([0-9a-f-]{36})/i);
+  if (!found) throw new Error(output);
+  return found[1];
+}
+
+async function inboxCount(email: string, since: number) {
+  const inbox = process.env.MAILPIT_URL;
+  if (!inbox) throw new Error("Set MAILPIT_URL from `npx supabase status --env`.");
+  const response = await fetch(`${inbox}/api/v1/messages`);
+  if (!response.ok) return -1;
+  const payload = (await response.json()) as {
+    messages?: { Created: string; To?: { Address: string }[] }[];
+  };
+  return (payload.messages ?? []).filter(
+    (message) =>
+      Date.parse(message.Created) >= since - 5_000 &&
+      message.To?.some((to) => to.Address.toLowerCase() === email),
+  ).length;
+}
 
 async function magicLink(email: string, requestedAt: number) {
   const inbox = process.env.MAILPIT_URL;

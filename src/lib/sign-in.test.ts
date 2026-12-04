@@ -1,13 +1,17 @@
 import { expect, test } from "vitest";
 import {
   callbackUrl,
+  checkYourEmailMessage,
   isSignInStatus,
   localSiteOrigin,
   magicLinkOptions,
   normalizeEmail,
   originFromHost,
   redirectOrigin,
+  shouldSendMagicLink,
   signInCopy,
+  signInDelayMs,
+  visibleSignInStatus,
 } from "./sign-in";
 
 test("normalizes an invited email", () => {
@@ -97,8 +101,63 @@ test("magic links never create a user", () => {
   expect(options.shouldCreateUser).toBe(false);
 });
 
-test("refused copy is the message a stranger sees", () => {
-  expect(isSignInStatus("refused")).toBe(true);
-  expect(signInCopy.refused).toMatch(/invite list/i);
+test("every address gets the same check-your-email screen", () => {
+  const stranger = "stranger@example.com";
+  const invited = "sister@example.com";
+  expect(checkYourEmailMessage(stranger).replace(stranger, "EMAIL")).toBe(
+    checkYourEmailMessage(invited).replace(invited, "EMAIL"),
+  );
+  expect(checkYourEmailMessage(stranger)).toBe(
+    "If stranger@example.com is on the invite list, a sign-in link is on its way. It works once and expires in an hour.",
+  );
+  expect(checkYourEmailMessage(stranger)).not.toMatch(/isn't on the invite list/i);
+
+  const strangerScreen = visibleSignInStatus({
+    email: stranger,
+    siteConfigured: true,
+    lookupFailed: false,
+  });
+  const invitedScreen = visibleSignInStatus({
+    email: invited,
+    siteConfigured: true,
+    lookupFailed: false,
+  });
+  expect(strangerScreen).toBe("sent");
+  expect(invitedScreen).toBe("sent");
+  expect(shouldSendMagicLink({ status: strangerScreen, invited: false })).toBe(false);
+  expect(shouldSendMagicLink({ status: invitedScreen, invited: true })).toBe(true);
+  // A failed delivery still uses the shared screen, so the error text cannot name who is invited.
+  expect(
+    visibleSignInStatus({ email: invited, siteConfigured: true, lookupFailed: false }),
+  ).toBe("sent");
+  expect(shouldSendMagicLink({ status: "sent", invited: true })).toBe(true);
+});
+
+test("a broken site address fails before any invite check, for every email", () => {
+  expect(
+    visibleSignInStatus({ email: "stranger@example.com", siteConfigured: false, lookupFailed: false }),
+  ).toBe("failed");
+  expect(
+    visibleSignInStatus({ email: "sister@example.com", siteConfigured: false, lookupFailed: false }),
+  ).toBe("failed");
+  expect(
+    visibleSignInStatus({ email: "sister@example.com", siteConfigured: true, lookupFailed: true }),
+  ).toBe("failed");
+  expect(visibleSignInStatus({ email: null, siteConfigured: true, lookupFailed: false })).toBe("invalid");
+  expect(shouldSendMagicLink({ status: "failed", invited: true })).toBe(false);
+  expect(shouldSendMagicLink({ status: "invalid", invited: true })).toBe(false);
+});
+
+test("the old refusal status is not a screen", () => {
+  expect(isSignInStatus("refused")).toBe(false);
+  expect(isSignInStatus("sent")).toBe(true);
+  expect(signInCopy.sent).toMatch(/invite list/i);
+  expect(signInCopy.sent).not.toMatch(/isn't on the invite list/i);
   expect(isSignInStatus("nope")).toBe(false);
+});
+
+test("pads a fast sign-in reply up to the shared floor", () => {
+  expect(signInDelayMs(1_000, 1_100)).toBe(700);
+  expect(signInDelayMs(1_000, 1_000)).toBe(800);
+  expect(signInDelayMs(1_000, 2_000)).toBe(0);
 });

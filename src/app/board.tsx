@@ -29,8 +29,16 @@ function captionFor(reply: string | undefined, pictures: string[]): string {
   return reply;
 }
 
-export function Board({ rooms }: { rooms: Room[] }) {
-  const [workspaceId, setWorkspaceId] = useState(rooms[0]?.id ?? "");
+export function Board({
+  rooms,
+  initialWorkspaceId,
+}: {
+  rooms: Room[];
+  initialWorkspaceId?: string;
+}) {
+  const [workspaceId, setWorkspaceId] = useState(
+    rooms.some((room) => room.id === initialWorkspaceId) ? (initialWorkspaceId ?? "") : (rooms[0]?.id ?? ""),
+  );
   const [assetType, setAssetType] = useState<AssetType>("text");
   const [qualityTier, setQualityTier] = useState<QualityTier>("draft");
   const [prompt, setPrompt] = useState("");
@@ -65,16 +73,15 @@ export function Board({ rooms }: { rooms: Room[] }) {
     }
   }
 
-  const field =
-    "rounded-xl border border-zinc-300 bg-transparent px-3 py-2 font-normal dark:border-zinc-700";
+  const field = "rounded-[10px] border border-line bg-bg px-3 py-2 font-normal text-ink";
   const pictures = (result?.images ?? []).filter(displayableImage);
   const caption = captionFor(result?.reply, pictures);
 
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col px-6 pb-12">
-      <section className="flex flex-col gap-4 rounded-2xl border border-zinc-200 p-5 dark:border-zinc-800">
-        <h2 className="text-lg font-semibold">Try a generation</h2>
-        <p className="text-sm text-zinc-600 dark:text-zinc-400">
+    <div className="flex w-full max-w-3xl flex-col">
+      <section className="flex flex-col gap-4 rounded-[14px] border border-line bg-bg p-5">
+        <h2 className="text-[22px] font-semibold">Try a generation</h2>
+        <p className="text-sm text-muted">
           Sends the prompt through the gateway for the workspace you pick. The monthly cap is
           checked first, and a successful call is written to the generation log.
         </p>
@@ -141,12 +148,12 @@ export function Board({ rooms }: { rooms: Room[] }) {
           <button
             type="submit"
             disabled={asking || !workspaceId}
-            className="self-start rounded-full bg-zinc-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-60 dark:bg-zinc-100 dark:text-zinc-900"
+            className="inline-flex min-h-11 self-start items-center rounded-[10px] bg-oak px-4 font-semibold text-on-oak disabled:opacity-60"
           >
             {asking ? "Sending…" : "Send"}
           </button>
           {chatError ? (
-            <p role="alert" className="text-sm text-red-600">
+            <p role="alert" className="text-sm text-danger">
               {chatError}
             </p>
           ) : null}
@@ -160,7 +167,7 @@ export function Board({ rooms }: { rooms: Room[] }) {
                       key={index}
                       src={src}
                       alt="Generated image"
-                      className="max-h-[32rem] max-w-full rounded-xl border border-zinc-200 dark:border-zinc-800"
+                      className="max-h-[32rem] max-w-full rounded-xl border border-line"
                     />
                   ))
                 : null}
@@ -170,7 +177,7 @@ export function Board({ rooms }: { rooms: Room[] }) {
                   The model did not return an image.
                 </p>
               ) : null}
-              <p className="text-sm text-zinc-500">
+              <p className="text-sm text-muted">
                 {result.modelId} · ${(result.costUsd ?? 0).toFixed(6)}
                 {result.inputTokens != null
                   ? ` · ${result.inputTokens} in / ${result.outputTokens ?? 0} out`
@@ -179,7 +186,7 @@ export function Board({ rooms }: { rooms: Room[] }) {
                   ? ` · ${result.imageCount} image${result.imageCount === 1 ? "" : "s"}`
                   : ""}
               </p>
-              {result.warning ? <p className="text-sm text-red-600">{result.warning}</p> : null}
+              {result.warning ? <p className="text-sm text-danger">{result.warning}</p> : null}
             </div>
           ) : null}
         </form>
