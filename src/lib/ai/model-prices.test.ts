@@ -349,3 +349,33 @@ test("image standard and best use temporary ceilings and keep a commented Gemini
   expect(restore).toContain("image_aspect_ratio = null");
   expect(restore.endsWith(";")).toBe(true);
 });
+
+test("image standard and best use Dave's final ceilings and leave every other row alone", () => {
+  const sql = readFileSync(
+    join(import.meta.dirname, "../../../supabase/migrations/20261204233000_image_final_ceilings.sql"),
+    "utf8",
+  );
+  const live = executableSql(sql);
+  const set = live.slice(live.indexOf("set"), live.indexOf("from ("));
+  expect(set).toContain("max_cost_usd = prices.max_cost_usd");
+  expect(set).toContain("max_image_usd = prices.max_image_usd");
+  expect(set).toContain("note = prices.note");
+  expect(set).not.toContain("model_id");
+  expect(set).not.toContain("request_api");
+  expect(set).not.toContain("image_resolution");
+  expect(set).not.toContain("image_quality");
+  expect(set).not.toContain("image_aspect_ratio");
+  expect(live).toContain("0.070000");
+  expect(live).toContain("0.150000");
+  expect(live).toContain("$0.0349");
+  expect(live).toContain("$0.0412");
+  expect(live).toContain("microsoft/mai-image-2.7");
+  expect(live).toContain("openai/gpt-image-2.6-sunburst");
+  expect(live).not.toMatch(/delete\s+from/i);
+  const notes = [...live.matchAll(/'([^']*2026-12-04[^']*)'/g)].map((match) => match[1] ?? "");
+  expect(notes).toHaveLength(2);
+  for (const note of notes) {
+    expect(note.length).toBeLessThanOrEqual(280);
+    expect(note.toLowerCase()).toContain("dave");
+  }
+});

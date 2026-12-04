@@ -67,6 +67,8 @@ export type GenerateResult = {
   outputTokens: number | null;
   imageCount: number | null;
   costUsd: number;
+  // Renderable picture addresses for the test form. Never written to generations.
+  images?: string[];
   // Present only when OpenRouter charged us and the generations insert did not stick.
   costLogged?: false;
   warning?: string;
@@ -90,7 +92,14 @@ type ParsedCall = {
   outputTokens: number | null;
   imageCount: number | null;
   costUsd: number;
+  images: string[];
 };
+
+// Keep one inline picture under the platform response limit. A normal 1K image fits.
+const MAX_IMAGE_SRC_CHARS = 3_000_000;
+const EMPTY_IMAGE = "The model did not return an image, so nothing was logged.";
+const UNSHOWABLE_IMAGE = "The model did not return an image this page can show.";
+const TOO_LARGE_IMAGE = "The image was too large to show on this page.";
 
 function toMicros(value: unknown): number | null {
   if (typeof value === "string") {
@@ -145,24 +154,13 @@ function replyText(message: unknown): string {
   if (!Array.isArray(content)) return "";
   return content
     .map((part) => {
-      if (!part || typeof part !== "object" || (part as { type?: string }).type === "image_url") return "";
+      const type = part && typeof part === "object" ? (part as { type?: string }).type : "";
+      if (!part || typeof part !== "object" || type === "image_url" || type === "image") return "";
       const text = (part as { text?: unknown }).text;
       return typeof text === "string" ? text : "";
     })
     .join("")
     .trim();
-}
-
-function imageCountOf(message: unknown): number {
-  if (!message || typeof message !== "object") return 0;
-  const images = (message as { images?: unknown }).images;
-  if (Array.isArray(images)) return images.length;
-  const content = (message as { content?: unknown }).content;
-  if (!Array.isArray(content)) return 0;
-  return content.filter((part) => {
-    const type = part && typeof part === "object" ? (part as { type?: string }).type : "";
-    return type === "image_url" || type === "image";
-  }).length;
 }
 
 function providerMessage(payload: unknown, status: number): string {
@@ -245,30 +243,128 @@ function chatRequestBody(model: ModelChoice, prompt: string, assetType: AssetTyp
   };
 }
 
+type ImageHit = { src: string | null; tooLarge: boolean };
+type CollectedImages = { srcs: string[]; count: number; tooLarge: boolean };
+
+function normalizeMime(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const type = value.trim().toLowerCase();
+  if (type === "image/jpg") return "image/jpeg";
+  if (type === "image/png" || type === "image/jpeg" || type === "image/webp" || type === "image/gif") return type;
+  return null;
+}
+
+function sniffMime(bytes: string): string | null {
+  if (bytes.startsWith("iVBORw0KGgo")) return "image/png";
+  if (bytes.startsWith("/9j/")) return "image/jpeg";
+  if (bytes.startsWith("R0lGOD")) return "image/gif";
+  if (bytes.startsWith("UklGR")) return "image/webp";
+  return null;
+}
+
+function dataUrl(bytes: string, mediaType: string | null): string | null {
+  const cleaned = bytes.replace(/\s/g, "");
+  if (!cleaned || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)) return null;
+  const mime = mediaType ?? sniffMime(cleaned) ?? "image/png";
+  const src = `data:${mime};base64,${cleaned}`;
+  if (src.length > MAX_IMAGE_SRC_CHARS) return null;
+  return src;
+}
+
+function hitFromUrl(value: string): ImageHit | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (/^https?:\/\/\S+$/i.test(trimmed)) return { src: trimmed, tooLarge: false };
+  const data = /^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=]+)$/i.exec(trimmed.replace(/\s/g, ""));
+  if (!data) return null;
+  const kind = data[1]?.toLowerCase() === "jpg" ? "jpeg" : data[1]?.toLowerCase();
+  const src = dataUrl(data[2] ?? "", `image/${kind}`);
+  if (src) return { src, tooLarge: false };
+  return { src: null, tooLarge: true };
+}
+
+function hitFromBase64(bytes: string, mediaType: unknown): ImageHit | null {
+  if (!bytes.trim()) return null;
+  const src = dataUrl(bytes, normalizeMime(mediaType));
+  if (src) return { src, tooLarge: false };
+  const cleaned = bytes.replace(/\s/g, "");
+  return { src: null, tooLarge: `data:image/png;base64,${cleaned}`.length > MAX_IMAGE_SRC_CHARS };
+}
+
+function hitFromRecord(record: object): ImageHit | null {
+  const rec = record as { url?: unknown; b64_json?: unknown; media_type?: unknown; image_url?: unknown };
+  if (typeof rec.url === "string") {
+    const hit = hitFromUrl(rec.url);
+    if (hit?.src || hit?.tooLarge) return hit;
+  }
+  if (typeof rec.b64_json === "string") {
+    const hit = hitFromBase64(rec.b64_json, rec.media_type);
+    if (hit) return hit;
+  }
+  const nested = rec.image_url;
+  if (nested && typeof nested === "object" && typeof (nested as { url?: unknown }).url === "string") {
+    return hitFromUrl((nested as { url: string }).url);
+  }
+  return null;
+}
+
+function collectRecords(items: unknown[]): CollectedImages {
+  const srcs: string[] = [];
+  let count = 0;
+  let tooLarge = false;
+  for (const item of items) {
+    if (!item || typeof item !== "object") continue;
+    const hit = hitFromRecord(item);
+    if (!hit) continue;
+    count += 1;
+    if (hit.tooLarge) tooLarge = true;
+    if (hit.src) srcs.push(hit.src);
+  }
+  return { srcs, count, tooLarge };
+}
+
+function collectMessage(message: unknown): CollectedImages {
+  if (!message || typeof message !== "object") return { srcs: [], count: 0, tooLarge: false };
+  const images = (message as { images?: unknown }).images;
+  if (Array.isArray(images)) {
+    const found = collectRecords(images);
+    return { ...found, count: images.length };
+  }
+  const content = (message as { content?: unknown }).content;
+  if (!Array.isArray(content)) return { srcs: [], count: 0, tooLarge: false };
+  const parts = content.filter((part) => {
+    const type = part && typeof part === "object" ? (part as { type?: string }).type : "";
+    return type === "image_url" || type === "image";
+  });
+  const found = collectRecords(parts);
+  return { ...found, count: parts.length };
+}
+
+function visibleReply(text: string, collected: CollectedImages): string {
+  if (text) return text;
+  const links = collected.srcs.filter((src) => src.startsWith("http"));
+  if (links.length > 0) return links.join("\n");
+  if (collected.tooLarge && collected.srcs.length === 0) return TOO_LARGE_IMAGE;
+  if (collected.srcs.length > 0) return "Image ready.";
+  if (collected.count > 0) return UNSHOWABLE_IMAGE;
+  return "";
+}
+
 function parseImageCall(payload: unknown): ParsedCall | null {
   if (!payload || typeof payload !== "object") return null;
   const data = (payload as { data?: unknown }).data;
   const usage = (payload as { usage?: Usage }).usage;
   if (!Array.isArray(data) || !usage || typeof usage !== "object") return null;
-  const urls: string[] = [];
-  let images = 0;
-  for (const item of data) {
-    if (!item || typeof item !== "object") continue;
-    const record = item as { url?: unknown; b64_json?: unknown };
-    const url = typeof record.url === "string" ? record.url.trim() : "";
-    const bytes = typeof record.b64_json === "string" ? record.b64_json.trim() : "";
-    if (!url && !bytes) continue;
-    images += 1;
-    if (url) urls.push(url);
-  }
+  const collected = collectRecords(data);
   const cost = toMicros(usage.cost);
-  if (images === 0 || cost === null) return null;
+  if (collected.count === 0 || cost === null) return null;
   return {
-    reply: urls.length > 0 ? urls.join("\n") : "Image ready.",
+    reply: visibleReply("", collected),
     inputTokens: whole(usage.prompt_tokens),
     outputTokens: whole(usage.completion_tokens),
-    imageCount: images,
+    imageCount: collected.count,
     costUsd: cost / MICRO,
+    images: collected.srcs,
   };
 }
 
@@ -279,15 +375,16 @@ function parseCall(payload: unknown, assetType: AssetType): ParsedCall | null {
   if (!Array.isArray(choices) || !usage || typeof usage !== "object") return null;
   const message = (choices[0] as { message?: unknown } | undefined)?.message;
   const text = replyText(message);
-  const images = imageCountOf(message);
+  const collected = collectMessage(message);
   const cost = toMicros(usage.cost);
-  if ((!text && images === 0) || cost === null) return null;
+  if ((!text && collected.count === 0) || cost === null) return null;
   return {
-    reply: text || "Image ready.",
+    reply: visibleReply(text, collected),
     inputTokens: whole(usage.prompt_tokens),
     outputTokens: whole(usage.completion_tokens),
-    imageCount: images > 0 ? images : assetType === "image" ? 0 : null,
+    imageCount: collected.count > 0 ? collected.count : assetType === "image" ? 0 : null,
     costUsd: cost / MICRO,
+    images: collected.srcs,
   };
 }
 
@@ -489,7 +586,13 @@ export async function generate(request: GenerateRequest, deps: GatewayDeps = {})
 
   const parsed = imageApi ? parseImageCall(payload) : parseCall(payload, request.assetType);
   if (!parsed) {
-    throw new GatewayError("OpenRouter returned no usable reply or cost, so nothing was logged.");
+    const usage = payload && typeof payload === "object" ? (payload as { usage?: Usage }).usage : undefined;
+    const sawCost = toMicros(usage?.cost) !== null;
+    throw new GatewayError(
+      sawCost && (imageApi || request.assetType === "image")
+        ? EMPTY_IMAGE
+        : "OpenRouter returned no usable reply or cost, so nothing was logged.",
+    );
   }
 
   const generationId = crypto.randomUUID();
@@ -525,6 +628,7 @@ export async function generate(request: GenerateRequest, deps: GatewayDeps = {})
 
   const charged = toMicros(parsed.costUsd);
   const warning = resultWarning(charged, ceiling, logged);
+  const images = parsed.images.map((src) => scrub(src, apiKey)).filter((src) => src.length > 0);
 
   return {
     generationId: logged ? saved.id : "",
@@ -534,6 +638,7 @@ export async function generate(request: GenerateRequest, deps: GatewayDeps = {})
     outputTokens: parsed.outputTokens,
     imageCount: parsed.imageCount,
     costUsd: parsed.costUsd,
+    ...(images.length > 0 ? { images } : {}),
     ...(logged ? {} : { costLogged: false as const }),
     ...(warning ? { warning } : {}),
   };
