@@ -2,8 +2,9 @@
 -- https://openrouter.ai/api/v1/models on 2026-12-04.
 -- Per-million ceilings are 25 percent above the listed prompt and text-output
 -- prices. Per-image ceilings are 25 percent above the listed image-output rate
--- times the published token count for the size that row bounds (1120 tokens
--- for a 1K image, 2520 tokens for a 4K image on Gemini 3.1 Flash Image).
+-- times 1120 tokens, the published count for a 1K image. Image draft and
+-- standard stay on Gemini 3.1 Flash Lite Image. Image best is Nano Banana 2.1,
+-- a stand-in until the gateway can call the Image API.
 -- Updates the six enabled text and image rows in place.
 -- Does not delete model_configs rows and does not change generations, so the
 -- logged test call stays as history.
@@ -40,24 +41,24 @@ begin
       (
         'text',
         'standard',
-        'openai/gpt-4.1-mini',
-        0.008096,
+        'anthropic/claude-sonnet-5.5',
+        0.045600,
         2048,
-        0.500000,
-        2.000000,
+        2.500000,
+        12.500000,
         0.000000,
-        'GPT-4.1 mini. OpenRouter price on 2026-12-04 was $0.40 per million input tokens and $1.60 per million output tokens. Ceilings are 25 percent higher. One call may use 8000 characters and 2048 output tokens.'
+        'Claude Sonnet 5.5. OpenRouter price on 2026-12-04 was $2 per million input tokens and $10 per million output tokens. Ceilings are 25 percent higher. One call may use 8000 characters and 2048 output tokens.'
       ),
       (
         'text',
         'best',
-        'anthropic/claude-sonnet-5',
-        0.091200,
+        'anthropic/claude-opus-5.5',
+        0.182400,
         4096,
-        2.500000,
-        12.500000,
+        5.000000,
+        25.000000,
         0.000000,
-        'Claude Sonnet 5. OpenRouter price on 2026-12-04 was $2 per million input tokens and $10 per million output tokens. Ceilings are 25 percent higher. One call may use 16000 characters and 4096 output tokens.'
+        'Claude Opus 5.5. OpenRouter price on 2026-12-04 was $4 per million input tokens and $20 per million output tokens. Ceilings are 25 percent higher. One call may use 16000 characters and 4096 output tokens.'
       ),
       (
         'image',
@@ -84,13 +85,13 @@ begin
       (
         'image',
         'best',
-        'google/gemini-3.1-flash-image',
-        0.209360,
-        4096,
-        0.625000,
-        3.750000,
-        0.189000,
-        'Gemini 3.1 Flash Image. OpenRouter price on 2026-12-04 was $0.50 per million input tokens, $3 per million text output tokens, and $60 per million image-output tokens. The per-image ceiling is 25 percent above a 4K image (2520 tokens, $0.1512).'
+        'google/gemini-nano-banana-2.1',
+        0.076200,
+        2048,
+        1.875000,
+        9.375000,
+        0.042000,
+        'Nano Banana 2.1. OpenRouter price on 2026-12-04 was $1.50 per million input tokens, $7.50 per million text output tokens, and $30 per million image-output tokens. Per-image ceiling is 25 percent above a 1K image (1120 tokens, $0.0336).'
       )
   ) as prices(
     asset_type,
