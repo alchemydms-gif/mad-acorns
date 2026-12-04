@@ -14,7 +14,6 @@ type GenerateResponse = {
   inputTokens?: number | null;
   outputTokens?: number | null;
   imageCount?: number | null;
-  warning?: string;
 };
 
 export function Board({ rooms }: { rooms: Room[] }) {
@@ -148,7 +147,6 @@ export function Board({ rooms }: { rooms: Room[] }) {
                   ? ` · ${result.imageCount} image${result.imageCount === 1 ? "" : "s"}`
                   : ""}
               </p>
-              {result.warning ? <p className="text-sm text-red-600">{result.warning}</p> : null}
             </div>
           ) : null}
         </form>
