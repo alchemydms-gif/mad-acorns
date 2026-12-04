@@ -8,6 +8,7 @@ export const QUALITY_TIERS = ["draft", "standard", "best"] as const;
 
 export type AssetType = (typeof ASSET_TYPES)[number];
 export type QualityTier = (typeof QUALITY_TIERS)[number];
+export type RequestApi = "chat" | "images";
 
 export type ModelChoice = {
   assetType: AssetType;
@@ -18,6 +19,10 @@ export type ModelChoice = {
   maxPromptUsdPerMillion: number;
   maxCompletionUsdPerMillion: number;
   maxImageUsd: number;
+  // chat: OpenRouter chat completions. images: the Image API.
+  requestApi: RequestApi;
+  imageResolution: string | null;
+  imageQuality: string | null;
 };
 
 export class ModelConfigError extends Error {
@@ -37,10 +42,15 @@ type ModelConfigRow = {
   max_completion_usd_per_million?: number | string;
   max_image_usd?: number | string;
   enabled?: boolean;
+  request_api?: string | null;
+  image_resolution?: string | null;
+  image_quality?: string | null;
 };
 
 const columns =
   "asset_type, quality_tier, model_id, max_cost_usd, max_output_tokens, max_prompt_usd_per_million, max_completion_usd_per_million, max_image_usd, enabled";
+
+const columnsWithCall = `${columns}, request_api, image_resolution, image_quality`;
 
 function isListed(value: string, allowed: readonly string[]): boolean {
   return allowed.includes(value);
@@ -65,6 +75,30 @@ function rowOf(value: unknown): ModelConfigRow | null {
   return value as ModelConfigRow;
 }
 
+type QueryError = { message?: string; code?: string };
+
+// The call columns ship in a later migration. Until that SQL is applied,
+// Postgres reports 42703 and PostgREST reports PGRST204. The message names the
+// missing column. Every row keeps the chat path until the columns exist.
+function missingCallColumn(error: QueryError): boolean {
+  return /request_api|image_resolution|image_quality/.test(error.message ?? "");
+}
+
+function requestApiOf(value: unknown): RequestApi {
+  if (value === undefined || value === null || value === "") return "chat";
+  if (value === "chat" || value === "images") return value;
+  throw new ModelConfigError("Enabled model has an invalid call type.");
+}
+
+function imageSetting(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string") {
+    throw new ModelConfigError("Enabled model has an invalid image setting.");
+  }
+  const trimmed = value.trim();
+  return trimmed ? trimmed : null;
+}
+
 export async function getModel(
   supabase: SupabaseClient,
   assetType: AssetType,
@@ -77,13 +111,19 @@ export async function getModel(
     throw new ModelConfigError("Unknown quality tier.");
   }
 
-  const { data, error } = await supabase
-    .from("model_configs")
-    .select(columns)
-    .eq("asset_type", assetType)
-    .eq("quality_tier", qualityTier)
-    .eq("enabled", true)
-    .maybeSingle();
+  const lookup = (selected: string) =>
+    supabase
+      .from("model_configs")
+      .select(selected)
+      .eq("asset_type", assetType)
+      .eq("quality_tier", qualityTier)
+      .eq("enabled", true)
+      .maybeSingle();
+
+  let { data, error } = await lookup(columnsWithCall);
+  if (error && missingCallColumn(error)) {
+    ({ data, error } = await lookup(columns));
+  }
 
   if (error) {
     throw new ModelConfigError(`Model config lookup failed: ${error.message}`);
@@ -131,5 +171,8 @@ export async function getModel(
     maxPromptUsdPerMillion,
     maxCompletionUsdPerMillion,
     maxImageUsd,
+    requestApi: requestApiOf(row.request_api),
+    imageResolution: imageSetting(row.image_resolution),
+    imageQuality: imageSetting(row.image_quality),
   };
 }

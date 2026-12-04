@@ -26,6 +26,9 @@ type ModelRow = {
   max_completion_usd_per_million: string;
   max_image_usd: string;
   enabled: boolean;
+  request_api?: string;
+  image_resolution?: string | null;
+  image_quality?: string | null;
 };
 
 // "Say hello" is 9 characters. At $1/M and 100 output tokens the worst case is $0.000109.
@@ -221,6 +224,211 @@ test("allows a call that lands on the cap, logs the row, and records provider co
   } finally {
     delete process.env.OPENROUTER_MODEL;
   }
+});
+
+const imageUrl = "https://example.test/generated/leaf.png";
+
+function imageApiRow(overrides: Partial<ModelRow> = {}): ModelRow {
+  return {
+    asset_type: "image",
+    quality_tier: "draft",
+    model_id: "black-forest-labs/flux-3-1-image",
+    max_cost_usd: "0.009375",
+    max_output_tokens: 1,
+    max_prompt_usd_per_million: "0",
+    max_completion_usd_per_million: "0",
+    max_image_usd: "0.009375",
+    enabled: true,
+    request_api: "images",
+    image_resolution: "1K",
+    image_quality: "low",
+    ...overrides,
+  };
+}
+
+const imageApiBody = {
+  created: 1748372400,
+  data: [{ url: imageUrl, media_type: "image/png" }],
+  usage: { prompt_tokens: 4, completion_tokens: 0, cost: 0.0075 },
+};
+
+test("an Image API row sends one image at the row's size and quality and logs the cost", async () => {
+  const { deps, requests, inserted } = setup({
+    model: imageApiRow(),
+    spend: { monthly_spend_cap_usd: "1.000000", spend_usd: "0" },
+    body: imageApiBody,
+  });
+  const result = await generate({ ...request, assetType: "image", prompt: "  a red maple leaf  " }, deps);
+  expect(result).toMatchObject({
+    generationId: "gen-1",
+    modelId: "black-forest-labs/flux-3-1-image",
+    reply: imageUrl,
+    inputTokens: 4,
+    outputTokens: 0,
+    imageCount: 1,
+    costUsd: 0.0075,
+  });
+  expect(inserted[0]).toMatchObject({
+    model_id: "black-forest-labs/flux-3-1-image",
+    prompt: "a red maple leaf",
+    image_count: 1,
+    cost_usd: 0.0075,
+  });
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.url).toBe("https://openrouter.ai/api/v1/images");
+  const body = JSON.parse(String(requests[0]?.init?.body));
+  expect(body).toEqual({
+    model: "black-forest-labs/flux-3-1-image",
+    prompt: "a red maple leaf",
+    n: 1,
+    response_format: "url",
+    resolution: "1K",
+    quality: "low",
+  });
+});
+
+test("a per-image price does not grow with the prompt", async () => {
+  const { deps, requests } = setup({
+    model: imageApiRow(),
+    spend: { monthly_spend_cap_usd: "0.009375", spend_usd: "0" },
+    body: imageApiBody,
+  });
+  const prompt = "leaf ".repeat(200);
+  const result = await generate({ ...request, assetType: "image", prompt }, deps);
+  expect(result.costUsd).toBe(0.0075);
+  expect(requests).toHaveLength(1);
+});
+
+test("refuses an Image API call whose per-image ceiling exceeds the row", async () => {
+  const { deps, requests, inserted } = setup({
+    model: imageApiRow({ max_cost_usd: "0.001000" }),
+    spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+  });
+  await expect(generate({ ...request, assetType: "image" }, deps)).rejects.toBeInstanceOf(CostCeilingError);
+  await expect(generate({ ...request, assetType: "image" }, deps)).rejects.toThrow(/\$0\.009375/);
+  expect(requests).toHaveLength(0);
+  expect(inserted).toHaveLength(0);
+});
+
+test("refuses an Image API call that would exceed the monthly cap", async () => {
+  const { deps, requests, inserted } = setup({
+    model: imageApiRow(),
+    spend: { monthly_spend_cap_usd: "0.009000", spend_usd: "0" },
+  });
+  await expect(generate({ ...request, assetType: "image" }, deps)).rejects.toBeInstanceOf(SpendCapError);
+  expect(requests).toHaveLength(0);
+  expect(inserted).toHaveLength(0);
+});
+
+test("records an Image API cost when the generation log insert fails", async () => {
+  const spies = consoleSpies();
+  try {
+    const { deps, requests, inserted } = setup({
+      model: imageApiRow(),
+      spend: { monthly_spend_cap_usd: "1", spend_usd: "0" },
+      insertError: `disk full ${KEY}`,
+      body: imageApiBody,
+    });
+    const result = await generate({ ...request, assetType: "image", prompt: "a red maple leaf" }, deps);
+    expect(requests).toHaveLength(1);
+    expect(inserted).toHaveLength(3);
+    expect(result.costLogged).toBe(false);
+    expect(result.costUsd).toBe(0.0075);
+    expect(result.imageCount).toBe(1);
+    expect(result.warning).toMatch(/could not be saved to the generation log after 3 tries/);
+    expect(result.warning).not.toContain(KEY);
+    const errorLines = spies
+      .find((spy) => spy.mock.calls.some((call) => String(call[0]).includes("generation_cost_unlogged")))
+      ?.mock.calls.map((call) => call.map(String).join(" "))
+      .filter((line) => line.includes("generation_cost_unlogged"));
+    expect(errorLines).toHaveLength(1);
+    const logged = JSON.parse(String(errorLines?.[0]).slice(String(errorLines?.[0]).indexOf("{")));
+    expect(logged).toMatchObject({
+      event: "generation_cost_unlogged",
+      modelId: "black-forest-labs/flux-3-1-image",
+      imageCount: 1,
+      costUsd: 0.0075,
+      attempts: 3,
+    });
+    expect(JSON.stringify(logged)).not.toContain(KEY);
+  } finally {
+    spies.forEach((spy) => spy.mockRestore());
+  }
+});
+
+test("an Image API reply keeps the link and drops raw image bytes", async () => {
+  const { deps, inserted } = setup({
+    model: imageApiRow(),
+    spend: { monthly_spend_cap_usd: "1", spend_usd: "0" },
+    body: {
+      data: [{ b64_json: "a".repeat(80) }],
+      usage: { prompt_tokens: 1, completion_tokens: 0, cost: 0.0075 },
+    },
+  });
+  const result = await generate({ ...request, assetType: "image" }, deps);
+  expect(result.reply).toBe("Image ready.");
+  expect(result.imageCount).toBe(1);
+  expect(JSON.stringify(result)).not.toContain("aaaa");
+  expect(JSON.stringify(inserted)).not.toContain("aaaa");
+});
+
+test("refuses GPT Image when quality is missing or max, and sends an explicit other quality", async () => {
+  for (const imageQuality of [undefined, "max", "auto"] as const) {
+    const { deps, requests } = setup({
+      model: imageApiRow({
+        quality_tier: "best",
+        model_id: "openai/gpt-image-2.6-sunburst",
+        image_quality: imageQuality ?? null,
+        max_cost_usd: "1.000000",
+        max_image_usd: "0.050000",
+      }),
+      spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+    });
+    const error = await generate({ ...request, assetType: "image", qualityTier: "best" }, deps).then(
+      () => null,
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(CostCeilingError);
+    expect(String(error)).toMatch(/quality/i);
+    expect(String(error)).not.toMatch(/token price/);
+    expect(requests).toHaveLength(0);
+  }
+
+  const { deps, requests } = setup({
+    model: imageApiRow({
+      quality_tier: "best",
+      model_id: "openai/gpt-image-2.6-sunburst",
+      image_quality: "high",
+      image_resolution: null,
+      max_cost_usd: "1.000000",
+      max_image_usd: "0.050000",
+    }),
+    spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+    body: imageApiBody,
+  });
+  const result = await generate({ ...request, assetType: "image", qualityTier: "best" }, deps);
+  expect(result.modelId).toBe("openai/gpt-image-2.6-sunburst");
+  const body = JSON.parse(String(requests[0]?.init?.body));
+  expect(body.quality).toBe("high");
+  expect(body.quality).not.toBe("max");
+  expect(JSON.stringify(body)).not.toContain("max");
+  expect(body.n).toBe(1);
+  expect(body.resolution).toBeUndefined();
+  expect(requests[0]?.url).toBe("https://openrouter.ai/api/v1/images");
+});
+
+test("a chat image row still needs token prices", async () => {
+  const { deps, requests } = setup({
+    model: {
+      ...draft,
+      asset_type: "image",
+      max_prompt_usd_per_million: "0",
+      max_completion_usd_per_million: "0",
+      max_image_usd: "0.040000",
+    },
+  });
+  await expect(generate({ ...request, assetType: "image" }, deps)).rejects.toBeInstanceOf(CostCeilingError);
+  expect(requests).toHaveLength(0);
 });
 
 test("logs the image count for an image model", async () => {

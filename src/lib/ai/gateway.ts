@@ -1,6 +1,11 @@
 // Server-only OpenRouter entry point. Every model call goes through generate().
 // SUPABASE_SERVICE_ROLE_KEY and OPENROUTER_API_KEY are read on the request,
 // never from a NEXT_PUBLIC_ name, and never written to logs or responses.
+// Chat rows use chat completions and provider.max_price. Image rows with
+// request_api = images use the Image API. That API has no max_price field, so
+// the ceiling is enforced here: a per-image row reserves the stored per-image
+// ceiling (the published size-and-quality price plus 25 percent) and refuses
+// before the call when that amount would exceed the row or the monthly cap.
 // A paid call retries the generations insert. If that still fails, the cost is
 // written to the server log as generation_cost_unlogged and the caller is told.
 
@@ -8,6 +13,10 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { getModel, type AssetType, type ModelChoice, type QualityTier } from "./models";
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
+const OPENROUTER_IMAGES_URL = "https://openrouter.ai/api/v1/images";
+// Image API qualities we will send. "max" is the dearest GPT Image setting and is never sent.
+const IMAGE_QUALITIES = new Set(["low", "medium", "high", "xhigh"]);
+const IMAGE_RESOLUTIONS = new Set(["512", "768", "1K", "1.5K", "2K", "2.5K", "3.5K", "4K", "8K"]);
 const MICRO = 1_000_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const GENERATION_LOG_ATTEMPTS = 3;
@@ -163,6 +172,89 @@ function providerMessage(payload: unknown, status: number): string {
   return `OpenRouter returned ${status}.`;
 }
 
+function isGptImage(modelId: string): boolean {
+  return /gpt-image/i.test(modelId);
+}
+
+// Throws before any HTTP call. GPT Image must name low, medium, high, or xhigh.
+function imageQualityToSend(model: ModelChoice): string | null {
+  const quality = model.imageQuality;
+  if (isGptImage(model.modelId) && !quality) {
+    throw new CostCeilingError(
+      "GPT Image needs an explicit quality of low, medium, high, or xhigh, so the call was not sent.",
+    );
+  }
+  if (!quality) return null;
+  if (!IMAGE_QUALITIES.has(quality)) {
+    throw new CostCeilingError(
+      quality.toLowerCase() === "max"
+        ? "Image quality max is never sent, so the call was not sent."
+        : "This image quality is not allowed, so the call was not sent.",
+    );
+  }
+  return quality;
+}
+
+function imageResolutionToSend(model: ModelChoice): string | null {
+  const resolution = model.imageResolution;
+  if (!resolution) return null;
+  if (!IMAGE_RESOLUTIONS.has(resolution)) {
+    throw new CostCeilingError("This image size is not allowed, so the call was not sent.");
+  }
+  return resolution;
+}
+
+function imageRequestBody(model: ModelChoice, prompt: string): Record<string, unknown> {
+  const quality = imageQualityToSend(model);
+  const resolution = imageResolutionToSend(model);
+  return {
+    model: model.modelId,
+    prompt,
+    n: 1,
+    response_format: "url",
+    ...(resolution ? { resolution } : {}),
+    ...(quality ? { quality } : {}),
+  };
+}
+
+function chatRequestBody(model: ModelChoice, prompt: string, assetType: AssetType): Record<string, unknown> {
+  return {
+    model: model.modelId,
+    messages: [{ role: "user", content: prompt }],
+    max_tokens: model.maxOutputTokens,
+    provider: { max_price: maxPrice(model) },
+    usage: { include: true },
+    ...(assetType === "image" ? { modalities: ["image", "text"] } : {}),
+  };
+}
+
+function parseImageCall(payload: unknown): ParsedCall | null {
+  if (!payload || typeof payload !== "object") return null;
+  const data = (payload as { data?: unknown }).data;
+  const usage = (payload as { usage?: Usage }).usage;
+  if (!Array.isArray(data) || !usage || typeof usage !== "object") return null;
+  const urls: string[] = [];
+  let images = 0;
+  for (const item of data) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as { url?: unknown; b64_json?: unknown };
+    const url = typeof record.url === "string" ? record.url.trim() : "";
+    const bytes = typeof record.b64_json === "string" ? record.b64_json.trim() : "";
+    if (!url && !bytes) continue;
+    images += 1;
+    if (url) urls.push(url);
+  }
+  const cost = toMicros(usage.cost);
+  if (images === 0 || cost === null) return null;
+  return {
+    reply: urls.length > 0 ? urls.join("\n") : "Image ready.",
+    inputTokens: whole(usage.prompt_tokens),
+    outputTokens: whole(usage.completion_tokens),
+    imageCount: images,
+    costUsd: cost / MICRO,
+  };
+}
+
 function parseCall(payload: unknown, assetType: AssetType): ParsedCall | null {
   if (!payload || typeof payload !== "object") return null;
   const choices = (payload as { choices?: unknown }).choices;
@@ -290,6 +382,7 @@ export async function generate(request: GenerateRequest, deps: GatewayDeps = {})
   const fetchImpl = deps.fetchImpl ?? fetch;
   const apiKey = deps.apiKey !== undefined ? deps.apiKey : await openRouterKey();
   const model = await getModel(supabase, request.assetType, request.qualityTier);
+  const imageApi = request.assetType === "image" && model.requestApi === "images";
   if (request.assetType === "video" || request.assetType === "audio") {
     throw new CostCeilingError(
       request.assetType === "video"
@@ -297,7 +390,14 @@ export async function generate(request: GenerateRequest, deps: GatewayDeps = {})
         : "OpenRouter has no per-audio price ceiling, so this call was not sent.",
     );
   }
-  if (model.maxPromptUsdPerMillion <= 0 || model.maxCompletionUsdPerMillion <= 0) {
+  // Resolve size and quality before the money checks so a forbidden quality is never priced or sent.
+  if (imageApi) {
+    imageQualityToSend(model);
+    imageResolutionToSend(model);
+  }
+  // Chat rows need token rates because provider.max_price is how OpenRouter caps them.
+  // A per-image Image API row can leave the token rates at 0: the published bill is the one image.
+  if (!imageApi && (model.maxPromptUsdPerMillion <= 0 || model.maxCompletionUsdPerMillion <= 0)) {
     throw new CostCeilingError("This model has no token price ceiling, so the call was not sent.");
   }
   if (request.assetType === "image" && model.maxImageUsd <= 0) {
@@ -338,22 +438,20 @@ export async function generate(request: GenerateRequest, deps: GatewayDeps = {})
   }
   if (!apiKey) throw new GatewayError("OPENROUTER_API_KEY is not set.", 503);
 
+  const endpoint = imageApi ? OPENROUTER_IMAGES_URL : OPENROUTER_URL;
+  const requestBody = imageApi
+    ? imageRequestBody(model, prompt)
+    : chatRequestBody(model, prompt, request.assetType);
+
   let response: Response;
   try {
-    response = await fetchImpl(OPENROUTER_URL, {
+    response = await fetchImpl(endpoint, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${apiKey}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({
-        model: model.modelId,
-        messages: [{ role: "user", content: prompt }],
-        max_tokens: model.maxOutputTokens,
-        provider: { max_price: maxPrice(model) },
-        usage: { include: true },
-        ...(request.assetType === "image" ? { modalities: ["image", "text"] } : {}),
-      }),
+      body: JSON.stringify(requestBody),
       cache: "no-store",
     });
   } catch (error) {
@@ -371,7 +469,7 @@ export async function generate(request: GenerateRequest, deps: GatewayDeps = {})
     throw new GatewayError(scrub(providerMessage(payload, response.status), apiKey));
   }
 
-  const parsed = parseCall(payload, request.assetType);
+  const parsed = imageApi ? parseImageCall(payload) : parseCall(payload, request.assetType);
   if (!parsed) {
     throw new GatewayError("OpenRouter returned no usable reply or cost, so nothing was logged.");
   }

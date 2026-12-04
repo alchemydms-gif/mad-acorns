@@ -204,6 +204,9 @@ test("no enabled row in the migrations is a router, and video and audio stay unp
   const original = readFileSync(join(root, "20261203013000_model_configs.sql"), "utf8");
   const ceilings = readFileSync(join(root, "20261203180000_model_cost_ceiling.sql"), "utf8");
   const named = migrationSql();
+  const imageApi = readFileSync(join(root, "20261204200000_image_api_tiers.sql"), "utf8");
+  const fluxId = /model_id = '([^']+)'/.exec(imageApi)?.[1] ?? "";
+  expect(fluxId).toBe("black-forest-labs/flux-3-1-image");
   const seeded = [
     ...original.matchAll(
       /\('([^']+)', '([^']+)', '([^']+)', ([0-9.]+), true, 'Placeholder\./g,
@@ -217,7 +220,10 @@ test("no enabled row in the migrations is a router, and video and audio stay unp
 
   const updated = rowsFrom(named);
   const replaced = new Map(updated.map((row) => [`${row.assetType}/${row.qualityTier}`, row]));
-  const finalIds = seeded.map((row) => replaced.get(`${row.assetType}/${row.qualityTier}`)?.modelId ?? row.modelId);
+  const finalIds = seeded.map((row) => {
+    if (row.assetType === "image" && row.qualityTier === "draft") return fluxId;
+    return replaced.get(`${row.assetType}/${row.qualityTier}`)?.modelId ?? row.modelId;
+  });
   expect(finalIds.filter(isRouter)).toEqual([]);
   expect(finalIds).not.toContain("openrouter/auto");
   expect(updated.every((row) => row.assetType === "text" || row.assetType === "image")).toBe(true);
@@ -232,4 +238,44 @@ test("no enabled row in the migrations is a router, and video and audio stay unp
 
   expect(named).not.toMatch(/delete\s+from\s+public\.(model_configs|generations)/i);
   expect(named).not.toMatch(/update\s+public\.generations/i);
+  expect(imageApi).not.toMatch(/delete\s+from\s+public\.(model_configs|generations)/i);
+  expect(imageApi).not.toMatch(/update\s+public\.generations/i);
+});
+
+test("image draft uses the published FLUX 3.1 per-image price plus 25 percent", () => {
+  const sql = readFileSync(
+    join(import.meta.dirname, "../../../supabase/migrations/20261204200000_image_api_tiers.sql"),
+    "utf8",
+  );
+  const publishedMicros = 7_500;
+  const ceilingMicros = Math.ceil((publishedMicros * 5) / 4);
+  expect(ceilingMicros).toBe(9_375);
+
+  const update = sql.slice(sql.indexOf("update public.model_configs"), sql.indexOf("get diagnostics"));
+  expect(update).toContain("asset_type = 'image'");
+  expect(update).toContain("quality_tier = 'draft'");
+  expect(update).not.toContain("'standard'");
+  expect(update).not.toContain("'best'");
+  expect(update).not.toContain("'text'");
+  expect(update).toContain("'black-forest-labs/flux-3-1-image'");
+  expect(update).toContain("'images'");
+  expect(update).toContain("'1K'");
+  expect(update).toContain("'low'");
+  expect(update).not.toContain("'max'");
+
+  const note = /note = '([^']*)'/.exec(update)?.[1] ?? "";
+  expect(note).toContain("2026-12-04");
+  expect(note).toContain("$0.0075");
+  expect(note.length).toBeGreaterThan(0);
+  expect(note.length).toBeLessThanOrEqual(280);
+  expect(note).toBe(note.trim());
+
+  for (const column of ["max_cost_usd", "max_image_usd"]) {
+    const amount = new RegExp(`${column} = ([0-9.]+)`).exec(update)?.[1] ?? "";
+    expect(dollarsToMicros(amount)).toBe(ceilingMicros);
+  }
+  expect(dollarsToMicros(/max_prompt_usd_per_million = ([0-9.]+)/.exec(update)?.[1] ?? "")).toBe(0);
+  expect(dollarsToMicros(/max_completion_usd_per_million = ([0-9.]+)/.exec(update)?.[1] ?? "")).toBe(0);
+  expect(sql).toContain("add column if not exists request_api");
+  expect(sql).not.toMatch(/delete\s+from/i);
 });
