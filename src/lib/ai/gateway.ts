@@ -1,6 +1,8 @@
 // Server-only OpenRouter entry point. Every model call goes through generate().
 // SUPABASE_SERVICE_ROLE_KEY and OPENROUTER_API_KEY are read on the request,
 // never from a NEXT_PUBLIC_ name, and never written to logs or responses.
+// A paid call retries the generations insert. If that still fails, the cost is
+// written to the server log as generation_cost_unlogged and the caller is told.
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { getModel, type AssetType, type ModelChoice, type QualityTier } from "./models";
@@ -8,6 +10,8 @@ import { getModel, type AssetType, type ModelChoice, type QualityTier } from "./
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 const MICRO = 1_000_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const GENERATION_LOG_ATTEMPTS = 3;
+const DUPLICATE_KEY = "23505";
 
 export class GatewayError extends Error {
   readonly status: number;
@@ -49,6 +53,8 @@ export type GenerateResult = {
   outputTokens: number | null;
   imageCount: number | null;
   costUsd: number;
+  // Present only when OpenRouter charged us and the generations insert did not stick.
+  costLogged?: false;
   warning?: string;
 };
 
@@ -193,6 +199,85 @@ async function openRouterKey(): Promise<string> {
   return process.env.OPENROUTER_API_KEY ?? "";
 }
 
+type GenerationInsert = {
+  id: string;
+  workspace_id: string;
+  user_id: string;
+  model_id: string;
+  prompt: string;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  image_count: number | null;
+  cost_usd: number;
+};
+
+// Same primary key on every try. A lost response after a successful insert
+// comes back as a duplicate key, which means the cost is already on the ledger.
+async function saveGeneration(
+  supabase: SupabaseClient,
+  row: GenerationInsert,
+): Promise<{ id: string } | { error: string }> {
+  let lastError = "The generation log returned no id.";
+  for (let attempt = 0; attempt < GENERATION_LOG_ATTEMPTS; attempt += 1) {
+    const inserted = await supabase.from("generations").insert(row).select("id").single();
+    if (inserted.error) {
+      if (inserted.error.code === DUPLICATE_KEY) return { id: row.id };
+      const message = inserted.error.message.trim();
+      if (message) lastError = message;
+      continue;
+    }
+    if (inserted.data?.id) return { id: inserted.data.id };
+  }
+  return { error: lastError };
+}
+
+function logUnrecordedCost(
+  details: {
+    generationId: string;
+    workspaceId: string;
+    userId: string;
+    modelId: string;
+    prompt: string;
+    inputTokens: number | null;
+    outputTokens: number | null;
+    imageCount: number | null;
+    costUsd: number;
+    error: string;
+  },
+  apiKey: string,
+): void {
+  const line = {
+    event: "generation_cost_unlogged",
+    generationId: details.generationId,
+    workspaceId: details.workspaceId,
+    userId: details.userId,
+    modelId: details.modelId,
+    prompt: scrub(details.prompt, apiKey),
+    inputTokens: details.inputTokens,
+    outputTokens: details.outputTokens,
+    imageCount: details.imageCount,
+    costUsd: details.costUsd,
+    attempts: GENERATION_LOG_ATTEMPTS,
+    error: scrub(details.error, apiKey),
+  };
+  console.error(`generation_cost_unlogged ${JSON.stringify(line)}`);
+}
+
+function resultWarning(charged: number | null, ceiling: number, logged: boolean): string | undefined {
+  const parts: string[] = [];
+  if (charged !== null && charged > ceiling) {
+    const over = `OpenRouter charged ${dollars(charged)}, over the ${dollars(ceiling)} ceiling for this model.`;
+    parts.push(logged ? `${over} The real cost was logged.` : over);
+  }
+  if (!logged) {
+    const amount = charged !== null ? ` (${dollars(charged)})` : "";
+    parts.push(
+      `This call was paid${amount} but the cost could not be saved to the generation log after ${GENERATION_LOG_ATTEMPTS} tries. It has not been counted toward the monthly cap. Search the server log for generation_cost_unlogged.`,
+    );
+  }
+  return parts.length > 0 ? parts.join(" ") : undefined;
+}
+
 export async function generate(request: GenerateRequest, deps: GatewayDeps = {}): Promise<GenerateResult> {
   const prompt = request.prompt.trim();
   if (!prompt) throw new GatewayError("Write a prompt first.", 400);
@@ -291,44 +376,49 @@ export async function generate(request: GenerateRequest, deps: GatewayDeps = {})
     throw new GatewayError("OpenRouter returned no usable reply or cost, so nothing was logged.");
   }
 
-  const inserted = await supabase
-    .from("generations")
-    .insert({
-      workspace_id: request.workspaceId,
-      user_id: request.userId,
-      model_id: model.modelId,
-      prompt,
-      input_tokens: parsed.inputTokens,
-      output_tokens: parsed.outputTokens,
-      image_count: parsed.imageCount,
-      cost_usd: parsed.costUsd,
-    })
-    .select("id")
-    .single();
-  if (inserted.error || !inserted.data?.id) {
-    throw new GatewayError(
-      scrub(
-        `The model answered, but the generation log could not be saved. ${inserted.error?.message ?? ""}`.trim(),
-        apiKey,
-      ),
-      500,
+  const generationId = crypto.randomUUID();
+  const saved = await saveGeneration(supabase, {
+    id: generationId,
+    workspace_id: request.workspaceId,
+    user_id: request.userId,
+    model_id: model.modelId,
+    prompt,
+    input_tokens: parsed.inputTokens,
+    output_tokens: parsed.outputTokens,
+    image_count: parsed.imageCount,
+    cost_usd: parsed.costUsd,
+  });
+  const logged = "id" in saved;
+  if (!logged) {
+    logUnrecordedCost(
+      {
+        generationId,
+        workspaceId: request.workspaceId,
+        userId: request.userId,
+        modelId: model.modelId,
+        prompt,
+        inputTokens: parsed.inputTokens,
+        outputTokens: parsed.outputTokens,
+        imageCount: parsed.imageCount,
+        costUsd: parsed.costUsd,
+        error: saved.error,
+      },
+      apiKey,
     );
   }
 
   const charged = toMicros(parsed.costUsd);
-  const warning =
-    charged !== null && charged > ceiling
-      ? `OpenRouter charged ${dollars(charged)}, over the ${dollars(ceiling)} ceiling for this model. The real cost was logged.`
-      : undefined;
+  const warning = resultWarning(charged, ceiling, logged);
 
   return {
-    generationId: inserted.data.id,
+    generationId: logged ? saved.id : "",
     modelId: model.modelId,
     reply: scrub(parsed.reply, apiKey),
     inputTokens: parsed.inputTokens,
     outputTokens: parsed.outputTokens,
     imageCount: parsed.imageCount,
     costUsd: parsed.costUsd,
+    ...(logged ? {} : { costLogged: false as const }),
     ...(warning ? { warning } : {}),
   };
 }

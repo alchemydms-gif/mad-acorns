@@ -87,6 +87,7 @@ export async function POST(request: Request) {
       outputTokens: result.outputTokens,
       imageCount: result.imageCount,
       ...(result.warning ? { warning: result.warning } : {}),
+      ...(result.costLogged === false ? { costLogged: false } : {}),
     });
   } catch (error) {
     if (error instanceof GatewayError) {
