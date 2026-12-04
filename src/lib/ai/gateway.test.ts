@@ -264,6 +264,7 @@ test("an Image API row sends one image at the row's size and quality and logs th
     generationId: "gen-1",
     modelId: "black-forest-labs/flux-3-1-image",
     reply: imageUrl,
+    images: [imageUrl],
     inputTokens: 4,
     outputTokens: 0,
     imageCount: 1,
@@ -357,31 +358,92 @@ test("records an Image API cost when the generation log insert fails", async () 
   }
 });
 
-test("an Image API reply keeps the link and drops raw image bytes", async () => {
+test("an Image API url is returned for the page and is not stored as bytes", async () => {
+  const { deps, inserted } = setup({
+    model: imageApiRow(),
+    spend: { monthly_spend_cap_usd: "1", spend_usd: "0" },
+    body: imageApiBody,
+  });
+  const result = await generate({ ...request, assetType: "image" }, deps);
+  expect(result.reply).toBe(imageUrl);
+  expect(result.images).toEqual([imageUrl]);
+  expect(JSON.stringify(inserted)).not.toContain(imageUrl);
+});
+
+test("base64 image data becomes a data URL for the page and is not stored", async () => {
+  const bytes = "a".repeat(80);
   const { deps, inserted } = setup({
     model: imageApiRow(),
     spend: { monthly_spend_cap_usd: "1", spend_usd: "0" },
     body: {
-      data: [{ b64_json: "a".repeat(80) }],
+      data: [{ b64_json: bytes, media_type: "image/png" }],
       usage: { prompt_tokens: 1, completion_tokens: 0, cost: 0.0075 },
     },
   });
   const result = await generate({ ...request, assetType: "image" }, deps);
   expect(result.reply).toBe("Image ready.");
+  expect(result.images).toEqual([`data:image/png;base64,${bytes}`]);
   expect(result.imageCount).toBe(1);
-  expect(JSON.stringify(result)).not.toContain("aaaa");
-  expect(JSON.stringify(inserted)).not.toContain("aaaa");
+  expect(JSON.stringify(inserted)).not.toContain(bytes);
+});
+
+test("a data URI from the Image API is passed through and is not stored", async () => {
+  const dataUrl = "data:image/png;base64,iVBORw0KGgo";
+  const { deps, inserted } = setup({
+    model: imageApiRow(),
+    spend: { monthly_spend_cap_usd: "1", spend_usd: "0" },
+    body: {
+      data: [{ url: dataUrl }],
+      usage: { prompt_tokens: 1, completion_tokens: 0, cost: 0.0075 },
+    },
+  });
+  const result = await generate({ ...request, assetType: "image" }, deps);
+  expect(result.images).toEqual([dataUrl]);
+  expect(result.reply).toBe("Image ready.");
+  expect(JSON.stringify(inserted)).not.toContain("iVBORw0KGgo");
+});
+
+test("an Image API response with no picture is a visible error and is not logged", async () => {
+  for (const data of [[{}], [{ url: "  " }], [{ b64_json: "" }], [{ url: "javascript:alert(1)" }]]) {
+    const { deps, inserted, requests } = setup({
+      model: imageApiRow(),
+      spend: { monthly_spend_cap_usd: "1", spend_usd: "0" },
+      body: { data, usage: { prompt_tokens: 1, completion_tokens: 0, cost: 0.0075 } },
+    });
+    await expect(generate({ ...request, assetType: "image" }, deps)).rejects.toThrow(/did not return an image/);
+    expect(requests).toHaveLength(1);
+    expect(inserted).toHaveLength(0);
+  }
+});
+
+test("an oversized inline image is not returned and the cost is still logged", async () => {
+  const bytes = "a".repeat(3_000_001);
+  const { deps, inserted } = setup({
+    model: imageApiRow(),
+    spend: { monthly_spend_cap_usd: "1", spend_usd: "0" },
+    body: {
+      data: [{ b64_json: bytes, media_type: "image/png" }],
+      usage: { prompt_tokens: 1, completion_tokens: 0, cost: 0.0075 },
+    },
+  });
+  const result = await generate({ ...request, assetType: "image" }, deps);
+  expect(result.reply).toBe("The image was too large to show on this page.");
+  expect(result.images).toBeUndefined();
+  expect(result.imageCount).toBe(1);
+  expect(result.costUsd).toBe(0.0075);
+  expect(inserted[0]?.cost_usd).toBe(0.0075);
+  expect(JSON.stringify(inserted)).not.toContain(bytes);
 });
 
 function maiRow(overrides: Partial<ModelRow> = {}): ModelRow {
   return imageApiRow({
     quality_tier: "standard",
     model_id: "microsoft/mai-image-2.7",
-    max_cost_usd: "0.100000",
+    max_cost_usd: "0.070000",
     max_output_tokens: 1,
     max_prompt_usd_per_million: "0",
     max_completion_usd_per_million: "0",
-    max_image_usd: "0.100000",
+    max_image_usd: "0.070000",
     image_resolution: null,
     image_quality: null,
     image_aspect_ratio: "1:1",
@@ -393,11 +455,11 @@ function gptImageRow(overrides: Partial<ModelRow> = {}): ModelRow {
   return imageApiRow({
     quality_tier: "best",
     model_id: "openai/gpt-image-2.6-sunburst",
-    max_cost_usd: "0.300000",
+    max_cost_usd: "0.150000",
     max_output_tokens: 1,
     max_prompt_usd_per_million: "0",
     max_completion_usd_per_million: "0",
-    max_image_usd: "0.300000",
+    max_image_usd: "0.150000",
     image_resolution: null,
     image_quality: "high",
     image_aspect_ratio: null,
@@ -408,7 +470,7 @@ function gptImageRow(overrides: Partial<ModelRow> = {}): ModelRow {
 test("MAI sends aspect ratio 1:1 and no resolution or quality", async () => {
   const { deps, requests, inserted } = setup({
     model: maiRow(),
-    spend: { monthly_spend_cap_usd: "0.100000", spend_usd: "0" },
+    spend: { monthly_spend_cap_usd: "0.070000", spend_usd: "0" },
     body: imageApiBody,
   });
   const result = await generate(
@@ -436,7 +498,7 @@ test("a MAI per-image ceiling does not grow with the prompt and the monthly cap 
   const longPrompt = "leaf ".repeat(400);
   const allowed = setup({
     model: maiRow(),
-    spend: { monthly_spend_cap_usd: "0.100000", spend_usd: "0" },
+    spend: { monthly_spend_cap_usd: "0.070000", spend_usd: "0" },
     body: imageApiBody,
   });
   const result = await generate({ ...request, assetType: "image", qualityTier: "standard", prompt: longPrompt }, allowed.deps);
@@ -469,7 +531,7 @@ test("logs an Image API charge that exceeds the temporary ceiling", async () => 
   );
   expect(requests).toHaveLength(1);
   expect(result.costUsd).toBe(0.14);
-  expect(result.warning).toMatch(/over the \$0\.10 ceiling/);
+  expect(result.warning).toMatch(/over the \$0\.07 ceiling/);
   expect(result.warning).toMatch(/The real cost was logged/);
   expect(inserted[0]?.cost_usd).toBe(0.14);
   expect(inserted[0]?.model_id).toBe("microsoft/mai-image-2.7");
@@ -561,13 +623,60 @@ test("logs the image count for an image model", async () => {
   });
   const result = await generate({ ...request, assetType: "image" }, deps);
   expect(result.imageCount).toBe(2);
-  expect(result.reply).toBe("Image ready.");
+  expect(result.reply).toBe("The model did not return an image this page can show.");
+  expect(result.images).toBeUndefined();
   expect(result.costUsd).toBe(0.04);
   expect(inserted[0]?.image_count).toBe(2);
   const body = JSON.parse(String(requests[0]?.init?.body));
   expect(body.modalities).toEqual(["image", "text"]);
   expect(body.max_tokens).toBe(100);
   expect(body.provider.max_price).toEqual({ prompt: 1, completion: 1, image: 0.04 });
+});
+
+test("a chat image can be a link or a data URL, and the bytes are not stored", async () => {
+  const dataUrl = "data:image/webp;base64,UklGRg";
+  const chatImage = {
+    ...draft,
+    asset_type: "image",
+    model_id: "google/gemini-3.1-flash-lite-image",
+    max_cost_usd: "0.050000",
+    max_image_usd: "0.040000",
+  };
+  const encoded = setup({
+    model: chatImage,
+    spend: { monthly_spend_cap_usd: "1", spend_usd: "0" },
+    body: {
+      choices: [
+        {
+          message: {
+            content: [
+              { type: "text", text: "A red leaf" },
+              { type: "image_url", image_url: { url: dataUrl } },
+            ],
+          },
+        },
+      ],
+      usage: { prompt_tokens: 4, completion_tokens: 1, cost: 0.02 },
+    },
+  });
+  const withBytes = await generate({ ...request, assetType: "image" }, encoded.deps);
+  expect(withBytes.reply).toBe("A red leaf");
+  expect(withBytes.images).toEqual([dataUrl]);
+  expect(withBytes.imageCount).toBe(1);
+  expect(JSON.stringify(encoded.inserted)).not.toContain("UklGRg");
+
+  const linked = setup({
+    model: chatImage,
+    spend: { monthly_spend_cap_usd: "1", spend_usd: "0" },
+    body: {
+      choices: [{ message: { content: "", images: [{ image_url: { url: imageUrl } }] } }],
+      usage: { prompt_tokens: 1, completion_tokens: 0, cost: 0.02 },
+    },
+  });
+  const withLink = await generate({ ...request, assetType: "image" }, linked.deps);
+  expect(withLink.images).toEqual([imageUrl]);
+  expect(withLink.reply).toBe(imageUrl);
+  expect(JSON.stringify(linked.inserted)).not.toContain(imageUrl);
 });
 
 test("logs the real cost when OpenRouter charges more than the ceiling", async () => {

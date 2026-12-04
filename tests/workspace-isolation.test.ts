@@ -410,8 +410,8 @@ const namedModels: [string, string, string, number][] = [
   ["text", "standard", "anthropic/claude-sonnet-5.5", 0.0456],
   ["text", "best", "anthropic/claude-opus-5.5", 0.1824],
   ["image", "draft", "black-forest-labs/flux-3-1-image", 0.009375],
-  ["image", "standard", "microsoft/mai-image-2.7", 0.1],
-  ["image", "best", "openai/gpt-image-2.6-sunburst", 0.3],
+  ["image", "standard", "microsoft/mai-image-2.7", 0.07],
+  ["image", "best", "openai/gpt-image-2.6-sunburst", 0.15],
 ];
 
 const refusedModels: [string, string, string, number][] = [
@@ -454,8 +454,8 @@ test("a signed-in member can read model config and nothing else is enabled twice
 
   const imageRows = [
     ["draft", "images", "1K", "low", null, 0.009375],
-    ["standard", "images", null, null, "1:1", 0.1],
-    ["best", "images", null, "high", null, 0.3],
+    ["standard", "images", null, null, "1:1", 0.07],
+    ["best", "images", null, "high", null, 0.15],
   ] as const;
   for (const [qualityTier, requestApi, resolution, quality, aspectRatio, maxImage] of imageRows) {
     const row = rows.data?.find((item) => item.asset_type === "image" && item.quality_tier === qualityTier);

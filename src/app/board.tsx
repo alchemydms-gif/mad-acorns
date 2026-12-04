@@ -14,8 +14,20 @@ type GenerateResponse = {
   inputTokens?: number | null;
   outputTokens?: number | null;
   imageCount?: number | null;
+  images?: string[];
   warning?: string;
 };
+
+function displayableImage(value: string): boolean {
+  return /^https?:\/\/\S+$/i.test(value) || /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(value);
+}
+
+function captionFor(reply: string | undefined, pictures: string[]): string {
+  if (!reply || reply === "Image ready.") return "";
+  const lines = reply.split("\n");
+  if (lines.every((line) => pictures.includes(line))) return "";
+  return reply;
+}
 
 export function Board({ rooms }: { rooms: Room[] }) {
   const [workspaceId, setWorkspaceId] = useState(rooms[0]?.id ?? "");
@@ -55,6 +67,8 @@ export function Board({ rooms }: { rooms: Room[] }) {
 
   const field =
     "rounded-xl border border-zinc-300 bg-transparent px-3 py-2 font-normal dark:border-zinc-700";
+  const pictures = (result?.images ?? []).filter(displayableImage);
+  const caption = captionFor(result?.reply, pictures);
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col px-6 pb-12">
@@ -136,9 +150,26 @@ export function Board({ rooms }: { rooms: Room[] }) {
               {chatError}
             </p>
           ) : null}
-          {result?.reply ? (
-            <div className="flex flex-col gap-1">
-              <p className="text-sm">{result.reply}</p>
+          {result ? (
+            <div className="flex flex-col gap-3">
+              {pictures.length > 0
+                ? pictures.map((src, index) => (
+                    // Provider hosts and data URLs are not a next/image allow-list.
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      key={index}
+                      src={src}
+                      alt="Generated image"
+                      className="max-h-[32rem] max-w-full rounded-xl border border-zinc-200 dark:border-zinc-800"
+                    />
+                  ))
+                : null}
+              {caption ? <p className="text-sm break-all">{caption}</p> : null}
+              {assetType === "image" && pictures.length === 0 && !caption ? (
+                <p role="status" className="text-sm">
+                  The model did not return an image.
+                </p>
+              ) : null}
               <p className="text-sm text-zinc-500">
                 {result.modelId} · ${(result.costUsd ?? 0).toFixed(6)}
                 {result.inputTokens != null
