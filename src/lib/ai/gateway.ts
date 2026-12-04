@@ -4,8 +4,10 @@
 // Chat rows use chat completions and provider.max_price. Image rows with
 // request_api = images use the Image API. That API has no max_price field, so
 // the ceiling is enforced here: a per-image row reserves the stored per-image
-// ceiling (the published size-and-quality price plus 25 percent) and refuses
-// before the call when that amount would exceed the row or the monthly cap.
+// ceiling and refuses before the call when that amount would exceed the row
+// or the monthly cap. Image draft stores 25 percent above its published price.
+// Image standard and best store a temporary flat ceiling until a measured
+// call replaces it. A charge above the ceiling is still logged.
 // A paid call retries the generations insert. If that still fails, the cost is
 // written to the server log as generation_cost_unlogged and the caller is told.
 
@@ -14,9 +16,12 @@ import { getModel, type AssetType, type ModelChoice, type QualityTier } from "./
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 const OPENROUTER_IMAGES_URL = "https://openrouter.ai/api/v1/images";
-// Image API qualities we will send. "max" is the dearest GPT Image setting and is never sent.
+// Qualities other models may send. GPT Image is limited to "high" below.
+// "max" is never sent.
 const IMAGE_QUALITIES = new Set(["low", "medium", "high", "xhigh"]);
 const IMAGE_RESOLUTIONS = new Set(["512", "768", "1K", "1.5K", "2K", "2.5K", "3.5K", "4K", "8K"]);
+// MAI-Image 2.7's aspect_ratio list. A null shape is omitted from the request.
+const IMAGE_ASPECT_RATIOS = new Set(["1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3", "auto"]);
 const MICRO = 1_000_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const GENERATION_LOG_ATTEMPTS = 3;
@@ -176,13 +181,14 @@ function isGptImage(modelId: string): boolean {
   return /gpt-image/i.test(modelId);
 }
 
-// Throws before any HTTP call. GPT Image must name low, medium, high, or xhigh.
+// Throws before any HTTP call. GPT Image sends high and nothing else.
 function imageQualityToSend(model: ModelChoice): string | null {
   const quality = model.imageQuality;
-  if (isGptImage(model.modelId) && !quality) {
-    throw new CostCeilingError(
-      "GPT Image needs an explicit quality of low, medium, high, or xhigh, so the call was not sent.",
-    );
+  if (isGptImage(model.modelId)) {
+    if (quality !== "high") {
+      throw new CostCeilingError("GPT Image quality must be high, so the call was not sent.");
+    }
+    return "high";
   }
   if (!quality) return null;
   if (!IMAGE_QUALITIES.has(quality)) {
@@ -204,15 +210,26 @@ function imageResolutionToSend(model: ModelChoice): string | null {
   return resolution;
 }
 
+function imageAspectRatioToSend(model: ModelChoice): string | null {
+  const aspectRatio = model.imageAspectRatio;
+  if (!aspectRatio) return null;
+  if (!IMAGE_ASPECT_RATIOS.has(aspectRatio)) {
+    throw new CostCeilingError("This image shape is not allowed, so the call was not sent.");
+  }
+  return aspectRatio;
+}
+
 function imageRequestBody(model: ModelChoice, prompt: string): Record<string, unknown> {
   const quality = imageQualityToSend(model);
   const resolution = imageResolutionToSend(model);
+  const aspectRatio = imageAspectRatioToSend(model);
   return {
     model: model.modelId,
     prompt,
     n: 1,
     response_format: "url",
     ...(resolution ? { resolution } : {}),
+    ...(aspectRatio ? { aspect_ratio: aspectRatio } : {}),
     ...(quality ? { quality } : {}),
   };
 }
@@ -394,6 +411,7 @@ export async function generate(request: GenerateRequest, deps: GatewayDeps = {})
   if (imageApi) {
     imageQualityToSend(model);
     imageResolutionToSend(model);
+    imageAspectRatioToSend(model);
   }
   // Chat rows need token rates because provider.max_price is how OpenRouter caps them.
   // A per-image Image API row can leave the token rates at 0: the published bill is the one image.

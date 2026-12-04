@@ -410,8 +410,8 @@ const namedModels: [string, string, string, number][] = [
   ["text", "standard", "anthropic/claude-sonnet-5.5", 0.0456],
   ["text", "best", "anthropic/claude-opus-5.5", 0.1824],
   ["image", "draft", "black-forest-labs/flux-3-1-image", 0.009375],
-  ["image", "standard", "google/gemini-3.1-flash-lite-image", 0.04834],
-  ["image", "best", "google/gemini-nano-banana-2.1", 0.0762],
+  ["image", "standard", "microsoft/mai-image-2.7", 0.1],
+  ["image", "best", "openai/gpt-image-2.6-sunburst", 0.3],
 ];
 
 const refusedModels: [string, string, string, number][] = [
@@ -429,7 +429,9 @@ test("a signed-in member can read model config and nothing else is enabled twice
 
   const rows = await memberA.client
     .from("model_configs")
-    .select("asset_type, quality_tier, model_id, max_cost_usd, enabled, note");
+    .select(
+      "asset_type, quality_tier, model_id, max_cost_usd, max_image_usd, enabled, note, request_api, image_resolution, image_quality, image_aspect_ratio",
+    );
   expect(rows.error).toBeNull();
   expect(rows.data).toHaveLength(namedModels.length + refusedModels.length);
 
@@ -448,6 +450,28 @@ test("a signed-in member can read model config and nothing else is enabled twice
     expect(Number(row?.max_cost_usd)).toBeCloseTo(maxCost);
     expect(row?.enabled).toBe(true);
     expect(row?.note.startsWith("Placeholder.")).toBe(true);
+  }
+
+  const imageRows = [
+    ["draft", "images", "1K", "low", null, 0.009375],
+    ["standard", "images", null, null, "1:1", 0.1],
+    ["best", "images", null, "high", null, 0.3],
+  ] as const;
+  for (const [qualityTier, requestApi, resolution, quality, aspectRatio, maxImage] of imageRows) {
+    const row = rows.data?.find((item) => item.asset_type === "image" && item.quality_tier === qualityTier);
+    expect(row?.request_api).toBe(requestApi);
+    expect(row?.image_resolution).toBe(resolution);
+    expect(row?.image_quality).toBe(quality);
+    expect(row?.image_aspect_ratio).toBe(aspectRatio);
+    expect(Number(row?.max_image_usd)).toBeCloseTo(maxImage, 6);
+  }
+
+  for (const row of rows.data ?? []) {
+    if (row.asset_type !== "text") continue;
+    expect(row.request_api).toBe("chat");
+    expect(row.image_resolution).toBeNull();
+    expect(row.image_quality).toBeNull();
+    expect(row.image_aspect_ratio).toBeNull();
   }
 });
 
