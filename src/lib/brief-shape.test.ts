@@ -1,13 +1,15 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { expect, test } from "vitest";
 import { GatewayError, SpendCapError } from "@/lib/ai/gateway";
-import { emptyAnswers, type ShapeAnswers } from "@/lib/brief-schema";
+import { emptyAnswers, parseCreativeBrief, type CreativeBrief, type ShapeAnswers } from "@/lib/brief-schema";
 import {
   BAD_REPLY_MESSAGE,
   CAP_MESSAGE,
   MODERATION_MESSAGE,
   PROVIDER_MESSAGE,
+  SAVE_MESSAGE,
 } from "@/lib/brief-view";
-import { BriefFlowError, briefErrorMessage, buildBriefRequest, fillBrief, type BriefFacts } from "@/lib/brief-shape";
+import { BriefFlowError, briefErrorMessage, buildBriefRequest, fillBrief, persistEditedBrief, type BriefFacts } from "@/lib/brief-shape";
 
 const workspaceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const userId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -128,3 +130,150 @@ test("a bad brief is tried once, then a friendly error, and a cap is not tried a
   expect(briefErrorMessage(new GatewayError("provider down", 502))).toBe(PROVIDER_MESSAGE);
   expect(briefErrorMessage(new BriefFlowError(BAD_REPLY_MESSAGE))).toBe(BAD_REPLY_MESSAGE);
 });
+
+test("an edit is inserted as the next version and the old row is not updated", async () => {
+  const current = fixtureBrief();
+  const next: CreativeBrief = { ...current, idea: { ...current.idea, hook: "Wear gloves. Trust me." }, tones: ["Calm"] };
+  const state = { version: 1, hooks: [] as string[], inserted: [] as { version?: number; body?: CreativeBrief }[], updates: [] as { version?: number }[], versionWrites: 0, failInsert: false };
+  await persistEditedBrief(memory(state), {
+    working: {
+      id: "44444444-4444-4444-8444-444444444444",
+      workspaceId,
+      postInputId: "55555555-5555-4555-8555-555555555555",
+      postIdeaId: current.idea.id,
+      step: "saved",
+      version: 1,
+      answers: emptyAnswers(),
+      updatedAt: "2026-12-05T00:00:00.000Z",
+    },
+    previousHook: current.idea.hook,
+    next,
+  });
+  expect(state.versionWrites).toBe(0);
+  expect(state.hooks).toEqual(["Wear gloves. Trust me."]);
+  expect(state.inserted).toHaveLength(1);
+  expect(state.inserted[0]?.version).toBe(2);
+  expect(state.inserted[0]?.body?.idea.hook).toBe("Wear gloves. Trust me.");
+  expect(state.updates[0]?.version).toBe(2);
+  expect(state.version).toBe(2);
+
+  state.failInsert = true;
+  state.hooks = [];
+  await expect(
+    persistEditedBrief(memory(state), {
+      working: {
+        id: "44444444-4444-4444-8444-444444444444",
+        workspaceId,
+        postInputId: "55555555-5555-4555-8555-555555555555",
+        postIdeaId: current.idea.id,
+        step: "saved",
+        version: state.version,
+        answers: emptyAnswers(),
+        updatedAt: "2026-12-05T00:00:00.000Z",
+      },
+      previousHook: "Wear gloves. Trust me.",
+      next: { ...next, idea: { ...next.idea, hook: "A newer hook." } },
+    }),
+  ).rejects.toThrow(SAVE_MESSAGE);
+  expect(state.hooks).toEqual(["A newer hook.", "Wear gloves. Trust me."]);
+  expect(state.inserted).toHaveLength(1);
+});
+
+function fixtureBrief(): CreativeBrief {
+  const brief = parseCreativeBrief({
+    idea: {
+      id: "11111111-1111-4111-8111-111111111111",
+      title: "Homemade gift",
+      hook: "This year everyone's getting hot sauce.",
+      why: "Timely.",
+      source: "From the season",
+      remix: "",
+    },
+    inspiration: { note: "", items: [] },
+    handles: [],
+    tones: ["Funny"],
+    postType: "Single image",
+    look: "Phone-camera style",
+    goal: "",
+    takeaway: "",
+    mustInclude: "",
+    callToAction: "",
+    timing: "",
+    ownPhoto: null,
+    variations: 1,
+  });
+  if (!brief) throw new Error("fixture brief");
+  return brief;
+}
+
+function memory(state: {
+  version: number;
+  hooks: string[];
+  inserted: { version?: number; body?: CreativeBrief }[];
+  updates: { version?: number }[];
+  versionWrites: number;
+  failInsert: boolean;
+}): SupabaseClient {
+  return {
+    from(table: string) {
+      let op = "select";
+      let payload: unknown;
+      const builder = {
+        select() {
+          return builder;
+        },
+        insert(value: unknown) {
+          op = "insert";
+          payload = value;
+          return builder;
+        },
+        update(value: unknown) {
+          op = "update";
+          payload = value;
+          return builder;
+        },
+        eq() {
+          return builder;
+        },
+        order() {
+          return builder;
+        },
+        limit() {
+          return builder;
+        },
+        maybeSingle() {
+          return Promise.resolve({ data: { version: state.version }, error: null });
+        },
+        single() {
+          if (table === "post_brief_versions" && op === "insert") {
+            if (state.failInsert) return Promise.resolve({ data: null, error: { message: "insert failed" } });
+            const row = payload as { version: number; body: CreativeBrief };
+            state.version = row.version;
+            state.inserted.push(row);
+            return Promise.resolve({ data: { id: "version" }, error: null });
+          }
+          return Promise.resolve({ data: null, error: { message: "unexpected" } });
+        },
+        then(onFulfilled: (value: { data: unknown; error: { message: string } | null }) => unknown) {
+          return Promise.resolve().then(() => onFulfilled(finish()));
+        },
+      };
+      function finish(): { data: unknown; error: { message: string } | null } {
+        if (table === "post_brief_versions" && op === "update") {
+          state.versionWrites += 1;
+          return { data: null, error: { message: "A saved brief version cannot be changed" } };
+        }
+        if (table === "post_ideas" && op === "update") {
+          state.hooks.push((payload as { hook: string }).hook);
+          return { data: [{ id: "idea" }], error: null };
+        }
+        if (table === "post_briefs" && op === "update") {
+          state.updates.push(payload as { version?: number });
+          return { data: [{ id: "brief" }], error: null };
+        }
+        return { data: null, error: null };
+      }
+      return builder;
+    },
+  } as unknown as SupabaseClient;
+}

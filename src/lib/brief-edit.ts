@@ -1,0 +1,283 @@
+// Edits to a saved brief. The person changes the brief here; a model does not.
+// A change is stored as a new version. This module does not write to the database.
+// One version is one caption plus one image, which is how the brief screen counts it.
+// Captions use the top text row: the mock's Admin screen groups ideas and captions
+// and starts on "Top text model". The image uses the top image row: that screen
+// starts images on "Photoreal", and image/best is the photoreal row.
+// The amount is those rows' cost ceilings times the number of versions.
+// It is not multiplied by the number of handles. The mock's math works the same way.
+
+import {
+  CTA_MAX,
+  GOALS,
+  LATER_POST_TYPE,
+  LOOKS,
+  PLAIN_STYLE,
+  POST_TYPES,
+  TEXT_MAX,
+  TONE_MAX,
+  TONES_MAX,
+  VARIATIONS_MAX,
+  VARIATIONS_MIN,
+  displayLearnedStyle,
+  parseCreativeBrief,
+  type CreativeBrief,
+  type ShapeAnswers,
+} from "@/lib/brief-schema";
+import {
+  CTA_LONG_MESSAGE,
+  GOAL_MESSAGE,
+  HANDLE_MESSAGE,
+  HOOK_LONG_MESSAGE,
+  HOOK_REQUIRED_MESSAGE,
+  LATER_TYPE_MESSAGE,
+  LOOK_MESSAGE,
+  POST_TYPE_MESSAGE,
+  SAVE_MESSAGE,
+  TEXT_LONG_MESSAGE,
+  TONE_LONG_MESSAGE,
+  TONES_LONG_MESSAGE,
+} from "@/lib/brief-view";
+
+const HOOK_MAX = 280;
+const HANDLES_MAX = 20;
+
+export const CAPTION_COST_ROW = { assetType: "text" as const, qualityTier: "best" as const };
+export const IMAGE_COST_ROW = { assetType: "image" as const, qualityTier: "best" as const };
+
+export type CostCeilings = {
+  captionUsd: number;
+  imageUsd: number;
+};
+
+export type PostEstimate = {
+  perVersionUsd: number;
+  totalUsd: number;
+};
+
+export type BriefHandleChoice = {
+  id: string;
+  name: string;
+  platform: string;
+  learnedStyle: string;
+  wordsToAvoid: readonly string[];
+};
+
+export type BriefEdit = {
+  hook: string;
+  tones: readonly string[];
+  goal: string;
+  takeaway: string;
+  handleIds: readonly string[];
+  postType: string;
+  look: string;
+  mustInclude: string;
+  callToAction: string;
+};
+
+export function estimatePostCost(ceilings: CostCeilings, variations: number): PostEstimate | null {
+  if (!money(ceilings.captionUsd) || !money(ceilings.imageUsd)) return null;
+  const versions =
+    Number.isInteger(variations) && variations >= VARIATIONS_MIN && variations <= VARIATIONS_MAX
+      ? variations
+      : VARIATIONS_MIN;
+  const perVersion = micros(ceilings.captionUsd) + micros(ceilings.imageUsd);
+  return { perVersionUsd: perVersion / 1_000_000, totalUsd: (perVersion * versions) / 1_000_000 };
+}
+
+export function overMonthlyBudget(totalUsd: number, capUsd: number, spendUsd: number): boolean {
+  if (!money(totalUsd) || !money(capUsd) || !money(spendUsd)) return false;
+  const left = Math.max(micros(capUsd) - micros(spendUsd), 0);
+  return micros(totalUsd) > left;
+}
+
+export function costSentence(variations: number, handleCount: number): string {
+  const versions = `${variations} version${variations === 1 ? "" : "s"}`;
+  const handles = `${handleCount} handle${handleCount === 1 ? "" : "s"}`;
+  return `${versions} × (caption + 1 image), sized for ${handles}.`;
+}
+
+export function compileBriefPrompt(workspaceName: string, brief: CreativeBrief): string {
+  const name = workspaceName.replace(/\s+/g, " ").trim() || "this workspace";
+  const handles = brief.handles.map((handle) => {
+    const style =
+      !handle.learnedStyle.trim() || handle.learnedStyle === PLAIN_STYLE ? "plain and friendly" : handle.learnedStyle;
+    const avoid = handle.wordsToAvoid.length ? `, never use: ${handle.wordsToAvoid.join(", ")}` : "";
+    return `For ${handle.name} · ${handle.platform}: style "${style}"${avoid}`;
+  });
+  const inspiration = brief.inspiration.items.map((item) => item.label).join("; ") || "none";
+  const goal = brief.goal ? ` Goal: ${brief.goal}.` : "";
+  const takeaway = brief.takeaway ? ` Takeaway: ${brief.takeaway}.` : "";
+  return [
+    `You write social posts for "${name}".`,
+    ...handles,
+    `Idea: ${brief.idea.title}. Inspiration: ${inspiration}. Note: ${brief.inspiration.note}`,
+    `Tone: ${brief.tones.join(", ")}.${goal}${takeaway}`,
+    `Format: ${brief.postType}, one package per handle. Hook: ${brief.idea.hook}`,
+    `Must include: ${brief.mustInclude}.`,
+    `Write ${brief.variations} versions. Respect each platform's caption limit.`,
+  ].join("\n");
+}
+
+export function readBriefEdit(value: unknown): BriefEdit | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  if (!Array.isArray(row.tones) || !Array.isArray(row.handleIds)) return null;
+  if (row.tones.some((tone) => typeof tone !== "string")) return null;
+  if (row.handleIds.some((id) => typeof id !== "string")) return null;
+  const text = ["hook", "goal", "takeaway", "postType", "look", "mustInclude", "callToAction"] as const;
+  if (text.some((key) => typeof row[key] !== "string")) return null;
+  return {
+    hook: row.hook as string,
+    tones: row.tones as string[],
+    goal: row.goal as string,
+    takeaway: row.takeaway as string,
+    handleIds: row.handleIds as string[],
+    postType: row.postType as string,
+    look: row.look as string,
+    mustInclude: row.mustInclude as string,
+    callToAction: row.callToAction as string,
+  };
+}
+
+export function editBrief(
+  current: CreativeBrief,
+  edit: BriefEdit,
+  handles: readonly BriefHandleChoice[],
+): { brief: CreativeBrief } | { error: string } {
+  const hook = strictLine(edit.hook, HOOK_MAX, HOOK_LONG_MESSAGE);
+  if ("error" in hook) return hook;
+  if (!hook.text) return { error: HOOK_REQUIRED_MESSAGE };
+  const tones = strictTones(edit.tones);
+  if ("error" in tones) return tones;
+  const goal = choice(edit.goal, GOALS, GOAL_MESSAGE);
+  if ("error" in goal) return goal;
+  const postType = postTypeOf(edit.postType);
+  if ("error" in postType) return postType;
+  const look = choice(edit.look, LOOKS, LOOK_MESSAGE);
+  if ("error" in look) return look;
+  const takeaway = strictLine(edit.takeaway, TEXT_MAX, TEXT_LONG_MESSAGE);
+  if ("error" in takeaway) return takeaway;
+  const mustInclude = strictLine(edit.mustInclude, TEXT_MAX, TEXT_LONG_MESSAGE);
+  if ("error" in mustInclude) return mustInclude;
+  const callToAction = strictLine(edit.callToAction, CTA_MAX, CTA_LONG_MESSAGE);
+  if ("error" in callToAction) return callToAction;
+  if (edit.handleIds.length > HANDLES_MAX) return { error: HANDLE_MESSAGE };
+  const known = new Map(handles.map((handle) => [handle.id, handle]));
+  const chosen: BriefHandleChoice[] = [];
+  for (const id of edit.handleIds) {
+    const handle = known.get(id);
+    if (!handle) return { error: HANDLE_MESSAGE };
+    if (!chosen.some((item) => item.id === id)) chosen.push(handle);
+  }
+  const brief: CreativeBrief = {
+    idea: { ...current.idea, hook: hook.text },
+    inspiration: {
+      note: current.inspiration.note,
+      items: current.inspiration.items.map((item) => ({ kind: item.kind, label: item.label })),
+    },
+    handles: chosen.map((handle) => ({
+      id: handle.id,
+      name: handle.name,
+      platform: handle.platform,
+      learnedStyle: displayLearnedStyle(handle.learnedStyle),
+      wordsToAvoid: handle.wordsToAvoid.map((word) => word.replace(/\s+/g, " ").trim()).filter(Boolean).slice(0, 20),
+    })),
+    tones: tones.tones,
+    postType: postType.text,
+    look: look.text,
+    goal: goal.text,
+    takeaway: takeaway.text,
+    mustInclude: mustInclude.text,
+    callToAction: callToAction.text,
+    timing: current.timing,
+    ownPhoto: current.ownPhoto ? { fileName: current.ownPhoto.fileName, path: current.ownPhoto.path } : null,
+    variations: current.variations,
+  };
+  const parsed = parseCreativeBrief(brief);
+  if (!parsed || !kept(parsed, brief)) return { error: SAVE_MESSAGE };
+  return { brief: parsed };
+}
+
+export function answersFromBrief(stored: ShapeAnswers, brief: CreativeBrief): ShapeAnswers {
+  return {
+    ...stored,
+    handleIds: brief.handles.map((handle) => handle.id),
+    tones: [...brief.tones],
+    tonesTouched: true,
+    postType: brief.postType,
+    postTypeSuggested: false,
+    look: brief.look,
+    lookSuggested: false,
+    goal: brief.goal,
+    takeaway: brief.takeaway,
+    mustInclude: brief.mustInclude,
+    callToAction: brief.callToAction,
+  };
+}
+
+export function sameBrief(left: CreativeBrief, right: CreativeBrief): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function kept(parsed: CreativeBrief, expected: CreativeBrief): boolean {
+  const photo = (brief: CreativeBrief) => brief.ownPhoto?.path ?? "";
+  const handles = (brief: CreativeBrief) => brief.handles.map((handle) => `${handle.id}:${handle.learnedStyle}:${handle.wordsToAvoid.join(",")}`).join("\n");
+  return (
+    parsed.idea.id === expected.idea.id &&
+    parsed.idea.title === expected.idea.title &&
+    parsed.idea.hook === expected.idea.hook &&
+    parsed.tones.join("\n") === expected.tones.join("\n") &&
+    parsed.postType === expected.postType &&
+    parsed.look === expected.look &&
+    parsed.goal === expected.goal &&
+    parsed.takeaway === expected.takeaway &&
+    parsed.mustInclude === expected.mustInclude &&
+    parsed.callToAction === expected.callToAction &&
+    parsed.timing === expected.timing &&
+    parsed.variations === expected.variations &&
+    parsed.inspiration.note === expected.inspiration.note &&
+    photo(parsed) === photo(expected) &&
+    handles(parsed) === handles(expected)
+  );
+}
+
+function money(value: number): boolean {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function micros(value: number): number {
+  return Math.round(value * 1_000_000);
+}
+
+function strictLine(value: string, max: number, tooLong: string): { text: string } | { error: string } {
+  const text = value.replace(/\s+/g, " ").trim();
+  if (Array.from(text).length > max) return { error: tooLong };
+  return { text };
+}
+
+function choice(value: string, allowed: readonly string[], message: string): { text: string } | { error: string } {
+  const text = value.replace(/\s+/g, " ").trim();
+  if (!text) return { text: "" };
+  if (!allowed.includes(text)) return { error: message };
+  return { text };
+}
+
+function postTypeOf(value: string): { text: string } | { error: string } {
+  const text = value.replace(/\s+/g, " ").trim();
+  if (text === LATER_POST_TYPE) return { error: LATER_TYPE_MESSAGE };
+  return choice(text, POST_TYPES, POST_TYPE_MESSAGE);
+}
+
+function strictTones(value: readonly string[]): { tones: string[] } | { error: string } {
+  if (value.length > TONES_MAX) return { error: TONES_LONG_MESSAGE };
+  const tones: string[] = [];
+  for (const item of value) {
+    const tone = item.replace(/\s+/g, " ").trim();
+    if (!tone) continue;
+    if (Array.from(tone).length > TONE_MAX) return { error: TONE_LONG_MESSAGE };
+    if (!tones.some((existing) => existing.toLowerCase() === tone.toLowerCase())) tones.push(tone);
+  }
+  if (tones.length > TONES_MAX) return { error: TONES_LONG_MESSAGE };
+  return { tones };
+}

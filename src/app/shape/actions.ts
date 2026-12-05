@@ -5,7 +5,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { GatewayError, SpendCapError } from "@/lib/ai/gateway";
-import { applyShapeIntent, briefErrorMessage } from "@/lib/brief-shape";
+import { applyShapeIntent, briefErrorMessage, saveBriefEdit } from "@/lib/brief-shape";
 import { SAVE_MESSAGE, type ShapeActionResult } from "@/lib/brief-view";
 import { createClient } from "@/lib/supabase/server";
 import { parseWorkspaceId } from "@/lib/workspace-choice";
@@ -30,6 +30,10 @@ function fixtureMode(cookie: string | undefined): FixtureMode {
   if (process.env.MAD_ACORNS_SHAPE_FIXTURE !== "1" || process.env.NODE_ENV === "production") return "off";
   if (cookie === "cap" || cookie === "moderation" || cookie === "provider" || cookie === "bad") return cookie;
   return "ok";
+}
+
+function briefSaveFails(cookie: string | undefined): boolean {
+  return process.env.MAD_ACORNS_SHAPE_FIXTURE === "1" && process.env.NODE_ENV !== "production" && cookie === "fail";
 }
 
 function fixtureReply() {
@@ -67,6 +71,29 @@ async function memberClient(workspaceId: string): Promise<{ supabase: SupabaseCl
 function refresh() {
   revalidatePath("/shape");
   revalidatePath("/ideas");
+}
+
+export async function briefEditAction(formData: FormData): Promise<ShapeActionResult> {
+  const fail = briefSaveFails((await cookies()).get("mad_acorns_brief_fixture")?.value);
+  const access = await memberClient(String(formData.get("workspaceId") ?? ""));
+  if (!access) return { error: "Unknown workspace." };
+  if (fail) return { error: SAVE_MESSAGE };
+  let raw: unknown = {};
+  const edit = formData.get("edit");
+  if (typeof edit === "string" && edit) {
+    try {
+      raw = JSON.parse(edit);
+    } catch {
+      raw = {};
+    }
+  }
+  try {
+    const result = await saveBriefEdit(access.supabase, { workspaceId: access.workspaceId, raw });
+    refresh();
+    return result;
+  } catch (error) {
+    return { error: briefErrorMessage(error, SAVE_MESSAGE) };
+  }
 }
 
 export async function shapeAction(formData: FormData): Promise<ShapeActionResult> {

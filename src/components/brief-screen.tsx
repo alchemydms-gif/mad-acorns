@@ -1,0 +1,526 @@
+"use client";
+
+import { useRef, useState, useTransition, type ReactNode } from "react";
+import { useRouter } from "next/navigation";
+import { briefEditAction, shapeAction } from "@/app/shape/actions";
+import {
+  compileBriefPrompt,
+  costSentence,
+  overMonthlyBudget,
+  type PostEstimate,
+} from "@/lib/brief-edit";
+import {
+  GOALS,
+  LOOKS,
+  POST_TYPES,
+  type CreativeBrief,
+  type ShapeAnswers,
+} from "@/lib/brief-schema";
+import {
+  COST_UNAVAILABLE_MESSAGE,
+  MAKE_LATER_MESSAGE,
+  PICK_HANDLE_MESSAGE,
+  POST_CAP_MESSAGE,
+  type ShapeActionResult,
+} from "@/lib/brief-view";
+import { DEFAULT_TONES } from "@/lib/handles";
+import { formatUsd, spendMeterPercent } from "@/lib/workspace-choice";
+
+const control = "w-full rounded-[10px] border border-line bg-bg px-3 py-[11px] text-base text-ink";
+const button =
+  "inline-flex min-h-11 cursor-pointer items-center justify-center rounded-[10px] border border-line bg-bg px-[18px] py-2.5 font-semibold text-ink disabled:cursor-not-allowed disabled:opacity-50";
+const ghost =
+  "inline-flex min-h-11 cursor-pointer items-center justify-center rounded-[10px] px-3 py-2.5 text-sm font-semibold text-oak disabled:cursor-not-allowed disabled:opacity-50";
+
+type HandleChoice = { id: string; name: string; platform: string; defaultTones: readonly string[] };
+
+type Draft = {
+  hook: string;
+  tones: string[];
+  goal: string;
+  takeaway: string;
+  handleIds: string[];
+  postType: string;
+  look: string;
+  mustInclude: string;
+  callToAction: string;
+};
+
+function LaterTag() {
+  return (
+    <span aria-hidden="true" className="ml-1.5 rounded-full bg-acorn-bg px-2 py-0.5 text-xs font-semibold text-acorn">
+      Later
+    </span>
+  );
+}
+
+function chipClass(on: boolean) {
+  return `inline-flex min-h-11 cursor-pointer items-center rounded-full border px-4 py-2 font-medium disabled:cursor-not-allowed disabled:opacity-50 ${
+    on ? "border-oak bg-leaf shadow-[inset_0_0_0_1px_var(--color-oak)]" : "border-line bg-bg"
+  }`;
+}
+
+export function BriefScreen({
+  workspaceId,
+  workspaceName,
+  spendUsd,
+  capUsd,
+  updatedAt,
+  version,
+  brief,
+  answers,
+  handles,
+  estimate,
+}: {
+  workspaceId: string;
+  workspaceName: string;
+  spendUsd: number;
+  capUsd: number;
+  updatedAt: string;
+  version: number;
+  brief: CreativeBrief;
+  answers: ShapeAnswers;
+  handles: readonly HandleChoice[];
+  estimate: PostEstimate | null;
+}) {
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  function onDone(result: ShapeActionResult) {
+    setError(result.error ?? "");
+    setNotice(result.error ? "" : (result.notice ?? ""));
+  }
+
+  return (
+    <main className="mx-auto w-full max-w-[1180px] px-[max(1rem,3vw)] pt-8 pb-16">
+      <h1>Check the brief</h1>
+      <p className="mt-2 text-muted">This is what MadAcorns will make. Fix anything here; it&apos;s cheaper than fixing the post.</p>
+      {error ? (
+        <p role="alert" className="mt-4 text-sm text-danger">
+          {error}
+        </p>
+      ) : null}
+      {notice ? (
+        <p role="status" className="mt-4 text-sm text-oak">
+          {notice}
+        </p>
+      ) : null}
+      <Editor
+        key={`${updatedAt}:${version}:${brief.idea.hook}`}
+        workspaceId={workspaceId}
+        workspaceName={workspaceName}
+        spendUsd={spendUsd}
+        capUsd={capUsd}
+        brief={brief}
+        answers={answers}
+        handles={handles}
+        estimate={estimate}
+        onDone={onDone}
+      />
+    </main>
+  );
+}
+
+function Editor({
+  workspaceId,
+  workspaceName,
+  spendUsd,
+  capUsd,
+  brief,
+  answers,
+  handles,
+  estimate,
+  onDone,
+}: {
+  workspaceId: string;
+  workspaceName: string;
+  spendUsd: number;
+  capUsd: number;
+  brief: CreativeBrief;
+  answers: ShapeAnswers;
+  handles: readonly HandleChoice[];
+  estimate: PostEstimate | null;
+  onDone: (result: ShapeActionResult) => void;
+}) {
+  const router = useRouter();
+  const [pending, start] = useTransition();
+  const tail = useRef(Promise.resolve());
+  const [hook, setHook] = useState(brief.idea.hook);
+  const [tones, setTones] = useState(brief.tones);
+  const [goal, setGoal] = useState(brief.goal);
+  const [takeaway, setTakeaway] = useState(brief.takeaway);
+  const [handleIds, setHandleIds] = useState(brief.handles.map((handle) => handle.id));
+  const [postType, setPostType] = useState(brief.postType);
+  const [look, setLook] = useState(brief.look);
+  const [mustInclude, setMustInclude] = useState(brief.mustInclude);
+  const [callToAction, setCallToAction] = useState(brief.callToAction);
+  const defaults = new Set(handles.filter((handle) => handleIds.includes(handle.id)).flatMap((handle) => handle.defaultTones));
+  const customTones = tones.filter((tone) => !(DEFAULT_TONES as readonly string[]).includes(tone));
+  const leftUsd = Math.max(capUsd - spendUsd, 0);
+  const over = estimate ? overMonthlyBudget(estimate.totalUsd, capUsd, spendUsd) : false;
+  const prompt = compileBriefPrompt(workspaceName, brief);
+
+  function draft(patch: Partial<Draft> = {}): Draft {
+    return { hook, tones, goal, takeaway, handleIds, postType, look, mustInclude, callToAction, ...patch };
+  }
+
+  function dirty(next: Draft): boolean {
+    const line = (value: string) => value.replace(/\s+/g, " ").trim();
+    return (
+      line(next.hook) !== brief.idea.hook ||
+      next.tones.join("\n") !== brief.tones.join("\n") ||
+      line(next.goal) !== brief.goal ||
+      line(next.takeaway) !== brief.takeaway ||
+      next.handleIds.join("\n") !== brief.handles.map((handle) => handle.id).join("\n") ||
+      line(next.postType) !== brief.postType ||
+      line(next.look) !== brief.look ||
+      line(next.mustInclude) !== brief.mustInclude ||
+      line(next.callToAction) !== brief.callToAction
+    );
+  }
+
+  function revert() {
+    setHook(brief.idea.hook);
+    setTones(brief.tones);
+    setGoal(brief.goal);
+    setTakeaway(brief.takeaway);
+    setHandleIds(brief.handles.map((handle) => handle.id));
+    setPostType(brief.postType);
+    setLook(brief.look);
+    setMustInclude(brief.mustInclude);
+    setCallToAction(brief.callToAction);
+  }
+
+  function payload(next: Draft) {
+    const line = (value: string) => value.replace(/\s+/g, " ").trim();
+    const body = new FormData();
+    body.set("workspaceId", workspaceId);
+    body.set(
+      "edit",
+      JSON.stringify({
+        hook: next.hook,
+        tones: next.tones,
+        goal: line(next.goal),
+        takeaway: next.takeaway,
+        handleIds: next.handleIds,
+        postType: line(next.postType),
+        look: line(next.look),
+        mustInclude: next.mustInclude,
+        callToAction: next.callToAction,
+      }),
+    );
+    return body;
+  }
+
+  function shapeBody(intent: string, next: Draft) {
+    const line = (value: string) => value.replace(/\s+/g, " ").trim();
+    const body = new FormData();
+    body.set("workspaceId", workspaceId);
+    body.set("intent", intent);
+    body.set(
+      "answers",
+      JSON.stringify({
+        ...answers,
+        handleIds: next.handleIds,
+        tones: next.tones,
+        tonesTouched: true,
+        postType: line(next.postType),
+        postTypeSuggested: line(next.postType) === answers.postType ? answers.postTypeSuggested : false,
+        look: line(next.look),
+        lookSuggested: line(next.look) === answers.look ? answers.lookSuggested : false,
+        goal: line(next.goal),
+        takeaway: line(next.takeaway),
+        mustInclude: line(next.mustInclude),
+        callToAction: line(next.callToAction),
+      }),
+    );
+    return body;
+  }
+
+  function enqueue(task: () => Promise<void>) {
+    const run = tail.current.then(task);
+    tail.current = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    start(() => run);
+  }
+
+  function commit(next: Draft) {
+    if (!dirty(next)) return;
+    enqueue(async () => {
+      const result = await briefEditAction(payload(next));
+      if (result.error) revert();
+      onDone(result);
+      if (!result.error && result.notice) router.refresh();
+    });
+  }
+
+  function leave(intent: "revise" | "add-handle") {
+    const next = draft();
+    enqueue(async () => {
+      if (dirty(next)) {
+        const saved = await briefEditAction(payload(next));
+        if (saved.error) {
+          revert();
+          onDone(saved);
+          return;
+        }
+      }
+      const moved = await shapeAction(shapeBody(intent, next));
+      if (moved.redirectTo) {
+        router.push(moved.redirectTo);
+        return;
+      }
+      onDone(moved);
+      if (!moved.error) router.refresh();
+    });
+  }
+
+  return (
+    <div className="mt-6 grid items-start gap-6 min-[860px]:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+      <div className="rounded-[14px] border border-line bg-bg p-5">
+        <Field label="Idea" htmlFor="b-hook">
+          <input
+            id="b-hook"
+            value={hook}
+            disabled={pending}
+            onChange={(event) => setHook(event.target.value)}
+            onBlur={() => commit(draft())}
+            className={control}
+          />
+          <p className="mt-1 text-sm text-muted">{brief.idea.title}</p>
+        </Field>
+        <Field label="Inspiration">
+          {brief.inspiration.items.length === 0 && !brief.inspiration.note.trim() ? (
+            <p className="text-sm">None</p>
+          ) : (
+            <div className="text-sm">
+              {brief.inspiration.items.map((item) => (
+                <p key={`${item.kind}:${item.label}`}>{item.label}</p>
+              ))}
+              {brief.inspiration.note.trim() ? <p>Note: {brief.inspiration.note}</p> : null}
+            </div>
+          )}
+        </Field>
+        <Field label="Tone">
+          <div className="flex flex-wrap gap-2" role="group" aria-label="Tone">
+            {[...DEFAULT_TONES, ...customTones].map((tone) => {
+              const on = tones.includes(tone);
+              return (
+                <button
+                  key={tone}
+                  type="button"
+                  className={chipClass(on)}
+                  aria-pressed={on}
+                  disabled={pending}
+                  onClick={() => {
+                    const next = on ? tones.filter((item) => item !== tone) : [...tones, tone];
+                    setTones(next);
+                    commit(draft({ tones: next }));
+                  }}
+                >
+                  {tone}
+                  {defaults.has(tone) ? (
+                    <span className="ml-1.5 rounded-full bg-acorn-bg px-2 py-0.5 text-xs font-semibold text-acorn">Default</span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+        </Field>
+        <Field label="Goal" htmlFor="b-goal">
+          <select
+            id="b-goal"
+            value={goal}
+            disabled={pending}
+            onChange={(event) => {
+              setGoal(event.target.value);
+              commit(draft({ goal: event.target.value }));
+            }}
+            className={control}
+          >
+            <option value="">Not set</option>
+            {GOALS.map((option) => (
+              <option key={option}>{option}</option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Takeaway" htmlFor="b-tk">
+          <input
+            id="b-tk"
+            value={takeaway}
+            disabled={pending}
+            placeholder="Optional"
+            onChange={(event) => setTakeaway(event.target.value)}
+            onBlur={() => commit(draft())}
+            className={control}
+          />
+        </Field>
+        <Field label="Handles">
+          <div className="flex flex-wrap gap-2" role="group" aria-label="Handles">
+            {handles.map((handle) => {
+              const on = handleIds.includes(handle.id);
+              return (
+                <button
+                  key={handle.id}
+                  type="button"
+                  className={chipClass(on)}
+                  aria-pressed={on}
+                  disabled={pending}
+                  onClick={() => {
+                    const next = on ? handleIds.filter((id) => id !== handle.id) : [...handleIds, handle.id];
+                    setHandleIds(next);
+                    commit(draft({ handleIds: next }));
+                  }}
+                >
+                  {handle.name} <span className="ml-1 text-sm text-muted">{handle.platform}</span>
+                </button>
+              );
+            })}
+            <button type="button" className={chipClass(false)} disabled={pending} onClick={() => leave("add-handle")}>
+              + Add a handle
+            </button>
+          </div>
+        </Field>
+        <Field label="Post type" htmlFor="b-type">
+          <select
+            id="b-type"
+            value={postType}
+            disabled={pending}
+            onChange={(event) => {
+              setPostType(event.target.value);
+              commit(draft({ postType: event.target.value }));
+            }}
+            className={control}
+          >
+            {postType ? null : <option value="">Not set</option>}
+            {POST_TYPES.map((option) => (
+              <option key={option}>{option}</option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Look" htmlFor="b-style">
+          <select
+            id="b-style"
+            value={look}
+            disabled={pending}
+            onChange={(event) => {
+              setLook(event.target.value);
+              commit(draft({ look: event.target.value }));
+            }}
+            className={control}
+          >
+            {look ? null : <option value="">Not set</option>}
+            {LOOKS.map((option) => (
+              <option key={option}>{option}</option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Must include" htmlFor="b-must">
+          <input
+            id="b-must"
+            value={mustInclude}
+            disabled={pending}
+            onChange={(event) => setMustInclude(event.target.value)}
+            onBlur={() => commit(draft())}
+            className={control}
+          />
+        </Field>
+        <Field label="Call to action" htmlFor="b-cta">
+          <input
+            id="b-cta"
+            value={callToAction}
+            disabled={pending}
+            onChange={(event) => setCallToAction(event.target.value)}
+            onBlur={() => commit(draft())}
+            className={control}
+          />
+        </Field>
+        <ReadOnly label="Timing" value={brief.timing || "Not set"} />
+        <ReadOnly label="Your photo" value={brief.ownPhoto?.fileName || "None"} />
+        <ReadOnly label="Versions" value={String(brief.variations)} />
+        <Field label="From handles">
+          {brief.handles.length === 0 ? (
+            <p className="text-sm">None</p>
+          ) : (
+            brief.handles.map((handle) => (
+              <p key={handle.id} className="mb-2 text-sm">
+                <b>
+                  {handle.name} · {handle.platform}
+                </b>
+                <br />
+                {handle.learnedStyle}
+                {handle.wordsToAvoid.length > 0 ? (
+                  <>
+                    <br />
+                    Words to avoid: {handle.wordsToAvoid.join(", ")}
+                  </>
+                ) : null}
+              </p>
+            ))
+          )}
+        </Field>
+        <details className="mt-4 pt-3">
+          <summary className="cursor-pointer font-semibold">See the prompt (read-only)</summary>
+          <pre className="mt-3 overflow-x-auto rounded-[10px] bg-panel p-3 text-[13px] whitespace-pre-wrap">{prompt}</pre>
+        </details>
+      </div>
+      <aside className="rounded-[14px] bg-panel p-5">
+        <p className="text-sm text-muted">Estimated cost</p>
+        {estimate ? (
+          <p className="mt-2 font-display text-[40px] leading-none font-semibold text-acorn">about {formatUsd(estimate.totalUsd)}</p>
+        ) : (
+          <p className="mt-2 text-sm">{COST_UNAVAILABLE_MESSAGE}</p>
+        )}
+        <p className="mt-2 mb-4 text-sm">{costSentence(brief.variations, brief.handles.length)}</p>
+        <p className="mb-2 text-sm">
+          Paid by: <b>Dave&apos;s key</b>
+        </p>
+        <div className="mb-4 text-sm">
+          <div className="flex justify-between gap-3">
+            <span>{workspaceName} this month</span>
+            <span>{formatUsd(leftUsd)} left</span>
+          </div>
+          <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-line" aria-hidden="true">
+            <div className="h-full rounded-full bg-oak" style={{ width: `${spendMeterPercent(spendUsd, capUsd)}%` }} />
+          </div>
+        </div>
+        <button type="button" className={`${button} w-full border-oak bg-oak text-on-oak`} disabled aria-describedby="make-later">
+          Make {brief.variations > 1 ? "the posts" : "the post"} <LaterTag />
+        </button>
+        {handleIds.length === 0 ? <p className="mt-2 text-sm text-danger">{PICK_HANDLE_MESSAGE}</p> : null}
+        {handleIds.length > 0 && over ? <p className="mt-2 text-sm text-danger">{POST_CAP_MESSAGE}</p> : null}
+        <p id="make-later" className="mt-2 text-sm text-muted">
+          {MAKE_LATER_MESSAGE}
+        </p>
+        <button type="button" className={`${ghost} mt-2 w-full`} disabled={pending} onClick={() => leave("revise")}>
+          Back to the questions
+        </button>
+      </aside>
+    </div>
+  );
+}
+
+function Field({ label, htmlFor, children }: { label: string; htmlFor?: string; children: ReactNode }) {
+  return (
+    <div className="grid gap-1 border-b border-line py-3 last:border-b-0 min-[601px]:grid-cols-[11em_minmax(0,1fr)] min-[601px]:items-start min-[601px]:gap-3">
+      {htmlFor ? (
+        <label htmlFor={htmlFor} className="pt-2.5 text-sm font-semibold">
+          {label}
+        </label>
+      ) : (
+        <span className="pt-2.5 text-sm font-semibold">{label}</span>
+      )}
+      <div>{children}</div>
+    </div>
+  );
+}
+
+function ReadOnly({ label, value }: { label: string; value: string }) {
+  return (
+    <Field label={label}>
+      <p className="pt-2.5 text-sm">{value}</p>
+    </Field>
+  );
+}

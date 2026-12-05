@@ -6,6 +6,17 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { CostCeilingError, GatewayError, SpendCapError, generate, type GenerateRequest, type GenerateResult } from "@/lib/ai/gateway";
+import { getModel } from "@/lib/ai/models";
+import {
+  CAPTION_COST_ROW,
+  IMAGE_COST_ROW,
+  answersFromBrief,
+  editBrief,
+  estimatePostCost,
+  readBriefEdit,
+  sameBrief,
+  type PostEstimate,
+} from "@/lib/brief-edit";
 import {
   BriefSchemaError,
   answersForSave,
@@ -28,6 +39,7 @@ import {
 } from "@/lib/brief-schema";
 import {
   BAD_REPLY_MESSAGE,
+  BRIEF_SAVED_MESSAGE,
   CAP_MESSAGE,
   CAP_OFF_MESSAGE,
   LOAD_MESSAGE,
@@ -466,6 +478,91 @@ async function replacePhoto(
   return { ...answers, ownPhoto };
 }
 
+export async function loadPostEstimate(supabase: SupabaseClient, variations: number): Promise<PostEstimate | null> {
+  try {
+    const caption = await getModel(supabase, CAPTION_COST_ROW.assetType, CAPTION_COST_ROW.qualityTier);
+    const image = await getModel(supabase, IMAGE_COST_ROW.assetType, IMAGE_COST_ROW.qualityTier);
+    return estimatePostCost({ captionUsd: caption.maxCostUsd, imageUsd: image.maxCostUsd }, variations);
+  } catch {
+    return null;
+  }
+}
+
+async function writeHook(supabase: SupabaseClient, workspaceId: string, ideaId: string, hook: string): Promise<boolean> {
+  const updated = await supabase.from("post_ideas").update({ hook }).eq("id", ideaId).eq("workspace_id", workspaceId).select("id");
+  return !updated.error && Array.isArray(updated.data) && updated.data.length === 1;
+}
+
+export async function persistEditedBrief(
+  supabase: SupabaseClient,
+  input: { working: Working; previousHook: string; next: CreativeBrief },
+): Promise<void> {
+  const { data: latest, error: latestError } = await supabase
+    .from("post_brief_versions")
+    .select("version")
+    .eq("post_brief_id", input.working.id)
+    .order("version", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (latestError) throw new BriefFlowError(SAVE_MESSAGE);
+  const version = Math.max(input.working.version, Number(latest?.version) || 0) + 1;
+  const hookChanged = input.previousHook !== input.next.idea.hook;
+  if (hookChanged) {
+    const updated = await writeHook(supabase, input.working.workspaceId, input.working.postIdeaId, input.next.idea.hook);
+    if (!updated) throw new BriefFlowError(SAVE_MESSAGE);
+  }
+  const inserted = await supabase
+    .from("post_brief_versions")
+    .insert({
+      workspace_id: input.working.workspaceId,
+      post_brief_id: input.working.id,
+      post_input_id: input.working.postInputId,
+      post_idea_id: input.working.postIdeaId,
+      version,
+      body: input.next,
+    })
+    .select("id")
+    .single();
+  if (inserted.error || !inserted.data?.id) {
+    if (hookChanged) await writeHook(supabase, input.working.workspaceId, input.working.postIdeaId, input.previousHook);
+    throw new BriefFlowError(SAVE_MESSAGE);
+  }
+  const marked = await supabase
+    .from("post_briefs")
+    .update({ step: "saved", version, answers: answersFromBrief(input.working.answers, input.next) })
+    .eq("id", input.working.id)
+    .eq("workspace_id", input.working.workspaceId)
+    .select("id");
+  if (marked.error || !Array.isArray(marked.data) || marked.data.length !== 1) throw new BriefFlowError(SAVE_MESSAGE);
+}
+
+export async function saveBriefEdit(
+  supabase: SupabaseClient,
+  input: { workspaceId: string; raw: unknown },
+): Promise<{ notice: string }> {
+  const { working, handles } = await currentWorking(supabase, input.workspaceId);
+  if (working.step !== "saved") throw new BriefFlowError(SAVE_MESSAGE);
+  const current = await latestBrief(supabase, working);
+  if (!current) throw new BriefFlowError(LOAD_MESSAGE);
+  const edit = readBriefEdit(input.raw);
+  if (!edit) throw new BriefFlowError(SAVE_MESSAGE);
+  const edited = editBrief(
+    current,
+    edit,
+    handles.map((handle) => ({
+      id: handle.id,
+      name: handle.name,
+      platform: handle.platform,
+      learnedStyle: handle.learnedSummary,
+      wordsToAvoid: handle.wordsToAvoid,
+    })),
+  );
+  if ("error" in edited) throw new BriefFlowError(edited.error);
+  if (sameBrief(current, edited.brief)) return { notice: "" };
+  await persistEditedBrief(supabase, { working, previousHook: current.idea.hook, next: edited.brief });
+  return { notice: BRIEF_SAVED_MESSAGE };
+}
+
 export async function applyShapeIntent(
   supabase: SupabaseClient,
   input: {
@@ -498,7 +595,8 @@ export async function applyShapeIntent(
     return { notice: "" };
   }
   if (input.intent === "leave" || input.intent === "add-handle") {
-    await writeWorking(supabase, working, answers, step === "saved" ? "details" : step);
+    const keepBrief = input.intent === "add-handle" && step === "saved";
+    await writeWorking(supabase, working, answers, keepBrief ? "saved" : step === "saved" ? "details" : step);
     return { notice: "", redirectTo: input.intent === "leave" ? "/ideas" : "/handles" };
   }
   if (input.intent === "compile") {
