@@ -3,6 +3,7 @@ import { connection, NextResponse } from "next/server";
 import { redirectOrigin } from "@/lib/sign-in";
 import { createClient } from "@/lib/supabase/server";
 import {
+  continueDestination,
   parseWorkspaceId,
   routeAfterSignIn,
   WORKSPACE_COOKIE,
@@ -33,7 +34,7 @@ export async function GET(request: Request) {
     loaded.workspaces,
     parseWorkspaceId(jar.get(WORKSPACE_COOKIE)?.value),
   );
-  const nextPath = decision.destination === "pick" ? "/workspaces" : "/";
+  const nextPath = continueDestination(decision, url.searchParams.get("next"));
   const response = NextResponse.redirect(new URL(nextPath, origin));
   const options = workspaceCookieOptions(process.env.NODE_ENV);
   if (decision.destination === "enter" && decision.setCookie) {

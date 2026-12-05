@@ -3,7 +3,12 @@ import { NextResponse, type NextRequest } from "next/server";
 export function proxy(request: NextRequest) {
   const signedIn = request.cookies.getAll().some((cookie) => cookie.name.includes("auth-token"));
   const path = request.nextUrl.pathname;
-  const needsAuth = path === "/" || path === "/workspaces" || path.startsWith("/workspaces/");
+  const needsAuth =
+    path === "/" ||
+    path === "/handles" ||
+    path.startsWith("/handles/") ||
+    path === "/workspaces" ||
+    path.startsWith("/workspaces/");
   if (!signedIn && needsAuth) {
     const url = request.nextUrl.clone();
     url.pathname = "/sign-in";
@@ -13,5 +18,5 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/", "/sign-in", "/workspaces", "/workspaces/:path*"],
+  matcher: ["/", "/sign-in", "/workspaces", "/workspaces/:path*", "/handles", "/handles/:path*"],
 };

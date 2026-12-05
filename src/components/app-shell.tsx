@@ -15,10 +15,12 @@ export function AppShell({
   workspace,
   workspaceCount,
   isAdmin,
+  current = "home",
 }: {
   workspace: WorkspaceCard;
   workspaceCount: number;
   isAdmin: boolean;
+  current?: "home" | "handles";
 }) {
   const meter = spendMeterPercent(workspace.spendUsd, workspace.capUsd);
   const switcher = (
@@ -57,15 +59,23 @@ export function AppShell({
         <div className={switcherClass}>{switcher}</div>
       )}
       <nav aria-label="Main" className="flex min-w-0 flex-1 gap-1 overflow-x-auto max-sm:order-3 max-sm:basis-full">
-        <Link href="/" aria-current="page" className={`${navItem} bg-panel text-ink no-underline`}>
+        <Link
+          href="/"
+          aria-current={current === "home" ? "page" : undefined}
+          className={`${navItem} no-underline ${current === "home" ? "bg-panel text-ink" : "text-muted"}`}
+        >
           New post
         </Link>
         <button type="button" disabled title="Coming in a later update" className={`${navItem} text-muted`}>
           History
         </button>
-        <button type="button" disabled title="Coming in a later update" className={`${navItem} text-muted`}>
+        <Link
+          href="/handles"
+          aria-current={current === "handles" ? "page" : undefined}
+          className={`${navItem} no-underline ${current === "handles" ? "bg-panel text-ink" : "text-muted"}`}
+        >
           Handles
-        </button>
+        </Link>
         <button type="button" disabled title="Coming in a later update" className={`${navItem} text-muted`}>
           Settings
         </button>

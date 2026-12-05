@@ -3,10 +3,13 @@ import { expect, test } from "vitest";
 import {
   addHandleScreenshot,
   HANDLE_EXAMPLE_BUCKET,
+  isPrivateSignedUrl,
   listHandleScreenshots,
   readHandleScreenshot,
   removeHandleScreenshot,
   SCREENSHOT_MAX_BYTES,
+  SCREENSHOT_URL_SECONDS,
+  signedUrlForHandleScreenshot,
 } from "./handle-screenshots";
 
 const workspaceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -182,6 +185,67 @@ test("does not keep an uploaded file when the link row fails", async () => {
     }),
   ).rejects.toThrow("Screenshot save failed: row rejected");
   expect(trace.some((line) => line.startsWith("remove:"))).toBe(true);
+});
+
+test("signs a private thumbnail link and refuses a public one", async () => {
+  const shot = {
+    id: screenshotId,
+    workspaceId,
+    handleId,
+    path: shotRow.path,
+    sizeBytes: 3,
+    contentType: "image/png" as const,
+    createdAt: shotRow.created_at,
+  };
+  let signedFor = "";
+  const client = {
+    storage: {
+      from(bucket: string) {
+        return {
+          createSignedUrl(path: string, expiresIn: number) {
+            signedFor = `${bucket}:${path}:${expiresIn}`;
+            return Promise.resolve({
+              data: {
+                signedUrl: `https://files.example/storage/v1/object/sign/${bucket}/${path}?token=short-lived`,
+              },
+              error: null,
+            });
+          },
+        };
+      },
+    },
+  } as unknown as SupabaseClient;
+  const url = await signedUrlForHandleScreenshot(client, shot);
+  expect(signedFor).toBe(`${HANDLE_EXAMPLE_BUCKET}:${shot.path}:${SCREENSHOT_URL_SECONDS}`);
+  expect(url).toContain(`/object/sign/${HANDLE_EXAMPLE_BUCKET}/`);
+  expect(url).toContain("token=short-lived");
+  expect(url).not.toContain("/object/public/");
+  expect(isPrivateSignedUrl(url)).toBe(true);
+  expect(isPrivateSignedUrl(url.replace("/object/sign/", "/object/public/"))).toBe(false);
+  expect(isPrivateSignedUrl("https://files.example/storage/v1/object/sign/other-bucket/a.png?token=x")).toBe(
+    false,
+  );
+  expect(isPrivateSignedUrl("not a url")).toBe(false);
+
+  const publicClient = {
+    storage: {
+      from() {
+        return {
+          createSignedUrl() {
+            return Promise.resolve({
+              data: {
+                signedUrl: `https://files.example/storage/v1/object/public/${HANDLE_EXAMPLE_BUCKET}/${shot.path}`,
+              },
+              error: null,
+            });
+          },
+        };
+      },
+    },
+  } as unknown as SupabaseClient;
+  await expect(signedUrlForHandleScreenshot(publicClient, shot)).rejects.toThrow(
+    "Screenshot link was not private.",
+  );
 });
 
 test("lists, reads, and removes a screenshot for one handle", async () => {

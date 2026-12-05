@@ -48,6 +48,17 @@ export function showWorkspacePicker(workspaceCount: number): boolean {
   return workspaceCount > 1;
 }
 
+/**
+ * Where the cookie-setting hop sends someone.
+ * A missing workspace cookie must not drop a Handles visit onto New post.
+ * Anything other than the Handles screen is ignored.
+ */
+export function continueDestination(decision: AfterSignIn, requested: string | null): string {
+  if (decision.destination === "pick") return "/workspaces";
+  if (decision.destination === "enter" && requested === "/handles") return "/handles";
+  return "/";
+}
+
 export function workspaceInitials(name: string): string {
   const words = name.trim().split(/\s+/).filter(Boolean);
   if (words.length === 0) return "";
