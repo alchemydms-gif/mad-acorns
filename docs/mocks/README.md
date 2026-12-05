@@ -30,12 +30,11 @@ All names, posts, handles and numbers in the prototype are sample content. It is
 4. **Tone is chips, chosen per post.** Funny, Irreverent, Sarcastic, Informative, Heartfelt, Inspiring, Nostalgic, Calm, Excited and Matter-of-fact, plus custom words. Pick one or more. A handle can have an optional default tone that is pre-selected and marked "Default". There are no sliders.
 5. **The user edits the brief, not the prompt.** The compiled prompt is visible read-only. The brief carries the picked idea, the inspiration used, the tone, the handles and each handle's learned style.
 6. **Cost before spend.** The brief screen shows the estimated cost and who pays. The draft screen shows the cost of redoing only the image or only the caption.
-7. **Who pays for AI, per workspace (Settings).**
-   - The default is Dave's OpenRouter key, limited by the monthly cap Dave sets in Admin.
-   - Optionally, a workspace pastes its own OpenRouter (or other OpenAI-compatible) key and pays its own costs. Dave's cap then doesn't apply.
-   - The key is **write-only**. It is stored encrypted on the server and never shown again: it can only be replaced or removed. Check it with one tiny test call before saving.
-   - The gateway picks the key per workspace, and logging stays the same either way.
-   - If a workspace chose its own key but none is saved, generation is blocked with a link to Settings.
+7. **Who pays for AI, per workspace (Settings).** Decided 2026-12-05: deferred. This overrides the own-key form drawn on the Settings screen in `prototype.html`.
+   - Every workspace stays on Dave's OpenRouter key, limited by the monthly cap Dave sets. No workspace keys are saved.
+   - Settings stays a disabled "later" item. Do not build the key form.
+   - Admin's "Pays" column and the workspace cards show Dave's key. The brief keeps saying the post is paid by Dave's key. A post that would go over the monthly cap is blocked.
+   - Own-key options will be revisited when video arrives: a key encrypted with an environment lock key, or Supabase Vault. OpenRouter-only first. Until then, do not store a workspace API key.
 8. **Nothing posts.** The user approves, then downloads the package or copies the caption. Approving makes the post a "kept post" that teaches the handle's style.
 9. **Short video** is visible but disabled, with a "Later" tag.
 
@@ -49,11 +48,12 @@ All names, posts, handles and numbers in the prototype are sample content. It is
 - `handles` (workspace_id, platform, name). Plus a handle profile: learned summary, kept-post count, default tones, optional audience, words to avoid and look. RLS applies to both, as for every table with user data.
 - A post's inspiration items (uploaded images, links, and whether each link could be read). Uploads go in Supabase Storage, scoped by workspace.
 - Brief schema fields: picked idea and hook, inspiration references, handles, tones (array), and optional goal and takeaway. From 5 Dec 2026 the version body also holds angle, key message, visual concept, and the picture prompt.
-- Workspace billing mode (Dave's key or own key), plus an encrypted own-key record that is never returned to the client.
+- Workspace billing mode and an encrypted own-key record are deferred (Dave, 2026-12-05). Every workspace uses Dave's key and the monthly cap. Revisit when video arrives.
 
 ## Decided after review
 
-- **Admin sees spend only, never posts** (Dave, Dec 3, 2026). Admin shows each workspace's spend, cap and key type, but Dave can't open a family member's workspace or see their posts. Family members can't see each other's either.
+- **Admin sees spend only, never posts** (Dave, Dec 3, 2026). Admin shows each workspace's spend, cap and key type, but Dave can't open a family member's workspace or see their posts. Family members can't see each other's either. From 2026-12-05 the key type on that screen is Dave's key for every workspace (see Who pays for AI).
+- **Who pays for AI** (Dave, 2026-12-05). Phase 2 task 9 is deferred. Every workspace stays on Dave's OpenRouter key and the per-workspace monthly cap. No workspace keys are saved. Settings stays a disabled "later" item. Admin's "Pays" column and workspace cards show Dave's key. Own-key options (encrypted with an environment lock key, or Supabase Vault; OpenRouter-only first) will be revisited when video arrives.
 - **Creative direction and prompts** (Dave, Dec 5, 2026). These override the single "See the prompt" preview and the cost line on Check the brief where they differ.
   - The brief has three more fields the top text model fills in the same "See the brief" / "Skip to the brief" call: **Angle** (why this post works, one or two sentences), **Key message** (one sentence), and **Visual concept** (one sentence describing the picture). They are editable. Saving writes a new brief version. Older briefs that lack them open with the fields empty.
   - A caption prompt is compiled in code, one per handle, with no extra model call. It carries that platform's length and hashtag norms, the structure hook / body / payoff / call to action, the tones, the handle's learned style, words to avoid, must-includes, the angle, and the key message. One or two kept-post examples go in once those posts exist. There is no kept-post table yet, so none are included.
