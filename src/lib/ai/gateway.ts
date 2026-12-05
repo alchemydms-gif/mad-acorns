@@ -32,6 +32,12 @@ const IMAGE_RESOLUTIONS = new Set(["512", "768", "1K", "1.5K", "2K", "2.5K", "3.
 const IMAGE_ASPECT_RATIOS = new Set(["1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3", "auto"]);
 const MICRO = 1_000_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// A photo is reserved as this many prompt tokens, above the character count.
+// The bytes themselves are not counted, so a base64 payload cannot blow the
+// reservation or land in the generations prompt.
+const IMAGE_INPUT_TOKENS = 1_600;
+const MAX_READ_IMAGES = 8;
+const MAX_IMAGE_BASE64 = 6_000_000;
 const GENERATION_LOG_ATTEMPTS = 3;
 const DUPLICATE_KEY = "23505";
 
@@ -59,12 +65,19 @@ export class CostCeilingError extends GatewayError {
   }
 }
 
+export type GenerateImageInput = {
+  mediaType: "image/png" | "image/jpeg" | "image/webp";
+  base64: string;
+};
+
 export type GenerateRequest = {
   workspaceId: string;
   userId: string;
   assetType: AssetType;
   qualityTier: QualityTier;
   prompt: string;
+  // Read by a text model. Omitted from the logged prompt.
+  images?: readonly GenerateImageInput[];
 };
 
 export type GenerateResult = {
@@ -129,11 +142,12 @@ function dollars(micros: number): string {
 }
 
 // One token per character is an upper bound: a token is at least one character.
-function reservationMicros(model: ModelChoice, prompt: string): number {
+function reservationMicros(model: ModelChoice, prompt: string, imageCount = 0): number {
   const promptPrice = toMicros(model.maxPromptUsdPerMillion) ?? 0;
   const completionPrice = toMicros(model.maxCompletionUsdPerMillion) ?? 0;
   const imagePrice = model.assetType === "image" ? (toMicros(model.maxImageUsd) ?? 0) : 0;
-  const promptCost = Math.ceil((promptPrice * prompt.length) / MICRO);
+  const promptTokens = prompt.length + Math.max(0, imageCount) * IMAGE_INPUT_TOKENS;
+  const promptCost = Math.ceil((promptPrice * promptTokens) / MICRO);
   const completionCost = Math.ceil((completionPrice * model.maxOutputTokens) / MICRO);
   return promptCost + completionCost + imagePrice;
 }
@@ -243,15 +257,48 @@ function imageRequestBody(model: ModelChoice, prompt: string): Record<string, un
   };
 }
 
-function chatRequestBody(model: ModelChoice, prompt: string, assetType: AssetType): Record<string, unknown> {
+function chatContent(prompt: string, images: readonly GenerateImageInput[]): string | Record<string, unknown>[] {
+  if (images.length === 0) return prompt;
+  return [
+    { type: "text", text: prompt },
+    ...images.map((image) => ({
+      type: "image_url",
+      image_url: { url: `data:${image.mediaType};base64,${image.base64}` },
+    })),
+  ];
+}
+
+function chatRequestBody(
+  model: ModelChoice,
+  prompt: string,
+  assetType: AssetType,
+  images: readonly GenerateImageInput[],
+): Record<string, unknown> {
   return {
     model: model.modelId,
-    messages: [{ role: "user", content: prompt }],
+    messages: [{ role: "user", content: chatContent(prompt, images) }],
     max_tokens: model.maxOutputTokens,
     provider: { max_price: maxPrice(model) },
     usage: { include: true },
     ...(assetType === "image" ? { modalities: ["image", "text"] } : {}),
   };
+}
+
+function normalizeImages(value: readonly GenerateImageInput[] | undefined): GenerateImageInput[] {
+  if (!value || value.length === 0) return [];
+  if (value.length > MAX_READ_IMAGES) {
+    throw new GatewayError("At most 8 photos can be read in one call.", 400);
+  }
+  return value.map((image) => {
+    if (image.mediaType !== "image/png" && image.mediaType !== "image/jpeg" && image.mediaType !== "image/webp") {
+      throw new GatewayError("Photos must be PNG, JPEG, or WebP.", 400);
+    }
+    const base64 = image.base64.replace(/\s/g, "");
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(base64) || base64.length < 8 || base64.length > MAX_IMAGE_BASE64) {
+      throw new GatewayError("A photo could not be read.", 400);
+    }
+    return { mediaType: image.mediaType, base64 };
+  });
 }
 
 type ImageHit = { src: string | null; tooLarge: boolean };
@@ -809,6 +856,7 @@ function reportedUsage(payload: unknown): Usage | null {
 
 type CallContext = {
   prompt: string;
+  images: readonly GenerateImageInput[];
   assetType: AssetType;
   workspaceId: string;
   userId: string;
@@ -854,7 +902,7 @@ async function attemptModel(model: ModelChoice, ctx: CallContext): Promise<Model
     throw new CostCeilingError("This image model has no per-image price ceiling, so the call was not sent.");
   }
 
-  const reserved = reservationMicros(model, ctx.prompt);
+  const reserved = reservationMicros(model, ctx.prompt, ctx.assetType === "text" ? ctx.images.length : 0);
   const ceiling = toMicros(model.maxCostUsd);
   if (ceiling === null) throw new GatewayError("The model ceiling is not a valid number.");
   if (reserved > ceiling) {
@@ -885,7 +933,9 @@ async function attemptModel(model: ModelChoice, ctx: CallContext): Promise<Model
   if (!ctx.apiKey) throw new GatewayError("OPENROUTER_API_KEY is not set.", 503);
 
   const endpoint = imageApi ? OPENROUTER_IMAGES_URL : OPENROUTER_URL;
-  const requestBody = imageApi ? imageRequestBody(model, ctx.prompt) : chatRequestBody(model, ctx.prompt, ctx.assetType);
+  const requestBody = imageApi
+    ? imageRequestBody(model, ctx.prompt)
+    : chatRequestBody(model, ctx.prompt, ctx.assetType, ctx.images);
   let response: Response;
   try {
     response = await ctx.fetchImpl(endpoint, {
@@ -1118,12 +1168,17 @@ export async function generate(request: GenerateRequest, deps: GatewayDeps = {})
     throw new GatewayError("A workspace and a user are required.", 400);
   }
 
+  const images = normalizeImages(request.images);
+  if (images.length > 0 && request.assetType !== "text") {
+    throw new GatewayError("Photos can only be read by a text model.", 400);
+  }
   const supabase = deps.supabase ?? (await serviceClient());
   const fetchImpl = deps.fetchImpl ?? fetch;
   const apiKey = deps.apiKey !== undefined ? deps.apiKey : await openRouterKey();
   const model = await getModel(supabase, request.assetType, request.qualityTier);
   const ctx: CallContext = {
     prompt,
+    images,
     assetType: request.assetType,
     workspaceId: request.workspaceId,
     userId: request.userId,

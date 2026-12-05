@@ -1,7 +1,9 @@
 "use client";
 
 import { useActionState, useState, useTransition, type ChangeEvent, type FormEvent } from "react";
+import { startIdeasAction } from "@/app/ideas/actions";
 import { addLinkAction, addPhotoAction, removeInspirationAction, saveNoteAction } from "@/app/new-post/actions";
+import { emptyIdeaAction } from "@/lib/idea-view";
 import {
   emptyPostInputAction,
   linkProblem,
@@ -25,14 +27,16 @@ const small = "min-h-9 px-3 py-1.5 text-sm";
 const ghost =
   "inline-flex min-h-9 cursor-pointer items-center justify-center rounded-[10px] px-3 py-1.5 text-sm font-semibold text-oak disabled:cursor-not-allowed disabled:opacity-50";
 
-function LaterTag() {
+function IdeaButtons({ busy, pending }: { busy: boolean; pending: boolean }) {
   return (
-    <span
-      aria-hidden="true"
-      className="rounded-full bg-acorn-bg px-2 py-0.5 text-xs font-semibold text-acorn"
-    >
-      Later
-    </span>
+    <div className="flex flex-wrap gap-3">
+      <button type="submit" name="mode" value="shared" className={primary} disabled={busy || pending}>
+        {pending ? "Finding ideas…" : "Show me ideas"}
+      </button>
+      <button type="submit" name="mode" value="inspire" className={button} disabled={busy || pending}>
+        {pending ? "Finding ideas…" : "I've got nothing, inspire me"}
+      </button>
+    </div>
   );
 }
 
@@ -65,6 +69,7 @@ export function NewPostScreen({
   const [linkNotice, setLinkNotice] = useState("");
   const [fileError, setFileError] = useState("");
   const [linkState, submitLink, linkPending] = useActionState(addLinkAction, emptyPostInputAction);
+  const [ideaState, submitIdeas, ideaPending] = useActionState(startIdeasAction, emptyIdeaAction);
   const [seenLink, setSeenLink] = useState(linkState);
   const [savingNote, startNoteSave] = useTransition();
   const [uploading, startUpload] = useTransition();
@@ -120,6 +125,15 @@ export function NewPostScreen({
       }
       setNoteNotice(result.notice ?? "");
     });
+  }
+
+  function onIdeas(event: FormEvent<HTMLFormElement>) {
+    const problem = noteProblem(draft);
+    if (problem) {
+      event.preventDefault();
+      setNoteError(problem);
+      setNoteNotice("");
+    }
   }
 
   function onSubmitLink(event: FormEvent<HTMLFormElement>) {
@@ -332,17 +346,16 @@ export function NewPostScreen({
           </p>
         </div>
 
-        <div className="flex flex-wrap gap-3">
-          <button type="button" className={primary} disabled aria-describedby="ideas-later">
-            Show me ideas <LaterTag />
-          </button>
-          <button type="button" className={button} disabled aria-describedby="ideas-later">
-            I&apos;ve got nothing, inspire me <LaterTag />
-          </button>
-        </div>
-        <p id="ideas-later" className="text-sm text-muted">
-          Ideas come in the next update. Your note, photos, and links stay saved.
-        </p>
+        <form action={submitIdeas} onSubmit={onIdeas} className="grid gap-3">
+          <input type="hidden" name="workspaceId" value={workspaceId} />
+          <input type="hidden" name="note" value={noteProblem(draft) ? draft : parseNote(draft)} />
+          <IdeaButtons busy={busy} pending={ideaPending} />
+          {ideaState.error ? (
+            <p id="ideas-error" role="alert" className="text-sm text-danger">
+              {ideaState.error}
+            </p>
+          ) : null}
+        </form>
       </div>
     </main>
   );

@@ -418,6 +418,14 @@ export async function loadPostDraft(
   return { note: open.note, items: await listForInput(supabase, open.id) };
 }
 
+export async function ensurePostInput(
+  supabase: SupabaseClient,
+  workspaceId: string,
+  note: string,
+): Promise<PostInput> {
+  return ensureOpen(supabase, workspaceId, parseNote(note));
+}
+
 export async function savePostNote(
   supabase: SupabaseClient,
   workspaceId: string,

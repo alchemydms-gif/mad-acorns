@@ -55,7 +55,7 @@ export function showWorkspacePicker(workspaceCount: number): boolean {
  */
 export function continueDestination(decision: AfterSignIn, requested: string | null): string {
   if (decision.destination === "pick") return "/workspaces";
-  if (decision.destination === "enter" && (requested === "/handles" || requested === "/admin")) {
+  if (decision.destination === "enter" && (requested === "/handles" || requested === "/admin" || requested === "/ideas")) {
     return requested;
   }
   return "/";
