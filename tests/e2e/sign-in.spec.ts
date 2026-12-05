@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 const invited = "playwright-invited@example.com";
 const stranger = "playwright-stranger@example.com";
@@ -15,9 +15,7 @@ test("an invited email signs in and a stranger sees the same check-your-email me
   await page.getByLabel("Email").fill(stranger);
   await page.getByRole("button", { name: "Email me a sign-in link" }).click();
   await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
-  await expect(page.getByRole("status")).toHaveText(
-    `If ${stranger} is on the invite list, a sign-in link is on its way. It works once and expires in an hour.`,
-  );
+  await expectCheckYourEmail(page, stranger);
   await expect(page.getByText("isn't on the invite list")).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Which workspace?" })).toHaveCount(0);
   await expect.poll(async () => inboxCount(stranger, strangerAt), { timeout: 2_500 }).toBe(0);
@@ -28,9 +26,7 @@ test("an invited email signs in and a stranger sees the same check-your-email me
   const requestedAt = Date.now();
   await page.getByLabel("Email").fill(invited);
   await page.getByRole("button", { name: "Email me a sign-in link" }).click();
-  await expect(page.getByRole("status")).toHaveText(
-    `If ${invited} is on the invite list, a sign-in link is on its way. It works once and expires in an hour.`,
-  );
+  await expectCheckYourEmail(page, invited);
 
   const link = await magicLink(invited, requestedAt);
   await page.goto(link);
@@ -70,6 +66,20 @@ test("a person with two workspaces picks one, and one workspace would skip that 
   await page.getByRole("button", { name: "Choose Playwright kitchen" }).click();
   await expect(page.locator("header").getByText("Playwright kitchen", { exact: true })).toBeVisible();
 });
+
+function checkYourEmailSentence(email: string) {
+  return `If ${email} is on the invite list, a sign-in link is on its way. It works once and expires in an hour.`;
+}
+
+/**
+ * The sentence must be the status region. Next.js dev tools add a second
+ * role="status" ("Rendering...") while a route or server action is in flight,
+ * so the check is the region that contains this sentence.
+ */
+async function expectCheckYourEmail(page: Page, email: string) {
+  const message = checkYourEmailSentence(email);
+  await expect(page.getByRole("status").filter({ hasText: message })).toHaveText(message);
+}
 
 function invite(email: string, args: string[]) {
   const output = execFileSync(process.execPath, ["scripts/invite.mjs", email, ...args], {
