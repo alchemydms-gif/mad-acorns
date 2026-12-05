@@ -263,6 +263,7 @@ test("the brief can be edited into a new version, and a bad edit is kept off the
 
   await page.getByRole("button", { name: "@dave.grows" }).click();
   await expect(page.getByText("Pick at least one handle.")).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Saved." })).toBeVisible();
   await page.reload();
   await expect(page.getByRole("button", { name: "@dave.grows" })).toHaveAttribute("aria-pressed", "false");
   await expect(page.getByText("Pick at least one handle.")).toBeVisible();
