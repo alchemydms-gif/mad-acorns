@@ -1,10 +1,15 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { expect, test } from "vitest";
-import { GatewayError, SpendCapError } from "@/lib/ai/gateway";
-import { emptyAnswers, parseCreativeBrief, type CreativeBrief, type ShapeAnswers } from "@/lib/brief-schema";
+import { CostCeilingError, GatewayError, SpendCapError } from "@/lib/ai/gateway";
+import { BriefSchemaError, emptyAnswers, parseCreativeBrief, type CreativeBrief, type ShapeAnswers } from "@/lib/brief-schema";
 import {
   BAD_REPLY_MESSAGE,
   CAP_MESSAGE,
+  IMAGE_BAD_REPLY_MESSAGE,
+  IMAGE_CAP_OFF_MESSAGE,
+  IMAGE_MODERATION_MESSAGE,
+  IMAGE_PROVIDER_MESSAGE,
+  IMAGE_TOO_BIG_MESSAGE,
   MODERATION_MESSAGE,
   PROVIDER_MESSAGE,
   SAVE_MESSAGE,
@@ -14,6 +19,7 @@ import {
   briefErrorMessage,
   buildBriefRequest,
   fillBrief,
+  imageRewriteError,
   loadTypicalPerVersion,
   persistEditedBrief,
   type BriefFacts,
@@ -55,6 +61,10 @@ const valid = {
   mustInclude: "Habaneros from the garden.",
   callToAction: "Ask a question",
   timing: "this weekend",
+  angle: "A homemade gift feels personal.",
+  keyMessage: "Homemade hot sauce beats a store gift.",
+  visualConcept: "A jar of red sauce on a wooden table.",
+  imagePrompt: "A glass jar of red sauce on a wooden table, window light, no words on the picture.",
 };
 
 function reply(body: unknown) {
@@ -80,6 +90,8 @@ test("the brief uses the top text tier and the handle's learned style", () => {
   expect(request.prompt).toContain("Who it's for: friends and gardeners");
   expect(request.prompt).toContain("12 peppers, 1 blender, 0 regrets.");
   expect(request.prompt).toContain("Post type already chosen: Single image");
+  expect(request.prompt).toContain("visualConcept");
+  expect(request.prompt).toContain("imagePrompt");
   expect(request.prompt).toContain("kitchen.png");
   expect(request.prompt.length).toBeLessThanOrEqual(6000);
   expect(request.prompt).not.toContain("iVBORw0KGgo");
@@ -102,6 +114,9 @@ test("a bad brief is tried once, then a friendly error, and a cap is not tried a
   expect(brief.tones).toEqual(["Funny"]);
   expect(brief.timing).toBe("this weekend");
   expect(brief.postType).toBe(valid.postType);
+  expect(brief.angle).toBe(valid.angle);
+  expect(brief.imagePrompt).toContain("glass jar of red sauce");
+  expect(brief.imagePrompt).toContain("Aspect ratio: Instagram 4:5");
 
   calls = 0;
   await expect(
@@ -137,6 +152,19 @@ test("a bad brief is tried once, then a friendly error, and a cap is not tried a
   expect(briefErrorMessage(new GatewayError("claude declined this prompt.", 422))).not.toContain("claude");
   expect(briefErrorMessage(new GatewayError("provider down", 502))).toBe(PROVIDER_MESSAGE);
   expect(briefErrorMessage(new BriefFlowError(BAD_REPLY_MESSAGE))).toBe(BAD_REPLY_MESSAGE);
+  expect(imageRewriteError(new BriefSchemaError("imagePrompt"))).toMatchObject({ message: IMAGE_BAD_REPLY_MESSAGE });
+  expect(imageRewriteError(new SpendCapError("This workspace's monthly cap is $0."))).toMatchObject({
+    message: IMAGE_CAP_OFF_MESSAGE,
+  });
+  expect(imageRewriteError(new SpendCapError("This call could cost up to $0.15 and $0.00 is left this month."))).toBeInstanceOf(
+    SpendCapError,
+  );
+  expect(imageRewriteError(new GatewayError("The model declined this prompt.", 422))).toMatchObject({
+    message: IMAGE_MODERATION_MESSAGE,
+  });
+  expect(imageRewriteError(new GatewayError("provider down", 502))).toMatchObject({ message: IMAGE_PROVIDER_MESSAGE });
+  expect(imageRewriteError(new CostCeilingError("too big"))).toMatchObject({ message: IMAGE_TOO_BIG_MESSAGE });
+  expect(imageRewriteError(new GatewayError("The model declined this prompt.", 422)).message).not.toContain("declined this prompt");
 });
 
 test("an edit is inserted as the next version and the old row is not updated", async () => {
@@ -322,7 +350,8 @@ test("the typical price reads this workspace's log and hides until both kinds ha
       return builder;
     },
   } as unknown as SupabaseClient;
-  await expect(loadTypicalPerVersion(client, workspaceId, new Date("2026-12-05T00:00:00.000Z"))).resolves.toBe(0.07);
+  await expect(loadTypicalPerVersion(client, workspaceId, 1, new Date("2026-12-05T00:00:00.000Z"))).resolves.toBe(0.07);
+  await expect(loadTypicalPerVersion(client, workspaceId, 2, new Date("2026-12-05T00:00:00.000Z"))).resolves.toBe(0.09);
   expect(seen).toContain("generations");
   expect(seen).toContain(`workspace_id=${workspaceId}`);
   expect(seen).toContain("limit:200");
@@ -349,7 +378,7 @@ test("the typical price reads this workspace's log and hides until both kinds ha
       return builder;
     },
   } as unknown as SupabaseClient;
-  await expect(loadTypicalPerVersion(short, workspaceId)).resolves.toBeNull();
+  await expect(loadTypicalPerVersion(short, workspaceId, 1)).resolves.toBeNull();
 
   const failed = {
     from() {
@@ -373,5 +402,5 @@ test("the typical price reads this workspace's log and hides until both kinds ha
       return builder;
     },
   } as unknown as SupabaseClient;
-  await expect(loadTypicalPerVersion(failed, workspaceId)).resolves.toBeNull();
+  await expect(loadTypicalPerVersion(failed, workspaceId, 1)).resolves.toBeNull();
 });

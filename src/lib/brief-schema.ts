@@ -52,6 +52,13 @@ export const TEXT_MAX = 280;
 export const CTA_MAX = 80;
 export const VARIATIONS_MIN = 1;
 export const VARIATIONS_MAX = 5;
+// Angle is one or two sentences. Key message and visual concept are one sentence each.
+// The picture prompt is the model's text. The stored copy also has the aspect-ratio line.
+export const ANGLE_MAX = 400;
+export const KEY_MESSAGE_MAX = 220;
+export const VISUAL_CONCEPT_MAX = 280;
+export const IMAGE_PROMPT_MAX = 1200;
+export const IMAGE_PROMPT_STORED_MAX = 1800;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PHOTO_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
@@ -120,6 +127,10 @@ export type CreativeBrief = {
   mustInclude: string;
   callToAction: string;
   timing: string;
+  angle: string;
+  keyMessage: string;
+  visualConcept: string;
+  imagePrompt: string;
   ownPhoto: { fileName: string; path: string } | null;
   variations: number;
 };
@@ -133,6 +144,10 @@ export type ModelBrief = {
   mustInclude: string;
   callToAction: string;
   timing: string;
+  angle: string;
+  keyMessage: string;
+  visualConcept: string;
+  imagePrompt: string;
 };
 
 export type MovePlan = {
@@ -283,6 +298,27 @@ function exactChoice(value: unknown, allowed: readonly string[]): string {
   return text;
 }
 
+const MODEL_FIELDS = [
+  "tones",
+  "postType",
+  "look",
+  "goal",
+  "takeaway",
+  "mustInclude",
+  "callToAction",
+  "timing",
+  "angle",
+  "keyMessage",
+  "visualConcept",
+  "imagePrompt",
+] as const;
+
+function requiredLine(value: unknown, max: number): string {
+  const text = exactText(value, max);
+  if (!text) throw new BriefSchemaError("text");
+  return text;
+}
+
 export function parseModelBrief(reply: string): ModelBrief {
   const parsed = jsonValue(reply);
   const row =
@@ -293,12 +329,7 @@ export function parseModelBrief(reply: string): ModelBrief {
         : null;
   if (!row || typeof row !== "object" || Array.isArray(row)) throw new BriefSchemaError("shape");
   const fields = row as Record<string, unknown>;
-  if (!("tones" in fields) || !("postType" in fields) || !("look" in fields) || !("goal" in fields)) {
-    throw new BriefSchemaError("shape");
-  }
-  if (!("takeaway" in fields) || !("mustInclude" in fields) || !("callToAction" in fields) || !("timing" in fields)) {
-    throw new BriefSchemaError("shape");
-  }
+  if (MODEL_FIELDS.some((key) => !(key in fields))) throw new BriefSchemaError("shape");
   return {
     tones: toneList(fields.tones, true),
     postType: exactChoice(fields.postType, POST_TYPES),
@@ -308,7 +339,22 @@ export function parseModelBrief(reply: string): ModelBrief {
     mustInclude: exactText(fields.mustInclude, TEXT_MAX),
     callToAction: exactText(fields.callToAction, CTA_MAX),
     timing: exactText(fields.timing, TEXT_MAX),
+    angle: requiredLine(fields.angle, ANGLE_MAX),
+    keyMessage: requiredLine(fields.keyMessage, KEY_MESSAGE_MAX),
+    visualConcept: requiredLine(fields.visualConcept, VISUAL_CONCEPT_MAX),
+    imagePrompt: requiredLine(fields.imagePrompt, IMAGE_PROMPT_MAX),
   };
+}
+
+export function parseImagePrompt(reply: string): string {
+  const parsed = jsonValue(reply);
+  const row =
+    parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as { imagePrompt?: unknown; brief?: { imagePrompt?: unknown } })
+      : null;
+  if (!row) throw new BriefSchemaError("shape");
+  const value = "imagePrompt" in row ? row.imagePrompt : row.brief?.imagePrompt;
+  return requiredLine(value, IMAGE_PROMPT_MAX);
 }
 
 export function withToneDefaults(answers: ShapeAnswers, handles: readonly DefaultHandle[]): ShapeAnswers {
@@ -403,6 +449,10 @@ export function mergeBrief(input: {
     mustInclude: text(answers.mustInclude, model.mustInclude),
     callToAction: text(answers.callToAction, model.callToAction),
     timing: text(answers.timing, model.timing),
+    angle: model.angle,
+    keyMessage: model.keyMessage,
+    visualConcept: model.visualConcept,
+    imagePrompt: model.imagePrompt,
     ownPhoto: answers.ownPhoto ? { fileName: answers.ownPhoto.fileName, path: answers.ownPhoto.path } : null,
     variations: answers.variations,
   };
@@ -483,6 +533,10 @@ export function parseCreativeBrief(value: unknown): CreativeBrief | null {
     mustInclude: briefText(row.mustInclude, TEXT_MAX),
     callToAction: briefText(row.callToAction, CTA_MAX),
     timing: briefText(row.timing, TEXT_MAX),
+    angle: briefText(row.angle, ANGLE_MAX),
+    keyMessage: briefText(row.keyMessage, KEY_MESSAGE_MAX),
+    visualConcept: briefText(row.visualConcept, VISUAL_CONCEPT_MAX),
+    imagePrompt: briefText(row.imagePrompt, IMAGE_PROMPT_STORED_MAX),
     ownPhoto: briefPhoto(row.ownPhoto),
     variations:
       Number.isInteger(variations) && variations >= VARIATIONS_MIN && variations <= VARIATIONS_MAX

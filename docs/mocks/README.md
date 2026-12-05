@@ -48,9 +48,15 @@ All names, posts, handles and numbers in the prototype are sample content. It is
 
 - `handles` (workspace_id, platform, name). Plus a handle profile: learned summary, kept-post count, default tones, optional audience, words to avoid and look. RLS applies to both, as for every table with user data.
 - A post's inspiration items (uploaded images, links, and whether each link could be read). Uploads go in Supabase Storage, scoped by workspace.
-- Brief schema fields: picked idea and hook, inspiration references, handles, tones (array), and optional goal and takeaway.
+- Brief schema fields: picked idea and hook, inspiration references, handles, tones (array), and optional goal and takeaway. From 5 Dec 2026 the version body also holds angle, key message, visual concept, and the picture prompt.
 - Workspace billing mode (Dave's key or own key), plus an encrypted own-key record that is never returned to the client.
 
 ## Decided after review
 
 - **Admin sees spend only, never posts** (Dave, Dec 3, 2026). Admin shows each workspace's spend, cap and key type, but Dave can't open a family member's workspace or see their posts. Family members can't see each other's either.
+- **Creative direction and prompts** (Dave, Dec 5, 2026). These override the single "See the prompt" preview and the cost line on Check the brief where they differ.
+  - The brief has three more fields the top text model fills in the same "See the brief" / "Skip to the brief" call: **Angle** (why this post works, one or two sentences), **Key message** (one sentence), and **Visual concept** (one sentence describing the picture). They are editable. Saving writes a new brief version. Older briefs that lack them open with the fields empty.
+  - A caption prompt is compiled in code, one per handle, with no extra model call. It carries that platform's length and hashtag norms, the structure hook / body / payoff / call to action, the tones, the handle's learned style, words to avoid, must-includes, the angle, and the key message. One or two kept-post examples go in once those posts exist. There is no kept-post table yet, so none are included.
+  - The same brief call also writes the picture prompt (subject, setting, composition, lighting, style, and any very short on-image text). Aspect ratio is added in code from the platform and the post type. It is stored on the brief version and shown read-only. "Make the post" stays marked Later.
+  - Editing the visual concept, the look, the key message, or the post type rewrites only the picture prompt, using the existing cheap text row (the same row as remix and more like this). The monthly cap is checked before that call. Other edits do not call a model.
+  - Cost is per handle. Maximum = versions × (handles × top text ceiling + one top image ceiling). One handle is "Up to $0.33 per version". Two handles is about $0.51 per version. "Typically about" uses the same shape: average text cost × handles + average image cost, still hidden until there are enough logged calls. The small rewrite is not included in the maximum.

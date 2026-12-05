@@ -1,24 +1,24 @@
-// Edits to a saved brief. The person changes the brief here; a model does not.
-// A change is stored as a new version. This module does not write to the database.
-// One version is one caption plus one image, which is how the brief screen counts it.
-// Captions use the top text row: the mock's Admin screen groups ideas and captions
-// and starts on "Top text model". The image uses the top image row: that screen
-// starts images on "Photoreal", and image/best is the photoreal row.
-// The amount is those rows' cost ceilings times the number of versions.
-// It is not multiplied by the number of handles. The mock's math works the same way.
+// Edits to a saved brief. A change is stored as a new version.
+// This module does not write to the database and does not call a model.
+// One version is one caption per handle, plus one image.
+// Captions use the top text row. The image uses the top image row.
+// Maximum = versions × (handles × top text ceiling + one top image ceiling).
+// A small rewrite of the picture prompt is not part of that maximum.
 
 import {
+  ANGLE_MAX,
   CTA_MAX,
   GOALS,
+  KEY_MESSAGE_MAX,
   LATER_POST_TYPE,
   LOOKS,
-  PLAIN_STYLE,
   POST_TYPES,
   TEXT_MAX,
   TONE_MAX,
   TONES_MAX,
   VARIATIONS_MAX,
   VARIATIONS_MIN,
+  VISUAL_CONCEPT_MAX,
   displayLearnedStyle,
   parseCreativeBrief,
   type CreativeBrief,
@@ -26,11 +26,13 @@ import {
 } from "@/lib/brief-schema";
 import { formatUsd } from "@/lib/workspace-choice";
 import {
+  ANGLE_LONG_MESSAGE,
   CTA_LONG_MESSAGE,
   GOAL_MESSAGE,
   HANDLE_MESSAGE,
   HOOK_LONG_MESSAGE,
   HOOK_REQUIRED_MESSAGE,
+  KEY_MESSAGE_LONG_MESSAGE,
   LATER_TYPE_MESSAGE,
   LOOK_MESSAGE,
   POST_TYPE_MESSAGE,
@@ -38,6 +40,7 @@ import {
   TEXT_LONG_MESSAGE,
   TONE_LONG_MESSAGE,
   TONES_LONG_MESSAGE,
+  VISUAL_LONG_MESSAGE,
 } from "@/lib/brief-view";
 
 const HOOK_MAX = 280;
@@ -74,15 +77,19 @@ export type BriefEdit = {
   look: string;
   mustInclude: string;
   callToAction: string;
+  angle: string;
+  keyMessage: string;
+  visualConcept: string;
 };
 
-export function estimatePostCost(ceilings: CostCeilings, variations: number): PostEstimate | null {
+export function estimatePostCost(ceilings: CostCeilings, variations: number, handleCount: number): PostEstimate | null {
   if (!money(ceilings.captionUsd) || !money(ceilings.imageUsd)) return null;
+  if (!Number.isInteger(handleCount) || handleCount < 0 || handleCount > HANDLES_MAX) return null;
   const versions =
     Number.isInteger(variations) && variations >= VARIATIONS_MIN && variations <= VARIATIONS_MAX
       ? variations
       : VARIATIONS_MIN;
-  const perVersion = micros(ceilings.captionUsd) + micros(ceilings.imageUsd);
+  const perVersion = handleCount * micros(ceilings.captionUsd) + micros(ceilings.imageUsd);
   return { perVersionUsd: perVersion / 1_000_000, totalUsd: (perVersion * versions) / 1_000_000 };
 }
 
@@ -95,7 +102,7 @@ export function overMonthlyBudget(totalUsd: number, capUsd: number, spendUsd: nu
 export function costSentence(variations: number, handleCount: number): string {
   const versions = `${variations} version${variations === 1 ? "" : "s"}`;
   const handles = `${handleCount} handle${handleCount === 1 ? "" : "s"}`;
-  return `${versions} × (caption + 1 image), sized for ${handles}.`;
+  return `${versions} × (${handles} × caption + 1 image).`;
 }
 
 // The big number is a ceiling: the most one caption plus one image can cost,
@@ -122,42 +129,22 @@ export type LoggedCall = {
   refused?: boolean;
 };
 
-// Average recent text cost plus average recent image cost: one caption and one
-// image, which is one version. Returns null until both kinds have enough calls.
-// Refused calls are left out. The caller already limited the list to the window.
-export function typicalPerVersionUsd(calls: readonly LoggedCall[]): number | null {
-  const kept = calls.filter((call) => call.refused !== true && money(call.costUsd));
-  const text = kept.filter((call) => call.imageCount === null).map((call) => micros(call.costUsd));
-  const images = kept.filter((call) => typeof call.imageCount === "number").map((call) => micros(call.costUsd));
+// Average recent text cost times the handles, plus average recent image cost.
+// That is one caption per handle and one image, which is one version.
+// Returns null until both kinds have enough calls. Refused calls are left out.
+// The caller already limited the list to the window.
+export function typicalPerVersionUsd(calls: readonly LoggedCall[], handleCount: number): number | null {
+  if (!Number.isInteger(handleCount) || handleCount < 0 || handleCount > HANDLES_MAX) return null;
+  const keptCalls = calls.filter((call) => call.refused !== true && money(call.costUsd));
+  const text = keptCalls.filter((call) => call.imageCount === null).map((call) => micros(call.costUsd));
+  const images = keptCalls.filter((call) => typeof call.imageCount === "number").map((call) => micros(call.costUsd));
   if (text.length < TYPICAL_MIN_EACH || images.length < TYPICAL_MIN_EACH) return null;
   const average = (values: number[]) => Math.round(values.reduce((sum, value) => sum + value, 0) / values.length);
-  return (average(text) + average(images)) / 1_000_000;
+  return (average(text) * handleCount + average(images)) / 1_000_000;
 }
 
 export function typicalLine(perVersionUsd: number): string {
   return `Typically about ${formatUsd(perVersionUsd)} per version`;
-}
-
-export function compileBriefPrompt(workspaceName: string, brief: CreativeBrief): string {
-  const name = workspaceName.replace(/\s+/g, " ").trim() || "this workspace";
-  const handles = brief.handles.map((handle) => {
-    const style =
-      !handle.learnedStyle.trim() || handle.learnedStyle === PLAIN_STYLE ? "plain and friendly" : handle.learnedStyle;
-    const avoid = handle.wordsToAvoid.length ? `, never use: ${handle.wordsToAvoid.join(", ")}` : "";
-    return `For ${handle.name} · ${handle.platform}: style "${style}"${avoid}`;
-  });
-  const inspiration = brief.inspiration.items.map((item) => item.label).join("; ") || "none";
-  const goal = brief.goal ? ` Goal: ${brief.goal}.` : "";
-  const takeaway = brief.takeaway ? ` Takeaway: ${brief.takeaway}.` : "";
-  return [
-    `You write social posts for "${name}".`,
-    ...handles,
-    `Idea: ${brief.idea.title}. Inspiration: ${inspiration}. Note: ${brief.inspiration.note}`,
-    `Tone: ${brief.tones.join(", ")}.${goal}${takeaway}`,
-    `Format: ${brief.postType}, one package per handle. Hook: ${brief.idea.hook}`,
-    `Must include: ${brief.mustInclude}.`,
-    `Write ${brief.variations} versions. Respect each platform's caption limit.`,
-  ].join("\n");
 }
 
 export function readBriefEdit(value: unknown): BriefEdit | null {
@@ -166,7 +153,18 @@ export function readBriefEdit(value: unknown): BriefEdit | null {
   if (!Array.isArray(row.tones) || !Array.isArray(row.handleIds)) return null;
   if (row.tones.some((tone) => typeof tone !== "string")) return null;
   if (row.handleIds.some((id) => typeof id !== "string")) return null;
-  const text = ["hook", "goal", "takeaway", "postType", "look", "mustInclude", "callToAction"] as const;
+  const text = [
+    "hook",
+    "goal",
+    "takeaway",
+    "postType",
+    "look",
+    "mustInclude",
+    "callToAction",
+    "angle",
+    "keyMessage",
+    "visualConcept",
+  ] as const;
   if (text.some((key) => typeof row[key] !== "string")) return null;
   return {
     hook: row.hook as string,
@@ -178,6 +176,9 @@ export function readBriefEdit(value: unknown): BriefEdit | null {
     look: row.look as string,
     mustInclude: row.mustInclude as string,
     callToAction: row.callToAction as string,
+    angle: row.angle as string,
+    keyMessage: row.keyMessage as string,
+    visualConcept: row.visualConcept as string,
   };
 }
 
@@ -203,6 +204,12 @@ export function editBrief(
   if ("error" in mustInclude) return mustInclude;
   const callToAction = strictLine(edit.callToAction, CTA_MAX, CTA_LONG_MESSAGE);
   if ("error" in callToAction) return callToAction;
+  const angle = strictLine(edit.angle, ANGLE_MAX, ANGLE_LONG_MESSAGE);
+  if ("error" in angle) return angle;
+  const keyMessage = strictLine(edit.keyMessage, KEY_MESSAGE_MAX, KEY_MESSAGE_LONG_MESSAGE);
+  if ("error" in keyMessage) return keyMessage;
+  const visualConcept = strictLine(edit.visualConcept, VISUAL_CONCEPT_MAX, VISUAL_LONG_MESSAGE);
+  if ("error" in visualConcept) return visualConcept;
   if (edit.handleIds.length > HANDLES_MAX) return { error: HANDLE_MESSAGE };
   const known = new Map(handles.map((handle) => [handle.id, handle]));
   const chosen: BriefHandleChoice[] = [];
@@ -232,6 +239,10 @@ export function editBrief(
     mustInclude: mustInclude.text,
     callToAction: callToAction.text,
     timing: current.timing,
+    angle: angle.text,
+    keyMessage: keyMessage.text,
+    visualConcept: visualConcept.text,
+    imagePrompt: current.imagePrompt,
     ownPhoto: current.ownPhoto ? { fileName: current.ownPhoto.fileName, path: current.ownPhoto.path } : null,
     variations: current.variations,
   };
@@ -276,6 +287,10 @@ function kept(parsed: CreativeBrief, expected: CreativeBrief): boolean {
     parsed.mustInclude === expected.mustInclude &&
     parsed.callToAction === expected.callToAction &&
     parsed.timing === expected.timing &&
+    parsed.angle === expected.angle &&
+    parsed.keyMessage === expected.keyMessage &&
+    parsed.visualConcept === expected.visualConcept &&
+    parsed.imagePrompt === expected.imagePrompt &&
     parsed.variations === expected.variations &&
     parsed.inspiration.note === expected.inspiration.note &&
     photo(parsed) === photo(expected) &&

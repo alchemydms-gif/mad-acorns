@@ -11,6 +11,7 @@ import {
   emptyAnswers,
   mergeBrief,
   parseCreativeBrief,
+  parseImagePrompt,
   parseModelBrief,
   parseStoredAnswers,
   planMove,
@@ -38,6 +39,10 @@ const model = {
   mustInclude: "Habaneros from the garden.",
   callToAction: "Ask a question",
   timing: "this weekend",
+  angle: "A homemade gift feels personal.",
+  keyMessage: "Homemade hot sauce beats a store gift.",
+  visualConcept: "A jar of red sauce on a wooden table.",
+  imagePrompt: "A glass jar of red sauce on a wooden table, window light, no words on the picture.",
 };
 
 function answers(patch: Partial<ShapeAnswers> = {}): ShapeAnswers {
@@ -55,6 +60,12 @@ test("a fenced model reply parses, and a bad shape does not", () => {
     BriefSchemaError,
   );
   expect(() => parseModelBrief(JSON.stringify({ brief: model }))).not.toThrow();
+  expect(() => parseModelBrief(JSON.stringify({ ...model, angle: "" }))).toThrow(BriefSchemaError);
+  expect(() => parseModelBrief(JSON.stringify({ ...model, angle: "a".repeat(401) }))).toThrow(BriefSchemaError);
+  expect(() => parseModelBrief(JSON.stringify({ ...model, imagePrompt: "a".repeat(1201) }))).toThrow(BriefSchemaError);
+  expect(parseImagePrompt(JSON.stringify({ imagePrompt: "A jar on a table." }))).toBe("A jar on a table.");
+  expect(() => parseImagePrompt("nope")).toThrow(BriefSchemaError);
+  expect(() => parseImagePrompt(JSON.stringify({ imagePrompt: "" }))).toThrow(BriefSchemaError);
 });
 
 test("the person's choices win and blanks are filled", () => {
@@ -92,7 +103,31 @@ test("the person's choices win and blanks are filled", () => {
   expect(brief.timing).toBe("this weekend");
   expect(brief.handles[0]?.learnedStyle).toBe(PLAIN_STYLE);
   expect(brief.variations).toBe(2);
+  expect(brief.angle).toBe("A homemade gift feels personal.");
+  expect(brief.imagePrompt).toBe(model.imagePrompt);
   expect(parseCreativeBrief(JSON.parse(JSON.stringify(brief)))).toMatchObject({ timing: "this weekend", postType: "Single image" });
+});
+
+test("an older brief without the direction fields still loads", () => {
+  const brief = parseCreativeBrief({
+    idea,
+    inspiration: { note: "", items: [] },
+    handles: [],
+    tones: ["Funny"],
+    postType: "Single image",
+    look: "Phone-camera style",
+    goal: "",
+    takeaway: "",
+    mustInclude: "",
+    callToAction: "",
+    timing: "",
+    variations: 1,
+  });
+  expect(brief?.angle).toBe("");
+  expect(brief?.keyMessage).toBe("");
+  expect(brief?.visualConcept).toBe("");
+  expect(brief?.imagePrompt).toBe("");
+  expect(brief?.idea.hook).toBe(idea.hook);
 });
 
 test("an untouched tone list can come from the model", () => {

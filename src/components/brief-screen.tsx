@@ -5,12 +5,13 @@ import { useRouter } from "next/navigation";
 import { briefEditAction, shapeAction } from "@/app/shape/actions";
 import {
   ceilingHeading,
-  compileBriefPrompt,
   costSentence,
   overMonthlyBudget,
   typicalLine,
   type PostEstimate,
 } from "@/lib/brief-edit";
+import { compileCaptionPrompt, type KeptPostExamples } from "@/lib/prompt-compiler";
+import { composeImagePrompt } from "@/lib/platform-norms";
 import {
   GOALS,
   LOOKS,
@@ -20,6 +21,7 @@ import {
 } from "@/lib/brief-schema";
 import {
   COST_UNAVAILABLE_MESSAGE,
+  IMAGE_REWRITE_NOTE,
   MAKE_LATER_MESSAGE,
   PICK_HANDLE_MESSAGE,
   POST_CAP_MESSAGE,
@@ -46,7 +48,12 @@ type Draft = {
   look: string;
   mustInclude: string;
   callToAction: string;
+  angle: string;
+  keyMessage: string;
+  visualConcept: string;
 };
+
+const NO_KEPT_POSTS: KeptPostExamples = [];
 
 function LaterTag() {
   return (
@@ -161,14 +168,36 @@ function Editor({
   const [look, setLook] = useState(brief.look);
   const [mustInclude, setMustInclude] = useState(brief.mustInclude);
   const [callToAction, setCallToAction] = useState(brief.callToAction);
+  const [angle, setAngle] = useState(brief.angle);
+  const [keyMessage, setKeyMessage] = useState(brief.keyMessage);
+  const [visualConcept, setVisualConcept] = useState(brief.visualConcept);
   const defaults = new Set(handles.filter((handle) => handleIds.includes(handle.id)).flatMap((handle) => handle.defaultTones));
   const customTones = tones.filter((tone) => !(DEFAULT_TONES as readonly string[]).includes(tone));
   const leftUsd = Math.max(capUsd - spendUsd, 0);
   const over = estimate ? overMonthlyBudget(estimate.totalUsd, capUsd, spendUsd) : false;
-  const prompt = compileBriefPrompt(workspaceName, brief);
+  const captionPrompts = brief.handles.map((handle) => ({
+    id: handle.id,
+    label: `${handle.name} on ${handle.platform}`,
+    prompt: compileCaptionPrompt(brief, handle, NO_KEPT_POSTS),
+  }));
+  const imagePrompt = composeImagePrompt(brief.imagePrompt, brief.handles, brief.postType);
 
   function draft(patch: Partial<Draft> = {}): Draft {
-    return { hook, tones, goal, takeaway, handleIds, postType, look, mustInclude, callToAction, ...patch };
+    return {
+      hook,
+      tones,
+      goal,
+      takeaway,
+      handleIds,
+      postType,
+      look,
+      mustInclude,
+      callToAction,
+      angle,
+      keyMessage,
+      visualConcept,
+      ...patch,
+    };
   }
 
   function dirty(next: Draft): boolean {
@@ -182,7 +211,10 @@ function Editor({
       line(next.postType) !== brief.postType ||
       line(next.look) !== brief.look ||
       line(next.mustInclude) !== brief.mustInclude ||
-      line(next.callToAction) !== brief.callToAction
+      line(next.callToAction) !== brief.callToAction ||
+      line(next.angle) !== brief.angle ||
+      line(next.keyMessage) !== brief.keyMessage ||
+      line(next.visualConcept) !== brief.visualConcept
     );
   }
 
@@ -196,6 +228,9 @@ function Editor({
     setLook(brief.look);
     setMustInclude(brief.mustInclude);
     setCallToAction(brief.callToAction);
+    setAngle(brief.angle);
+    setKeyMessage(brief.keyMessage);
+    setVisualConcept(brief.visualConcept);
   }
 
   function payload(next: Draft) {
@@ -214,6 +249,9 @@ function Editor({
         look: line(next.look),
         mustInclude: next.mustInclude,
         callToAction: next.callToAction,
+        angle: next.angle,
+        keyMessage: next.keyMessage,
+        visualConcept: next.visualConcept,
       }),
     );
     return body;
@@ -309,6 +347,40 @@ function Editor({
               {brief.inspiration.note.trim() ? <p>Note: {brief.inspiration.note}</p> : null}
             </div>
           )}
+        </Field>
+        <Field label="Angle" htmlFor="b-angle">
+          <textarea
+            id="b-angle"
+            value={angle}
+            rows={2}
+            disabled={pending}
+            placeholder="Why this post works"
+            onChange={(event) => setAngle(event.target.value)}
+            onBlur={() => commit(draft())}
+            className={control}
+          />
+        </Field>
+        <Field label="Key message" htmlFor="b-key">
+          <input
+            id="b-key"
+            value={keyMessage}
+            disabled={pending}
+            placeholder="The one sentence to land"
+            onChange={(event) => setKeyMessage(event.target.value)}
+            onBlur={() => commit(draft())}
+            className={control}
+          />
+        </Field>
+        <Field label="Visual concept" htmlFor="b-visual">
+          <input
+            id="b-visual"
+            value={visualConcept}
+            disabled={pending}
+            placeholder="One sentence describing the picture"
+            onChange={(event) => setVisualConcept(event.target.value)}
+            onBlur={() => commit(draft())}
+            className={control}
+          />
         </Field>
         <Field label="Tone">
           <div className="flex flex-wrap gap-2" role="group" aria-label="Tone">
@@ -468,10 +540,39 @@ function Editor({
             ))
           )}
         </Field>
-        <details className="mt-4 pt-3">
-          <summary className="cursor-pointer font-semibold">See the prompt (read-only)</summary>
-          <pre className="mt-3 overflow-x-auto rounded-[10px] bg-panel p-3 text-[13px] whitespace-pre-wrap">{prompt}</pre>
-        </details>
+        <section className="mt-4 border-t border-line pt-4">
+          <h2 className="text-sm font-semibold">Caption prompts</h2>
+          <p className="mt-1 text-sm text-muted">Read-only. One per handle. Edit the brief to change them.</p>
+          {captionPrompts.length === 0 ? (
+            <p className="mt-3 text-sm">Pick a handle to write a caption prompt.</p>
+          ) : (
+            captionPrompts.map((item) => (
+              <div key={item.id} className="mt-3">
+                <p className="text-sm font-semibold">{item.label}</p>
+                <pre
+                  role="region"
+                  aria-label={`Caption prompt for ${item.label}`}
+                  className="mt-1 overflow-x-auto rounded-[10px] bg-panel p-3 text-[13px] whitespace-pre-wrap"
+                >
+                  {item.prompt}
+                </pre>
+              </div>
+            ))
+          )}
+        </section>
+        <section className="mt-4">
+          <h2 className="text-sm font-semibold">Image prompt</h2>
+          <p className="mt-1 text-sm text-muted">
+            Read-only. Changing the visual concept, the look, the key message, or the post type rewrites it.
+          </p>
+          {imagePrompt ? (
+            <pre role="region" aria-label="Image prompt" className="mt-3 overflow-x-auto rounded-[10px] bg-panel p-3 text-[13px] whitespace-pre-wrap">
+              {imagePrompt}
+            </pre>
+          ) : (
+            <p className="mt-3 text-sm">Not written yet.</p>
+          )}
+        </section>
       </div>
       <aside className="rounded-[14px] bg-panel p-5">
         <p className="text-sm text-muted">Maximum cost</p>
@@ -481,7 +582,8 @@ function Editor({
           <p className="mt-2 text-sm">{COST_UNAVAILABLE_MESSAGE}</p>
         )}
         {typicalPerVersionUsd !== null ? <p className="mt-2 text-sm">{typicalLine(typicalPerVersionUsd)}</p> : null}
-        <p className="mt-2 mb-4 text-sm">{costSentence(brief.variations, brief.handles.length)}</p>
+        <p className="mt-2 text-sm">{costSentence(brief.variations, brief.handles.length)}</p>
+        <p className="mt-2 mb-4 text-sm text-muted">{IMAGE_REWRITE_NOTE}</p>
         <p className="mb-2 text-sm">
           Paid by: <b>Dave&apos;s key</b>
         </p>

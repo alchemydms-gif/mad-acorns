@@ -194,6 +194,8 @@ Next.js app on Vercel, Supabase auth, workspace data model, the AI gateway with 
 | The compiled brief is shown and editable before anything is generated | Demo |
 | The brief is stored as versioned structured data (JSON schema), not free text | Schema file in PR |
 
+Recorded 5 December 2026, before "Make the post": the brief also stores angle, key message, visual concept, and the picture prompt. The caption prompt is compiled per handle in code. The picture prompt is written in the brief call and rewritten with the cheap text row only when the picture changes. The cost line counts one caption per handle plus one image. Those fields live in the existing brief version body, so no new table is required for them. Kept posts are still only a count on the handle, so caption prompts include no examples until a kept-post store exists.
+
 ### Phase 3: Text and image generation (about 2 weeks)
 
 | Acceptance criterion | Evidence |

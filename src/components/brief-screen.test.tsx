@@ -7,7 +7,7 @@ vi.mock("next/navigation", () => ({
 
 import { BriefScreen } from "@/components/brief-screen";
 import { PLAIN_STYLE, emptyAnswers, type CreativeBrief } from "@/lib/brief-schema";
-import { MAKE_LATER_MESSAGE, PICK_HANDLE_MESSAGE, POST_CAP_MESSAGE } from "@/lib/brief-view";
+import { IMAGE_REWRITE_NOTE, MAKE_LATER_MESSAGE, PICK_HANDLE_MESSAGE, POST_CAP_MESSAGE } from "@/lib/brief-view";
 
 const workspaceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const handleId = "22222222-2222-4222-8222-222222222222";
@@ -39,6 +39,10 @@ const brief: CreativeBrief = {
   mustInclude: "Habaneros from the garden.",
   callToAction: "Ask a question",
   timing: "this weekend",
+  angle: "A homemade gift feels personal.",
+  keyMessage: "Homemade hot sauce beats a store gift.",
+  visualConcept: "A jar of red sauce on a wooden table.",
+  imagePrompt: "A glass jar of red sauce on a wooden table.",
   ownPhoto: { fileName: "kitchen.png", path: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/own.png" },
   variations: 2,
 };
@@ -81,12 +85,18 @@ test("the brief screen shows every field, the live cost, and a later make button
   expect(html).toContain("Words to avoid: #blessed");
   expect(html).toContain(PLAIN_STYLE);
   expect(html).toContain(">2<");
-  expect(html).toContain("See the prompt (read-only)");
-  expect(html).toContain("never use: #blessed");
+  expect(html).toContain("Caption prompts");
+  expect(html).toContain("Image prompt");
+  expect(html).not.toContain("See the prompt");
+  expect(html).toContain("A homemade gift feels personal.");
+  expect(html).toContain("at most 2200 characters");
+  expect(html).toContain("hook, then body, then payoff, then call to action");
+  expect(html).toContain("Aspect ratio: Instagram 4:5");
   expect(html).toContain("Maximum cost");
   expect(html).toContain("Up to $0.66");
   expect(html).not.toContain("Typically about");
-  expect(html).toContain("2 versions × (caption + 1 image), sized for 1 handle.");
+  expect(html).toContain("2 versions × (1 handle × caption + 1 image).");
+  expect(html).toContain(IMAGE_REWRITE_NOTE);
   expect(html).toContain("Dave&#x27;s key");
   expect(html).toContain("Make the posts");
   expect(html).toContain("Later");
@@ -102,4 +112,13 @@ test("no handles asks for one, and room under the cap does not warn", () => {
   expect(under).not.toContain(POST_CAP_MESSAGE);
   expect(under).toContain("$20.00 left");
   expect(htmlFor(brief.handles, 0, 0.04)).toContain("Typically about $0.04 per version");
+  const second = "33333333-3333-4333-8333-333333333333";
+  const two = htmlFor([
+    brief.handles[0],
+    { id: second, name: "@dave.grows", platform: "X", learnedStyle: "Short.", wordsToAvoid: [] },
+  ]);
+  expect(two).toContain("at most 2200 characters");
+  expect(two).toContain("at most 280 characters");
+  expect(two).toContain("Aspect ratio: Instagram 4:5; X 16:9");
+  expect(two).not.toContain("Not written yet");
 });
