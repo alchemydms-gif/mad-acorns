@@ -112,7 +112,14 @@ test("an older brief without the direction fields still loads", () => {
   const brief = parseCreativeBrief({
     idea,
     inspiration: { note: "", items: [] },
-    handles: [],
+    handles: [
+      {
+        id: "22222222-2222-4222-8222-222222222222",
+        name: "@dave.grows",
+        platform: "Instagram",
+        learnedStyle: "Short and jokey.",
+      },
+    ],
     tones: ["Funny"],
     postType: "Single image",
     look: "Phone-camera style",
@@ -128,6 +135,8 @@ test("an older brief without the direction fields still loads", () => {
   expect(brief?.visualConcept).toBe("");
   expect(brief?.imagePrompt).toBe("");
   expect(brief?.idea.hook).toBe(idea.hook);
+  expect(brief?.handles[0]?.learnedStyle).toBe("Short and jokey.");
+  expect(brief?.handles[0]?.wordsToAvoid).toEqual([]);
 });
 
 test("an untouched tone list can come from the model", () => {

@@ -1,9 +1,13 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test } from "vitest";
+import { LEARNED_SUMMARY_MAX } from "./handles";
 import {
   BAD_REPLY_MESSAGE,
   EXAMPLE_CHARS,
   EXAMPLE_LIMIT,
   EXAMPLES_CHANGED,
+  FIELD_CHAR_MAX,
   SCREENSHOT_LIMIT,
   STYLE_IMAGE_TOKENS,
   STYLE_PROMPT_BUDGET,
@@ -16,6 +20,7 @@ import {
   pickStyleSources,
   styleRequestSize,
   styleSourceKey,
+  trimAtBoundary,
 } from "./style-source";
 
 const workspaceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -64,6 +69,7 @@ test("the request uses the standard text row and stays inside its budget", () =>
   expect(request.qualityTier).toBe("standard");
   expect(request).not.toHaveProperty("modelId");
   expect(request.prompt).toContain("1. " + "p".repeat(EXAMPLE_CHARS));
+  expect(request.prompt).toContain("Each field is one sentence of about 150 characters");
   expect(request.prompt).toContain(`Screenshots attached: ${SCREENSHOT_LIMIT}.`);
   expect(request.images).toHaveLength(SCREENSHOT_LIMIT);
   expect(request.prompt).not.toContain(images[0].base64);
@@ -107,7 +113,6 @@ test("parses a style summary and rejects a reply that is not one", () => {
   expect(Array.from(summary).length).toBeLessThanOrEqual(SUMMARY_MAX);
   const fenced = parseStyleSummary('Sure. {"voice":"Warm and plain"} Thanks.');
   expect(fenced).toBe("Voice: Warm and plain.");
-  expect(parseStyleSummary(JSON.stringify({ voice: "v".repeat(200), avoid: "" }))).toMatch(/^Voice: v{90}\.$/);
   for (const bad of ["nope", "", "[]", "{}", '{"voice":""}', '{"voice":12}']) {
     expect(() => parseStyleSummary(bad)).toThrow(StyleLearnError);
     expect(() => parseStyleSummary(bad)).toThrow(BAD_REPLY_MESSAGE);
@@ -148,4 +153,148 @@ test("notices when the examples or screenshots changed after a learn", () => {
   ).toBe(
     "Learned from your examples. Check the summary and fix anything off. This pass read the first 6 of 8 posts and the 2 newest of 4 screenshots.",
   );
+});
+
+const ELLIPSIS = "…";
+
+function words(count: number): string {
+  return Array.from({ length: count }, (_, index) => `w${String(index).padStart(3, "0")}`).join(" ");
+}
+
+function keptOnBoundary(saved: string, source: string, max: number) {
+  expect(Array.from(saved).length).toBeLessThanOrEqual(max);
+  if (Array.from(source).length <= max) {
+    expect(saved).toBe(source);
+    return;
+  }
+  expect(saved.endsWith(ELLIPSIS)).toBe(true);
+  const body = saved.slice(0, -ELLIPSIS.length);
+  if (!body) {
+    expect(source.search(/\s/)).toBe(-1);
+    expect(Array.from(source).length).toBeGreaterThan(max - ELLIPSIS.length);
+    return;
+  }
+  expect(source.startsWith(body)).toBe(true);
+  expect(source.slice(body.length).startsWith(" ")).toBe(true);
+  expect(body.endsWith(" ")).toBe(false);
+}
+
+test("trim keeps a short reply and cuts a long one on a sentence or a word", () => {
+  expect(trimAtBoundary("Short and jokey", FIELD_CHAR_MAX)).toBe("Short and jokey");
+  expect(trimAtBoundary("alpha bravo", 11)).toBe("alpha bravo");
+  expect(trimAtBoundary("", FIELD_CHAR_MAX)).toBe("");
+
+  expect(trimAtBoundary("v".repeat(50), 10)).toBe(ELLIPSIS);
+  expect(Array.from(trimAtBoundary("v".repeat(50), 10)).length).toBeLessThanOrEqual(10);
+
+  expect(trimAtBoundary("One. Two. Three is a long trailing sentence that goes on and on.", 24)).toBe("One. Two.…");
+  expect(trimAtBoundary("Really? Then a much longer thought that does not fit here.", 24)).toBe("Really?…");
+  expect(trimAtBoundary("Hi. Hello world and more text", 20)).toBe("Hi.…");
+
+  expect(trimAtBoundary("alpha bravo charlie delta", 16)).toBe("alpha bravo…");
+  expect(trimAtBoundary("alpha bravo extra", 11)).toBe("alpha…");
+  expect(Array.from(trimAtBoundary("alpha bravo extra", 11)).length).toBeLessThanOrEqual(11);
+
+  const amount = "Use 1.5 cups and then keep talking about the garden forever.";
+  expect(trimAtBoundary(amount, 20)).toBe("Use 1.5 cups and…");
+  keptOnBoundary(trimAtBoundary(amount, 20), amount, 20);
+});
+
+test("a long reply saves no field or summary cut mid-word", () => {
+  const field = words(38);
+  expect(Array.from(field).length).toBeLessThanOrEqual(FIELD_CHAR_MAX);
+  const reply = {
+    voice: field,
+    typicalLength: field,
+    emojiAndHashtags: field,
+    structure: field,
+    recurringPhrases: field,
+    avoid: field,
+  };
+  const full = [
+    `Voice: ${field}`,
+    `Length: ${field}`,
+    `Emoji and hashtags: ${field}`,
+    `Structure: ${field}`,
+    `Often says: ${field}`,
+    `Avoid: ${field}`,
+  ].join(". ") + ".";
+  expect(Array.from(full).length).toBeGreaterThan(SUMMARY_MAX);
+
+  const summary = parseStyleSummary(JSON.stringify(reply));
+  expect(summary.endsWith(`.${ELLIPSIS}`)).toBe(true);
+  keptOnBoundary(summary, full, SUMMARY_MAX);
+  const allowed = new Set([
+    "Voice",
+    "Length",
+    "Emoji",
+    "and",
+    "hashtags",
+    "Structure",
+    "Often",
+    "says",
+    "Avoid",
+    ...Array.from({ length: 38 }, (_, index) => `w${String(index).padStart(3, "0")}`),
+  ]);
+  for (const token of summary.replaceAll(ELLIPSIS, "").split(/[^A-Za-z0-9]+/)) {
+    if (token) expect(allowed.has(token), token).toBe(true);
+  }
+
+  const first = "The posts sound casual and joking with a neighbor";
+  const voiced = parseStyleSummary(
+    JSON.stringify({ voice: `${first}. ${words(40)} and more` }),
+  );
+  expect(voiced).toBe(`Voice: ${first}.${ELLIPSIS}.`);
+  expect(voiced).not.toMatch(/w\d/);
+
+  const packed = words(80);
+  expect(Array.from(packed).length).toBeGreaterThan(FIELD_CHAR_MAX);
+  const cut = parseStyleSummary(JSON.stringify({ voice: packed }));
+  expect(cut.startsWith("Voice: ")).toBe(true);
+  expect(cut.endsWith(`${ELLIPSIS}.`)).toBe(true);
+  const savedField = cut.slice("Voice: ".length, -1);
+  keptOnBoundary(savedField, packed, FIELD_CHAR_MAX);
+
+  expect(parseStyleSummary(JSON.stringify({ voice: "v".repeat(FIELD_CHAR_MAX) }))).toBe(
+    `Voice: ${"v".repeat(FIELD_CHAR_MAX)}.`,
+  );
+  expect(parseStyleSummary(JSON.stringify({ voice: "v".repeat(FIELD_CHAR_MAX + 50) }))).toBe(`Voice: ${ELLIPSIS}.`);
+});
+
+test("the longer style reply still fits the Sonnet row ceiling", () => {
+  const handles = readFileSync(
+    join(import.meta.dirname, "../../supabase/migrations/20261205020000_handles.sql"),
+    "utf8",
+  );
+  const prices = readFileSync(
+    join(import.meta.dirname, "../../supabase/migrations/20261204170000_named_model_prices.sql"),
+    "utf8",
+  );
+  expect(handles).toMatch(/char_length\(learned_summary\) <= 2000/);
+  expect(LEARNED_SUMMARY_MAX).toBe(2000);
+  expect(SUMMARY_MAX).toBe(1200);
+  expect(SUMMARY_MAX).toBeLessThanOrEqual(LEARNED_SUMMARY_MAX);
+  expect(FIELD_CHAR_MAX).toBe(200);
+  expect(prices).toMatch(
+    /'text',\s+'standard',\s+'anthropic\/claude-sonnet-5\.5',\s+0\.045600,\s+2048,\s+2\.500000,\s+12\.500000,/,
+  );
+
+  const worstReply = JSON.stringify({
+    voice: "a".repeat(FIELD_CHAR_MAX),
+    typicalLength: "b".repeat(FIELD_CHAR_MAX),
+    emojiAndHashtags: "c".repeat(FIELD_CHAR_MAX),
+    structure: "d".repeat(FIELD_CHAR_MAX),
+    recurringPhrases: "e".repeat(FIELD_CHAR_MAX),
+    avoid: "f".repeat(FIELD_CHAR_MAX),
+  });
+  const maxOutputTokens = 2048;
+  expect(worstReply.length).toBeLessThanOrEqual(maxOutputTokens);
+
+  const micro = 1_000_000;
+  const promptMicros = Math.ceil((Math.round(2.5 * micro) * STYLE_PROMPT_BUDGET) / micro);
+  const fullOutputMicros = Math.ceil((Math.round(12.5 * micro) * maxOutputTokens) / micro);
+  const ceilingMicros = Math.round(0.0456 * micro);
+  expect(promptMicros + fullOutputMicros).toBe(ceilingMicros);
+  const replyMicros = Math.ceil((Math.round(12.5 * micro) * worstReply.length) / micro);
+  expect(promptMicros + replyMicros).toBeLessThan(ceilingMicros);
 });

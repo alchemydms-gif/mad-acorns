@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test } from "vitest";
 import {
   POST_TYPES,
@@ -8,6 +10,7 @@ import {
   type CreativeBrief,
 } from "@/lib/brief-schema";
 import { PLATFORMS } from "@/lib/handles";
+import { SUMMARY_MAX } from "@/lib/style-source";
 import {
   FALLBACK_ASPECT_RATIO,
   PLATFORM_ASPECT_RATIOS,
@@ -176,6 +179,82 @@ test("a saved learned summary is the caption prompt's learned style", () => {
   expect(merged.handles[0]?.learnedStyle).toBe(saved);
   const prompt = compileCaptionPrompt(merged, merged.handles[0], []);
   expect(prompt).toContain(`Learned style: ${saved}`);
+});
+
+test("a long learned summary is copied onto the brief without ending mid-word", () => {
+  const sql = readFileSync(
+    join(import.meta.dirname, "../../supabase/migrations/20261205203000_post_briefs.sql"),
+    "utf8",
+  );
+  expect(sql).toMatch(/char_length\(body::text\) <= 20000/);
+  const prices = readFileSync(
+    join(import.meta.dirname, "../../supabase/migrations/20261204170000_named_model_prices.sql"),
+    "utf8",
+  );
+  expect(prices).toMatch(/One call may use 16000 characters/);
+
+  const medium = Array.from({ length: 120 }, () => "alpha").join(" ");
+  expect(Array.from(medium).length).toBeGreaterThan(500);
+  expect(Array.from(medium).length).toBeLessThanOrEqual(SUMMARY_MAX);
+  expect(medium[499]).toMatch(/[a-z]/);
+  expect(medium[500]).toMatch(/[a-z]/);
+
+  const source = brief();
+  const model = {
+    tones: ["Funny"],
+    postType: "Single image",
+    look: "Phone-camera style",
+    goal: "",
+    takeaway: "",
+    mustInclude: "Habaneros from the garden.",
+    callToAction: "Ask a question",
+    timing: "",
+    angle: "A homemade gift feels personal.",
+    keyMessage: "Homemade hot sauce beats a store gift.",
+    visualConcept: "A jar of red sauce on a wooden table.",
+    imagePrompt: "A glass jar of red sauce on a wooden table.",
+  };
+  const copied = (learnedStyle: string) =>
+    mergeBrief({
+      idea: source.idea,
+      inspiration: source.inspiration,
+      handles: [
+        briefHandleFromProfile({
+          id: "22222222-2222-4222-8222-222222222222",
+          name: "@dave.grows",
+          platform: "Instagram",
+          learnedSummary: learnedStyle,
+          wordsToAvoid: ["#blessed"],
+        }),
+      ],
+      answers: emptyAnswers(),
+      model,
+    });
+
+  const kept = copied(medium);
+  expect(kept.handles[0]?.learnedStyle).toBe(medium);
+  const keptPrompt = compileCaptionPrompt(kept, kept.handles[0], []);
+  expect(keptPrompt).toContain(`Learned style: ${medium}.`);
+  expect(keptPrompt.length).toBeLessThanOrEqual(16000);
+  expect(JSON.stringify(kept).length).toBeLessThanOrEqual(20000);
+  expect(parseCreativeBrief(JSON.parse(JSON.stringify(kept)))?.handles[0]?.learnedStyle).toBe(medium);
+
+  const long = Array.from({ length: 250 }, () => "alpha").join(" ");
+  expect(Array.from(long).length).toBeGreaterThan(SUMMARY_MAX);
+  const trimmed = copied(long).handles[0]?.learnedStyle ?? "";
+  expect(Array.from(trimmed).length).toBeLessThanOrEqual(SUMMARY_MAX);
+  expect(trimmed.endsWith("…")).toBe(true);
+  expect(long.startsWith(trimmed.slice(0, -1))).toBe(true);
+  expect(long.slice(trimmed.length - 1).startsWith(" ")).toBe(true);
+  for (const token of trimmed.replaceAll("…", "").split(/[^A-Za-z]+/)) {
+    if (token) expect(token).toBe("alpha");
+  }
+  const longBrief = copied(long);
+  const longPrompt = compileCaptionPrompt(longBrief, longBrief.handles[0], []);
+  expect(longPrompt).toContain(`Learned style: ${trimmed}.`);
+  expect(longPrompt.length).toBeLessThanOrEqual(16000);
+  expect(JSON.stringify(longBrief).length).toBeLessThanOrEqual(20000);
+  expect(parseCreativeBrief(JSON.parse(JSON.stringify(longBrief)))?.handles[0]?.learnedStyle).toBe(trimmed);
 });
 
 test("the picture prompt gains an aspect ratio and keeps the same wording", () => {
