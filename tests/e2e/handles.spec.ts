@@ -23,7 +23,7 @@ test("add, edit, delete, a duplicate handle, and screenshot checks", async ({ pa
   await page.getByRole("button", { name: "Email me a sign-in link" }).click();
   await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
   await page.goto(await magicLink(email, requestedAt));
-  await expect(page.getByRole("heading", { name: "Try a generation" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "What's on your mind?" })).toBeVisible();
 
   const continueHit = page.waitForRequest(
     (request) =>
