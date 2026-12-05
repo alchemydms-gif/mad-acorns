@@ -9,11 +9,13 @@ import {
   CAP_MESSAGE,
   MODERATION_MESSAGE,
   PROVIDER_MESSAGE,
+  clearSavedIdeas,
   createIdeaSet,
   ideaErrorMessage,
   loadIdeaScreen,
   pickIdea,
   remixIdea,
+  setIdeaSaved,
   type IdeaDraft,
 } from "@/lib/ideas";
 import { type IdeaActionState, type IdeaMode } from "@/lib/idea-view";
@@ -339,6 +341,32 @@ export async function pickIdeaAction(formData: FormData): Promise<IdeaActionStat
     if (!screen) return { error: "Couldn't save that. Try again." };
   } catch (error) {
     if (error instanceof BriefFlowError) return { error: error.message };
+    return actionError(error);
+  }
+  refresh();
+  return {};
+}
+
+export async function setIdeaSavedAction(formData: FormData): Promise<IdeaActionState> {
+  const access = await memberClient(String(formData.get("workspaceId") ?? ""));
+  if (!access.workspaceId) return { error: "Unknown workspace." };
+  const flag = String(formData.get("saved") ?? "");
+  if (flag !== "1" && flag !== "0") return { error: "Couldn't save those ideas. Try again." };
+  try {
+    await setIdeaSaved(access.supabase, access.workspaceId, String(formData.get("ideaId") ?? ""), flag === "1");
+  } catch (error) {
+    return actionError(error);
+  }
+  refresh();
+  return {};
+}
+
+export async function clearSavedIdeasAction(formData: FormData): Promise<IdeaActionState> {
+  const access = await memberClient(String(formData.get("workspaceId") ?? ""));
+  if (!access.workspaceId) return { error: "Unknown workspace." };
+  try {
+    await clearSavedIdeas(access.supabase, access.workspaceId);
+  } catch (error) {
     return actionError(error);
   }
   refresh();

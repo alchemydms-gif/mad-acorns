@@ -65,6 +65,52 @@ test("idea buttons pitch five ideas and Use this opens shaping", async ({ page }
   await expect(page.getByRole("heading", { name: "What's on your mind?" })).toBeVisible();
 });
 
+test("save for later, unsave, and clear saved ideas", async ({ page }) => {
+  test.setTimeout(120_000);
+  mkdirSync(artifacts, { recursive: true });
+  const stamp = Date.now();
+  const email = `playwright-ideas-save-${stamp}@example.com`;
+  invite(email, ["--workspace", `Playwright save ideas ${stamp}`]);
+  await signIn(page, email);
+
+  await page.getByRole("button", { name: "I've got nothing, inspire me" }).click();
+  await expect(page.getByRole("heading", { name: "A few ideas to get you going" })).toBeVisible();
+  const card = page.getByRole("article").filter({ hasText: "This year everyone's getting hot sauce." });
+  await expect(card.getByRole("button", { name: "Save for later" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Clear saved ideas" })).toHaveCount(0);
+
+  await card.getByRole("button", { name: "Save for later" }).click();
+  await expect(card.getByRole("button", { name: "Unsave" })).toBeVisible();
+  await expect(card.getByText("Saved", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Clear saved ideas" })).toBeVisible();
+  await page.screenshot({ path: `${artifacts}/ideas-save-for-later.png`, fullPage: true });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(card.getByRole("button", { name: "Unsave" })).toBeVisible();
+  await page.screenshot({ path: `${artifacts}/ideas-save-for-later-mobile.png`, fullPage: true });
+  await card.getByRole("button", { name: "Unsave" }).click();
+  await expect(card.getByRole("button", { name: "Save for later" })).toBeVisible();
+  await expect(card.getByText("Saved", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Clear saved ideas" })).toHaveCount(0);
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await card.getByRole("button", { name: "Save for later" }).click();
+  await expect(card.getByRole("button", { name: "Unsave" })).toBeVisible();
+  await page.getByRole("button", { name: "Clear saved ideas" }).click();
+  await expect(page.getByText("Clear every idea you saved for later?")).toBeVisible();
+  await page.screenshot({ path: `${artifacts}/ideas-clear-saved-confirm.png`, fullPage: true });
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(card.getByRole("button", { name: "Unsave" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Clear saved ideas" }).click();
+  await page.getByRole("button", { name: "Clear them" }).click();
+  await expect(card.getByRole("button", { name: "Save for later" })).toBeVisible();
+  await expect(card.getByText("Saved", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Clear saved ideas" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "A few ideas to get you going" })).toBeVisible();
+  await page.screenshot({ path: `${artifacts}/ideas-saved-cleared.png`, fullPage: true });
+});
+
 test("shared ideas count the note, photos, and links, and say when a page cannot be read", async ({ page }) => {
   test.setTimeout(120_000);
   const stamp = Date.now();
