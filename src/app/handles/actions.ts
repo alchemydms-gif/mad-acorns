@@ -1,8 +1,11 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { CostCeilingError, GatewayError, type GenerateRequest } from "@/lib/ai/gateway";
+import { learnHandleStyle, styleErrorMessage } from "@/lib/style-learn";
 import {
   addHandleScreenshot,
   listHandleScreenshots,
@@ -23,19 +26,68 @@ import { createClient } from "@/lib/supabase/server";
 import { parseWorkspaceId } from "@/lib/workspace-choice";
 import { listMyWorkspaces } from "@/lib/workspaces";
 
+const FIXTURE_COOKIE = "mad_acorns_style_fixture";
+
+const FIRST_STYLE = JSON.stringify({
+  voice: "Short and jokey, a little self-deprecating",
+  typicalLength: "a few sentences",
+  emojiAndHashtags: "one or two emojis and a few hashtags",
+  structure: "a joke, then the story, then a question",
+  recurringPhrases: "trust me",
+  avoid: "long lectures",
+});
+
+const SECOND_STYLE = JSON.stringify({
+  voice: "Chattier, one thought per post",
+  typicalLength: "one line",
+  emojiAndHashtags: "rarely uses emoji or hashtags",
+  structure: "one thought, then a stop",
+  recurringPhrases: "none",
+  avoid: "hashtag piles",
+});
+
+type FixtureMode = "off" | "ok" | "cap" | "moderation" | "provider" | "bad";
+
+function fixtureMode(cookie: string | undefined): FixtureMode {
+  if (process.env.MAD_ACORNS_STYLE_FIXTURE !== "1" || process.env.NODE_ENV === "production") return "off";
+  if (cookie === "cap" || cookie === "moderation" || cookie === "provider" || cookie === "bad") return cookie;
+  return "ok";
+}
+
+function fixtureGenerate(mode: FixtureMode) {
+  if (mode === "off") return undefined;
+  return async (request: GenerateRequest) => {
+    if (mode === "cap") {
+      throw new CostCeilingError("This call could cost up to $9.00, over the $0.04 ceiling for this model.");
+    }
+    if (mode === "moderation") throw new GatewayError("The model declined this prompt.", 422);
+    if (mode === "provider") throw new GatewayError("OpenRouter returned 503.", 502);
+    return {
+      generationId: "fixture",
+      modelId: "fixture/style",
+      reply: mode === "bad" ? "nope" : request.prompt.includes("SECOND") ? SECOND_STYLE : FIRST_STYLE,
+      inputTokens: 1,
+      outputTokens: 1,
+      imageCount: null,
+      costUsd: 0,
+    };
+  };
+}
+
 async function memberClient(workspaceId: string): Promise<
-  | { supabase: SupabaseClient; workspaceId: string }
-  | { supabase: SupabaseClient; workspaceId: null }
+  | { supabase: SupabaseClient; workspaceId: string; userId: string; workspaceIds: string[] }
+  | { supabase: SupabaseClient; workspaceId: null; userId: null; workspaceIds: string[] }
 > {
   const supabase = await createClient();
   const { data } = await supabase.auth.getUser();
   if (!data.user) redirect("/sign-in");
   const id = parseWorkspaceId(workspaceId);
   const loaded = await listMyWorkspaces(supabase);
-  if (!id || !loaded.ok || !loaded.workspaces.some((workspace) => workspace.id === id)) {
-    return { supabase, workspaceId: null };
+  const workspaceIds = loaded.ok ? loaded.workspaces.map((workspace) => workspace.id) : [];
+  if (!id || !loaded.ok || !workspaceIds.includes(id)) {
+    return { supabase, workspaceId: null, userId: null, workspaceIds };
   }
-  return { supabase, workspaceId: id };
+  return { supabase, workspaceId: id, userId: data.user.id, workspaceIds };
 }
 
 function refreshHandles() {
@@ -199,4 +251,27 @@ export async function removeScreenshotAction(formData: FormData): Promise<Handle
   }
   refreshHandles();
   return emptyHandleAction;
+}
+
+export async function learnStyleAction(
+  _previous: HandleActionState,
+  formData: FormData,
+): Promise<HandleActionState> {
+  const access = await memberClient(String(formData.get("workspaceId") ?? ""));
+  if (!access.workspaceId || !access.userId) return { error: "Unknown workspace.", field: "learn" };
+  const fixture = fixtureMode((await cookies()).get(FIXTURE_COOKIE)?.value);
+  try {
+    const learned = await learnHandleStyle(access.supabase, {
+      workspaceId: access.workspaceId,
+      userId: access.userId,
+      handleId: String(formData.get("handleId") ?? ""),
+      examples: String(formData.get("examples") ?? ""),
+      memberWorkspaceIds: access.workspaceIds,
+      generateImpl: fixtureGenerate(fixture),
+    });
+    refreshHandles();
+    return { learned };
+  } catch (error) {
+    return { error: styleErrorMessage(error), field: "learn" };
+  }
 }

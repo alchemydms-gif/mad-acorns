@@ -183,6 +183,23 @@ export function displayLearnedStyle(value: string): string {
   return text || PLAIN_STYLE;
 }
 
+// The saved summary on the handle is the learned style the caption prompt uses.
+export function briefHandleFromProfile(handle: {
+  id: string;
+  name: string;
+  platform: string;
+  learnedSummary: string;
+  wordsToAvoid: readonly string[];
+}): BriefHandle {
+  return {
+    id: handle.id,
+    name: handle.name,
+    platform: handle.platform,
+    learnedStyle: handle.learnedSummary,
+    wordsToAvoid: [...handle.wordsToAvoid],
+  };
+}
+
 export function isShapeStep(value: string): value is ShapeStep {
   return (SHAPE_STEPS as readonly string[]).includes(value);
 }

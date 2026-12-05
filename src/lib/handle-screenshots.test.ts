@@ -27,6 +27,8 @@ const handleRow = {
   audience: "",
   words_to_avoid: [],
   examples: "",
+  last_learned_at: null,
+  learned_from: "",
   created_at: "2026-12-05T00:00:00.000Z",
   updated_at: "2026-12-05T00:00:00.000Z",
 };
