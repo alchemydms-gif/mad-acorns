@@ -102,6 +102,7 @@ async function IdeasGate() {
         imageCount={screen.imageCount}
         linkCount={screen.linkCount}
         notices={screen.notices}
+        savedCount={screen.savedCount}
         ideas={screen.ideas}
       />
     </>

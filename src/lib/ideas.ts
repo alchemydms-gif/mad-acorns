@@ -64,6 +64,7 @@ export type IdeaScreen = {
   imageCount: number;
   linkCount: number;
   notices: string[];
+  savedCount: number;
   ideas: IdeaCard[];
 };
 
@@ -308,21 +309,75 @@ function fallbackSource(mode: IdeaMode): string {
   return mode === "inspire" ? "From the season" : "From what you shared";
 }
 
-async function savedSnippets(supabase: SupabaseClient, workspaceId: string): Promise<SavedSnippet[]> {
+// Only ideas the person marked Save for later, and has not picked.
+// Newest save first, at most 8. Rows that were never saved stay out.
+export function snippetsForPrompt(rows: readonly unknown[], limit = SAVED_LIMIT): SavedSnippet[] {
+  const ready: { title: string; hook: string; savedAt: number }[] = [];
+  for (const value of rows) {
+    if (!value || typeof value !== "object") continue;
+    const row = value as { title?: unknown; hook?: unknown; picked?: unknown; saved_at?: unknown };
+    if (row.picked === true) continue;
+    const savedAt = typeof row.saved_at === "string" ? Date.parse(row.saved_at) : Number.NaN;
+    if (Number.isNaN(savedAt)) continue;
+    const title = typeof row.title === "string" ? row.title : "";
+    const hook = typeof row.hook === "string" ? row.hook : "";
+    if (!title || !hook) continue;
+    ready.push({ title, hook, savedAt });
+  }
+  ready.sort((left, right) => right.savedAt - left.savedAt);
+  return ready.slice(0, limit).map(({ title, hook }) => ({ title, hook }));
+}
+
+export async function savedIdeasForPrompt(supabase: SupabaseClient, workspaceId: string): Promise<SavedSnippet[]> {
   const { data, error } = await supabase
     .from("post_ideas")
-    .select("title, hook, picked")
+    .select("title, hook, picked, saved_at")
     .eq("workspace_id", workspaceId)
     .eq("picked", false)
-    .order("created_at", { ascending: false })
+    .not("saved_at", "is", null)
+    .order("saved_at", { ascending: false })
     .limit(SAVED_LIMIT);
   if (error) throw new IdeaFlowError(SAVE_MESSAGE);
   if (!Array.isArray(data)) return [];
-  return data.flatMap((row) => {
-    const title = typeof row.title === "string" ? row.title : "";
-    const hook = typeof row.hook === "string" ? row.hook : "";
-    return title && hook ? [{ title, hook }] : [];
-  });
+  return snippetsForPrompt(data);
+}
+
+export async function setIdeaSaved(
+  supabase: SupabaseClient,
+  workspaceId: string,
+  ideaId: string,
+  saved: boolean,
+): Promise<void> {
+  const current = await ideaRow(supabase, workspaceId, ideaId);
+  const updated = await supabase
+    .from("post_ideas")
+    .update({ saved_at: saved ? new Date().toISOString() : null })
+    .eq("id", current.id)
+    .eq("workspace_id", workspaceId)
+    .select("id");
+  if (updated.error || !Array.isArray(updated.data) || updated.data.length !== 1) {
+    throw new IdeaFlowError(SAVE_MESSAGE);
+  }
+}
+
+export async function clearSavedIdeas(supabase: SupabaseClient, workspaceId: string): Promise<void> {
+  const cleared = await supabase
+    .from("post_ideas")
+    .update({ saved_at: null })
+    .eq("workspace_id", workspaceId)
+    .not("saved_at", "is", null)
+    .select("id");
+  if (cleared.error) throw new IdeaFlowError(SAVE_MESSAGE);
+}
+
+async function countSavedIdeas(supabase: SupabaseClient, workspaceId: string): Promise<number> {
+  const { count, error } = await supabase
+    .from("post_ideas")
+    .select("id", { count: "exact", head: true })
+    .eq("workspace_id", workspaceId)
+    .not("saved_at", "is", null);
+  if (error) throw new IdeaFlowError(SAVE_MESSAGE);
+  return count ?? 0;
 }
 
 async function handleLabels(supabase: SupabaseClient, workspaceId: string): Promise<HandleLabel[]> {
@@ -449,7 +504,7 @@ export async function createIdeaSet(
   const draft = await loadPostDraft(supabase, input.workspaceId);
   const images = draft.items.filter((item): item is PostImage => item.kind === "image");
   const links = draft.items.filter((item): item is PostLink => item.kind === "link");
-  const saved = await savedSnippets(supabase, input.workspaceId);
+  const saved = await savedIdeasForPrompt(supabase, input.workspaceId);
   const handles = await handleLabels(supabase, input.workspaceId);
   const pitched = input.kind === "pitch";
   const read = pitched ? await readLinks(links, input.readPageImpl ?? readPage) : links.map((link) => ({
@@ -571,7 +626,17 @@ function cardFromRow(value: unknown): IdeaCard | null {
   const source = typeof row.source === "string" ? row.source : "";
   const remix = typeof row.remix === "string" ? row.remix : "";
   if (!id || !title || !hook || !why || !source) return null;
-  return { id, title, hook, why, source, remix, picked: row.picked === true };
+  const savedAt = row.saved_at;
+  return {
+    id,
+    title,
+    hook,
+    why,
+    source,
+    remix,
+    picked: row.picked === true,
+    saved: typeof savedAt === "string" && savedAt.length > 0,
+  };
 }
 
 export async function loadIdeaScreen(supabase: SupabaseClient, workspaceId: string): Promise<IdeaScreen | null> {
@@ -588,7 +653,7 @@ export async function loadIdeaScreen(supabase: SupabaseClient, workspaceId: stri
   if (!set.data) return null;
   const ideas = await supabase
     .from("post_ideas")
-    .select("id, title, hook, reason, source, remix, picked, position")
+    .select("id, title, hook, reason, source, remix, picked, saved_at, position")
     .eq("set_id", set.data.id)
     .order("position", { ascending: true });
   if (ideas.error || !Array.isArray(ideas.data)) throw new IdeaFlowError(SAVE_MESSAGE);
@@ -605,6 +670,7 @@ export async function loadIdeaScreen(supabase: SupabaseClient, workspaceId: stri
     imageCount: Number(set.data.image_count) || 0,
     linkCount: Number(set.data.link_count) || 0,
     notices,
+    savedCount: await countSavedIdeas(supabase, workspaceId),
     ideas: cards,
   };
 }

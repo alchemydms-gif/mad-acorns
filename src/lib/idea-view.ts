@@ -20,6 +20,7 @@ export type IdeaCard = {
   source: string;
   remix: string;
   picked: boolean;
+  saved: boolean;
 };
 
 export function ideasHeading(mode: IdeaMode): string {

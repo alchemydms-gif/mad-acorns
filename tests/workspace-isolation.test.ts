@@ -1304,6 +1304,31 @@ test("another workspace cannot read pitched ideas", async () => {
     expect(edited.data ?? []).toEqual([]);
     const still = await memberA.client.from("post_ideas").select("title").eq("id", idea.data?.id).single();
     expect(still.data?.title).toBe(title);
+
+    const marked = await memberA.client
+      .from("post_ideas")
+      .update({ saved_at: "2026-12-05T12:00:00.000Z" })
+      .eq("id", idea.data?.id)
+      .select("saved_at")
+      .single();
+    expect(marked.error).toBeNull();
+    expect(marked.data?.saved_at).toBeTruthy();
+    const flipped = await ownerB.client
+      .from("post_ideas")
+      .update({ saved_at: null })
+      .eq("id", idea.data?.id)
+      .select("saved_at");
+    expect(flipped.data ?? []).toEqual([]);
+    const kept = await memberA.client.from("post_ideas").select("saved_at").eq("id", idea.data?.id).single();
+    expect(kept.data?.saved_at).toBeTruthy();
+    const cleared = await memberA.client
+      .from("post_ideas")
+      .update({ saved_at: null })
+      .eq("id", idea.data?.id)
+      .select("saved_at")
+      .single();
+    expect(cleared.error).toBeNull();
+    expect(cleared.data?.saved_at).toBeNull();
   } finally {
     await admin.from("post_inputs").delete().eq("id", inputId);
   }

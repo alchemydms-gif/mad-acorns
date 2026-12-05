@@ -25,6 +25,7 @@ test("draws the ideas, the steer box, and Use this", () => {
           source: "From your note and photo",
           remix: "",
           picked: true,
+          saved: true,
         },
         {
           id: "22222222-2222-4222-8222-222222222222",
@@ -34,8 +35,10 @@ test("draws the ideas, the steer box, and Use this", () => {
           source: "From your photo",
           remix: "make it about my dad's recipe",
           picked: false,
+          saved: false,
         },
       ]}
+      savedCount={1}
     />,
   );
   expect(html).toContain("Ideas from what you shared");
@@ -52,6 +55,36 @@ test("draws the ideas, the steer box, and Use this", () => {
   expect(html).toContain("Change what I shared");
   expect(html).toContain("Left unread: www.instagram.com/p/abc");
   expect(html).toContain("Remixed:");
-  expect(html).not.toContain("Later");
+  expect(html).toContain("Save for later");
+  expect(html).toContain("Unsave");
+  expect(html).toContain(">Saved<");
+  expect(html).toContain("Clear saved ideas");
   expect(html).not.toContain("Shaping the post comes in the next update");
+
+  const quiet = renderToStaticMarkup(
+    <IdeasScreen
+      workspaceId={workspaceId}
+      mode="inspire"
+      imageCount={0}
+      linkCount={0}
+      notices={[]}
+      savedCount={0}
+      ideas={[
+        {
+          id: "11111111-1111-4111-8111-111111111111",
+          title: "Homemade gift",
+          hook: "This year everyone's getting hot sauce.",
+          why: "Homemade gifts are timely.",
+          source: "From the season",
+          remix: "",
+          picked: false,
+          saved: false,
+        },
+      ]}
+    />,
+  );
+  expect(quiet).toContain("Save for later");
+  expect(quiet).not.toContain("Unsave");
+  expect(quiet).not.toContain(">Saved<");
+  expect(quiet).not.toContain("Clear saved ideas");
 });

@@ -3,7 +3,14 @@
 import { useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { differentIdeasAction, moreIdeasAction, pickIdeaAction, remixIdeaAction } from "@/app/ideas/actions";
+import {
+  clearSavedIdeasAction,
+  differentIdeasAction,
+  moreIdeasAction,
+  pickIdeaAction,
+  remixIdeaAction,
+  setIdeaSavedAction,
+} from "@/app/ideas/actions";
 import {
   EMPTY_REMIX_MESSAGE,
   LONG_STEER_MESSAGE,
@@ -28,6 +35,7 @@ export function IdeasScreen({
   imageCount,
   linkCount,
   notices,
+  savedCount,
   ideas,
 }: {
   workspaceId: string;
@@ -35,6 +43,7 @@ export function IdeasScreen({
   imageCount: number;
   linkCount: number;
   notices: readonly string[];
+  savedCount: number;
   ideas: readonly IdeaCard[];
 }) {
   const [error, setError] = useState("");
@@ -43,6 +52,7 @@ export function IdeasScreen({
   const [remixFor, setRemixFor] = useState("");
   const [change, setChange] = useState("");
   const [changeError, setChangeError] = useState("");
+  const [confirmClear, setConfirmClear] = useState(false);
   const router = useRouter();
   const [pending, start] = useTransition();
 
@@ -65,6 +75,24 @@ export function IdeasScreen({
     body.set("workspaceId", workspaceId);
     body.set("steer", next);
     run(() => differentIdeasAction(body));
+  }
+
+  function onSave(idea: IdeaCard) {
+    const body = new FormData();
+    body.set("workspaceId", workspaceId);
+    body.set("ideaId", idea.id);
+    body.set("saved", idea.saved ? "0" : "1");
+    run(() => setIdeaSavedAction(body));
+  }
+
+  function onClear() {
+    const body = new FormData();
+    body.set("workspaceId", workspaceId);
+    run(async () => {
+      const result = await clearSavedIdeasAction(body);
+      if (!result.error) setConfirmClear(false);
+      return result;
+    });
   }
 
   function onRemix(ideaId: string) {
@@ -98,6 +126,35 @@ export function IdeasScreen({
         <div>
           <h1>{ideasHeading(mode)}</h1>
           <p className="mt-2 text-muted">{ideasIntro(mode, imageCount, linkCount)}</p>
+          {savedCount > 0 ? (
+            <div className="mt-3">
+              {confirmClear ? (
+                <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Clear saved ideas">
+                  <p className="text-sm">Clear every idea you saved for later?</p>
+                  <button type="button" className={`${button} ${small}`} disabled={pending} onClick={onClear}>
+                    Clear them
+                  </button>
+                  <button
+                    type="button"
+                    className={ghost}
+                    disabled={pending}
+                    onClick={() => setConfirmClear(false)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className={`${button} ${small}`}
+                  disabled={pending}
+                  onClick={() => setConfirmClear(true)}
+                >
+                  Clear saved ideas
+                </button>
+              )}
+            </div>
+          ) : null}
         </div>
         <Link href="/" className={`${button} no-underline`}>
           Change what I shared
@@ -118,7 +175,12 @@ export function IdeasScreen({
       <div className="mt-5 grid grid-cols-[repeat(auto-fit,minmax(300px,1fr))] gap-4">
         {ideas.map((idea) => (
           <article key={idea.id} className="grid content-start gap-2.5 rounded-[14px] border border-line bg-bg p-5">
-            <span className="w-fit rounded-full bg-leaf px-2 py-0.5 text-xs font-semibold text-oak">{idea.source}</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="w-fit rounded-full bg-leaf px-2 py-0.5 text-xs font-semibold text-oak">{idea.source}</span>
+              {idea.saved ? (
+                <span className="w-fit rounded-full border border-oak px-2 py-0.5 text-xs font-semibold text-oak">Saved</span>
+              ) : null}
+            </div>
             <h3 className="text-[17px]">{idea.title}</h3>
             <p className="font-display text-xl leading-tight font-semibold">&ldquo;{idea.hook}&rdquo;</p>
             <p className="text-sm text-muted">{idea.why}</p>
@@ -169,6 +231,15 @@ export function IdeasScreen({
                 }}
               >
                 More like this
+              </button>
+              <button
+                type="button"
+                className={idea.saved ? `${button} ${small}` : ghost}
+                disabled={pending}
+                aria-pressed={idea.saved}
+                onClick={() => onSave(idea)}
+              >
+                {idea.saved ? "Unsave" : "Save for later"}
               </button>
             </div>
             {remixFor === idea.id ? (
