@@ -9,7 +9,7 @@ const workspace = {
   capUsd: 20,
 };
 
-test("Handles opens its screen and History and Settings stay inert", () => {
+test("Handles and History open their screens and Settings stays inert", () => {
   const html = renderToStaticMarkup(
     <AppShell workspace={workspace} workspaceCount={1} isAdmin current="handles" />,
   );
@@ -23,11 +23,18 @@ test("Handles opens its screen and History and Settings stay inert", () => {
   expect(html).not.toMatch(/<button[^>]*aria-current="page"[^>]*>\s*New post\s*<\/button>/);
   expect(html).toContain('href="/admin"');
   expect(html).toContain("disabled");
+  expect(html).toContain('href="/history"');
   expect(html).toContain(">History<");
   expect(html).toContain(">Settings<");
   expect(html).toContain("Dave only");
-  expect(html).not.toContain('href="/history"');
   expect(html).not.toContain('href="/settings"');
+
+  const history = renderToStaticMarkup(
+    <AppShell workspace={workspace} workspaceCount={1} isAdmin={false} current="history" />,
+  );
+  expect(history).toContain('href="/history"');
+  expect(history).toMatch(/<a[^>]*aria-current="page"[^>]*>\s*History\s*<\/a>/);
+  expect(history).not.toMatch(/<button[^>]*aria-current="page"[^>]*>\s*New post\s*<\/button>/);
 });
 
 test("Admin opens its page for the app admin and is missing for everyone else", () => {

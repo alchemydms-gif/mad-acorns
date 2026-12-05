@@ -22,6 +22,8 @@ import {
   type MadeImage,
   type StoredPiece,
 } from "@/lib/make-post";
+import { DRAFT_IMAGE_BUCKET, DRAFT_URL_SECONDS, isDraftImageUrl } from "@/lib/draft-image";
+import { callsPayload } from "@/lib/piece-calls";
 import { readPictureTier, type PictureTier } from "@/lib/picture-tier";
 import {
   draftProgress,
@@ -39,8 +41,7 @@ import {
   type DraftView,
 } from "@/lib/post-view";
 
-export const DRAFT_IMAGE_BUCKET = "post-draft-images";
-export const DRAFT_URL_SECONDS = 15 * 60;
+export { DRAFT_IMAGE_BUCKET, DRAFT_URL_SECONDS, isDraftImageUrl };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NOTICE_MAX = 400;
@@ -112,9 +113,9 @@ function errorText(error: unknown): string {
 }
 
 function missingDraftStore(error: unknown): boolean {
-  return /post_drafts|post_draft_captions|post_draft_caption_takes|post_draft_pictures|post-draft-images/i.test(
-    errorText(error),
-  );
+  const text = errorText(error);
+  if (/could not find the 'calls' column/i.test(text)) return true;
+  return /post_drafts|post_draft_captions|post_draft_caption_takes|post_draft_pictures|post-draft-images/i.test(text);
 }
 
 export function makeErrorMessage(error: unknown): string {
@@ -164,20 +165,6 @@ export function shownImagePath(
   pictures: readonly { id: string; createdAt: string; path: string }[],
 ): string | null {
   return newerPiece(pictures)?.path ?? original;
-}
-
-export function isDraftImageUrl(value: string): boolean {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    return false;
-  }
-  if (url.protocol !== "https:" && url.protocol !== "http:") return false;
-  if (url.pathname.includes("/object/public/")) return false;
-  if (!url.pathname.includes(`/object/sign/${DRAFT_IMAGE_BUCKET}/`)) return false;
-  const token = url.searchParams.get("token");
-  return typeof token === "string" && token.length > 0;
 }
 
 function saveError(error: unknown): PostDraftError {
@@ -422,6 +409,7 @@ async function persistCaption(supabase: SupabaseClient, located: Located, captio
       caption: caption.caption,
       hashtags: caption.hashtags,
       alt_text: caption.altText,
+      calls: callsPayload(caption.calls),
     });
     if (inserted.error && inserted.error.code !== "23505") throw saveError(inserted.error);
   }
@@ -446,7 +434,7 @@ async function persistImage(supabase: SupabaseClient, located: Located, image: M
     if (uploaded.error) throw saveError(uploaded.error);
     const saved = await supabase
       .from("post_drafts")
-      .update({ image_path: path, image_content_type: image.contentType })
+      .update({ image_path: path, image_content_type: image.contentType, calls: callsPayload(image.calls) })
       .eq("workspace_id", located.workspaceId)
       .eq("id", draftId)
       .select("id");
@@ -667,6 +655,7 @@ async function saveCaptionTake(supabase: SupabaseClient, located: Located, draft
       caption: caption.caption,
       hashtags: caption.hashtags,
       alt_text: caption.altText,
+      calls: callsPayload(caption.calls),
     })
     .select("id");
   if (inserted.error || !Array.isArray(inserted.data) || inserted.data.length !== 1) throw saveError(inserted.error);
@@ -688,6 +677,7 @@ async function saveRedoImage(supabase: SupabaseClient, located: Located, draftId
       post_draft_id: draftId,
       image_path: path,
       image_content_type: image.contentType,
+      calls: callsPayload(image.calls),
     })
     .select("id");
   if (inserted.error || !Array.isArray(inserted.data) || inserted.data.length !== 1) {

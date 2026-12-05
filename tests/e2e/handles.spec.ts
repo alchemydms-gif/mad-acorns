@@ -35,7 +35,7 @@ test("add, edit, delete, a duplicate handle, and screenshot checks", async ({ pa
   await continueHit;
   await expect(page.getByRole("heading", { level: 1, name: "Handles" })).toBeVisible();
 
-  await expect(page.getByRole("button", { name: "History" })).toBeDisabled();
+  await expect(page.getByRole("link", { name: "History" })).toHaveAttribute("href", "/history");
   await expect(page.getByRole("button", { name: "Settings" })).toBeDisabled();
   await page.getByRole("link", { name: "Handles" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Handles" })).toBeVisible();

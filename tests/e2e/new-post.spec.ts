@@ -32,7 +32,7 @@ test("fill, validate, and save what's on your mind", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Show me ideas" })).toBeEnabled();
   await expect(page.getByRole("button", { name: "I've got nothing, inspire me" })).toBeEnabled();
   await expect(page.getByText("Ideas come in the next update.")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "History" })).toBeDisabled();
+  await expect(page.getByRole("link", { name: "History" })).toHaveAttribute("href", "/history");
 
   await page.getByRole("link", { name: "Handles" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Handles" })).toBeVisible();
