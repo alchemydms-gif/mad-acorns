@@ -15,6 +15,10 @@ import {
   estimatePostCost,
   readBriefEdit,
   sameBrief,
+  typicalPerVersionUsd,
+  TYPICAL_SAMPLE_MAX,
+  TYPICAL_WINDOW_DAYS,
+  type LoggedCall,
   type PostEstimate,
 } from "@/lib/brief-edit";
 import {
@@ -486,6 +490,36 @@ export async function loadPostEstimate(supabase: SupabaseClient, variations: num
   } catch {
     return null;
   }
+}
+
+// Reads this workspace's own generation log through the caller's session, so
+// row security applies. A missing log or a failed read hides the typical line.
+export async function loadTypicalPerVersion(
+  supabase: SupabaseClient,
+  workspaceId: string,
+  now = new Date(),
+): Promise<number | null> {
+  const since = new Date(now.getTime() - TYPICAL_WINDOW_DAYS * 24 * 60 * 60 * 1000).toISOString();
+  const { data, error } = await supabase
+    .from("generations")
+    .select("cost_usd, image_count, refused")
+    .eq("workspace_id", workspaceId)
+    .gte("created_at", since)
+    .order("created_at", { ascending: false })
+    .limit(TYPICAL_SAMPLE_MAX);
+  if (error || !Array.isArray(data)) return null;
+  return typicalPerVersionUsd(data.flatMap(loggedCall));
+}
+
+function loggedCall(row: unknown): LoggedCall[] {
+  if (!row || typeof row !== "object") return [];
+  const record = row as { cost_usd?: unknown; image_count?: unknown; refused?: unknown };
+  const cost = typeof record.cost_usd === "number" ? record.cost_usd : typeof record.cost_usd === "string" ? Number(record.cost_usd) : NaN;
+  if (!Number.isFinite(cost) || cost < 0) return [];
+  const image = record.image_count;
+  const imageCount = image === null || image === undefined ? null : Number(image);
+  if (imageCount !== null && !Number.isInteger(imageCount)) return [];
+  return [{ costUsd: cost, imageCount, refused: record.refused === true }];
 }
 
 async function writeHook(supabase: SupabaseClient, workspaceId: string, ideaId: string, hook: string): Promise<boolean> {

@@ -2,14 +2,18 @@ import { expect, test } from "vitest";
 import {
   answersFromBrief,
   compileBriefPrompt,
+  ceilingHeading,
   costSentence,
   editBrief,
   estimatePostCost,
   overMonthlyBudget,
   readBriefEdit,
   sameBrief,
+  typicalLine,
+  typicalPerVersionUsd,
   type BriefEdit,
   type BriefHandleChoice,
+  type LoggedCall,
 } from "@/lib/brief-edit";
 import {
   CTA_LONG_MESSAGE,
@@ -107,9 +111,36 @@ test("the estimate is the caption ceiling plus the image ceiling, times the vers
   expect(costSentence(2, 1)).toBe("2 versions × (caption + 1 image), sized for 1 handle.");
   expect(costSentence(1, 2)).toBe("1 version × (caption + 1 image), sized for 2 handles.");
   expect(estimatePostCost({ captionUsd: Number.NaN, imageUsd: 0.15 }, 1)).toBeNull();
+  expect(ceilingHeading({ perVersionUsd: 0.3324, totalUsd: 0.3324 })).toBe("Up to $0.33 per version");
+  expect(ceilingHeading({ perVersionUsd: 0.3324, totalUsd: 0.6648 })).toBe("Up to $0.66");
   expect(overMonthlyBudget(0.3324, 0, 0)).toBe(true);
   expect(overMonthlyBudget(0.3324, 20, 4.2)).toBe(false);
   expect(overMonthlyBudget(0.66, 0.66, 0)).toBe(false);
+});
+
+function calls(text: number[], images: number[], refusedText = 0): LoggedCall[] {
+  return [
+    ...text.map((costUsd) => ({ costUsd, imageCount: null })),
+    ...images.map((costUsd) => ({ costUsd, imageCount: 1 })),
+    ...Array.from({ length: refusedText }, () => ({ costUsd: 9, imageCount: null, refused: true })),
+  ];
+}
+
+test("a typical version is the average text cost plus the average image cost", () => {
+  expect(typicalPerVersionUsd(calls([0.01, 0.02, 0.03], [0.04, 0.05, 0.06]))).toBe(0.07);
+  expect(typicalPerVersionUsd(calls([0.01, 0.02, 0.03], [0.04, 0.05, 0.06], 1))).toBe(0.07);
+  expect(
+    typicalPerVersionUsd([
+      ...[0.02, 0.02, 0.02].map((costUsd) => ({ costUsd, imageCount: null })),
+      ...[0.05, 0.05, 0.05].map((costUsd) => ({ costUsd, imageCount: 0 })),
+    ]),
+  ).toBe(0.07);
+  expect(typicalLine(0.07)).toBe("Typically about $0.07 per version");
+  expect(typicalPerVersionUsd(calls([0.01, 0.02], [0.04, 0.05, 0.06]))).toBeNull();
+  expect(typicalPerVersionUsd(calls([0.01, 0.02, 0.03], [0.04, 0.05]))).toBeNull();
+  expect(typicalPerVersionUsd(calls([0.01, 0.02], [0.04], 1))).toBeNull();
+  expect(typicalPerVersionUsd(calls([0, 0, 0], [0.03, 0.03, 0.03]))).toBe(0.03);
+  expect(typicalPerVersionUsd([])).toBeNull();
 });
 
 test("an edit keeps the fields the screen does not change", () => {
