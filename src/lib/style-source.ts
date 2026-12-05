@@ -9,7 +9,11 @@ export const SCREENSHOT_LIMIT = 2;
 // The gateway counts each screenshot as 1600 of those characters.
 export const STYLE_PROMPT_BUDGET = 8000;
 export const STYLE_IMAGE_TOKENS = 1600;
-export const SUMMARY_MAX = 500;
+// The model is asked for about 150 characters. This is the safety cap above that.
+export const FIELD_CHAR_MAX = 200;
+// handles.learned_summary allows 2000 characters
+// (handles_learned_summary_length and LEARNED_SUMMARY_MAX).
+export const SUMMARY_MAX = 1200;
 
 export const NO_EXAMPLES_MESSAGE = "Paste a post or link, or add a screenshot, first.";
 export const CEILING_MESSAGE =
@@ -27,19 +31,19 @@ export const EXAMPLES_CHANGED =
   "These examples changed since MadAcorns last learned this style. Learn again to update the summary.";
 
 const FIELD_MAX = {
-  voice: 90,
-  typicalLength: 60,
-  emojiAndHashtags: 70,
-  structure: 80,
-  recurringPhrases: 60,
-  avoid: 59,
+  voice: FIELD_CHAR_MAX,
+  typicalLength: FIELD_CHAR_MAX,
+  emojiAndHashtags: FIELD_CHAR_MAX,
+  structure: FIELD_CHAR_MAX,
+  recurringPhrases: FIELD_CHAR_MAX,
+  avoid: FIELD_CHAR_MAX,
 } as const;
 
 const INSTRUCTIONS = [
   "Describe this account's style from the example posts and any attached screenshots.",
   "Return JSON only, no markdown.",
   '{"voice":"","typicalLength":"","emojiAndHashtags":"","structure":"","recurringPhrases":"","avoid":""}',
-  "Each value is one short sentence from the examples, or empty if they do not show it.",
+  "Each field is one sentence of about 150 characters, or empty if the examples do not show it.",
   "voice is how it sounds. typicalLength is how long a post usually is.",
   "emojiAndHashtags is emoji and hashtag habits. structure is how a post is built.",
   "recurringPhrases are words that come back. avoid is what it does not do.",
@@ -71,6 +75,54 @@ type StyleShot = { id: string; createdAt: string };
 
 export function clipText(value: string, max: number): string {
   return Array.from(value.replace(/\s+/g, " ").trim()).slice(0, max).join("");
+}
+
+const ELLIPSIS = "…";
+
+// Shorten to max characters. Prefer the last sentence end that fits, otherwise
+// the last whole word. The ellipsis counts toward max, and a word is never cut.
+export function trimAtBoundary(value: string, max: number): string {
+  const chars = Array.from(value);
+  if (chars.length <= max) return value;
+  const mark = Array.from(ELLIPSIS);
+  if (max < mark.length) return "";
+  const room = max - mark.length;
+  return cutAt(chars, lastSentenceEnd(chars, room)) ?? cutAt(chars, lastWordEnd(chars, room)) ?? ELLIPSIS;
+}
+
+function cutAt(chars: readonly string[], end: number): string | null {
+  if (end <= 0) return null;
+  const body = chars.slice(0, end).join("").trimEnd();
+  if (!body) return null;
+  return body + ELLIPSIS;
+}
+
+function lastSentenceEnd(chars: readonly string[], room: number): number {
+  let end = -1;
+  const limit = Math.min(room, chars.length);
+  for (let index = 0; index < limit; index += 1) {
+    const ch = chars[index];
+    if (ch !== "." && ch !== "!" && ch !== "?") continue;
+    const next = chars[index + 1];
+    if (next !== undefined && !/\s/.test(next)) continue;
+    end = index + 1;
+  }
+  return end;
+}
+
+function lastWordEnd(chars: readonly string[], room: number): number {
+  let end = -1;
+  let index = 0;
+  const limit = Math.min(room, chars.length);
+  while (index < limit) {
+    while (index < limit && /\s/.test(chars[index] ?? "")) index += 1;
+    const start = index;
+    while (index < chars.length && !/\s/.test(chars[index] ?? "")) index += 1;
+    if (start >= limit) break;
+    if (index > start && index <= room) end = index;
+    else break;
+  }
+  return end;
 }
 
 export function pickStyleSources<T extends StyleShot>(
@@ -171,14 +223,12 @@ export function parseStyleSummary(reply: string): string {
     sentence("Avoid", row.avoid, FIELD_MAX.avoid),
   ].filter((part): part is string => Boolean(part));
   if (parts.length === 0) throw new StyleLearnError(BAD_REPLY_MESSAGE);
-  const summary = `${parts.join(". ")}.`;
-  if (Array.from(summary).length <= SUMMARY_MAX) return summary;
-  return Array.from(summary).slice(0, SUMMARY_MAX).join("").trim();
+  return trimAtBoundary(`${parts.join(". ")}.`, SUMMARY_MAX);
 }
 
 function sentence(label: string, value: unknown, max: number): string | null {
   if (typeof value !== "string") return null;
-  const text = clipText(value, max).replace(/\.+$/, "");
+  const text = trimAtBoundary(value.replace(/\s+/g, " ").trim().replace(/\.+$/, ""), max);
   if (!text) return null;
   return `${label}: ${text}`;
 }
