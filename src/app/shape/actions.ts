@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import { createClient as createServiceClient, type SupabaseClient } from "@supabase/supabase-js";
 import { GatewayError, SpendCapError } from "@/lib/ai/gateway";
 import type { GenerateRequest, GenerateResult } from "@/lib/ai/gateway";
 import { applyShapeIntent, briefErrorMessage, saveBriefEdit } from "@/lib/brief-shape";
@@ -82,42 +82,87 @@ function postFixtureMode(cookie: string | undefined): PostFixtureMode {
   return "ok";
 }
 
-function postFixtureReply(reply: string, images?: string[]): GenerateResult {
+function postFixtureReply(request: GenerateRequest, reply: string, images?: string[]): GenerateResult {
+  const image = request.assetType === "image";
   return {
-    generationId: "fixture",
-    modelId: "fixture/post",
+    generationId: crypto.randomUUID(),
+    modelId: image ? "openai/gpt-image-2.6-sunburst" : "anthropic/claude-opus-5.5",
     reply,
-    inputTokens: 1,
-    outputTokens: 1,
+    inputTokens: 12,
+    outputTokens: 40,
     imageCount: images ? 1 : null,
-    costUsd: 0,
+    costUsd: image ? 0.04 : 0.02,
     ...(images ? { images } : {}),
   };
 }
 
-function postFixtureGenerate(mode: PostFixtureMode): ((request: GenerateRequest) => Promise<GenerateResult>) | undefined {
+// The generation log accepts inserts only from the service role. The stand-in
+// writes one row so History's cost matches this month's meter. Production never
+// takes this path: the fixture is off unless the test flag is set.
+async function writeFixtureGeneration(row: {
+  id: string;
+  workspace_id: string;
+  user_id: string;
+  model_id: string;
+  prompt: string;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  image_count: number | null;
+  cost_usd: number;
+}): Promise<void> {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "";
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY ?? "";
+  if (!url || !key) throw new Error("The stand-in could not write the generation log.");
+  const admin = createServiceClient(url, key, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  });
+  const inserted = await admin.from("generations").insert(row);
+  if (inserted.error) throw new Error("The stand-in could not write the generation log.");
+}
+
+function postFixtureGenerate(
+  mode: PostFixtureMode,
+  workspaceId: string,
+  userId: string,
+): ((request: GenerateRequest) => Promise<GenerateResult>) | undefined {
   if (mode === "off") return undefined;
   return async (request) => {
     if (mode === "cap") throw new SpendCapError("This call could cost up to $0.18 and $0.00 is left this month.");
     if (mode === "provider") throw new GatewayError("The provider returned an error.", 502);
-    if (request.assetType === "image") return postFixtureReply("Image ready.", [TINY_PNG]);
-    if (mode === "bad") return postFixtureReply("{");
-    if (mode === "redo") {
-      return postFixtureReply(
-        JSON.stringify({
-          caption: "A second take, still about the hot sauce.",
-          hashtags: ["#secondtake"],
-          altText: "The same jar, seen again.",
-        }),
-      );
-    }
-    return postFixtureReply(
-      JSON.stringify({
-        caption: "Wear gloves when you bottle the hot sauce.",
-        hashtags: ["#hotsauce"],
-        altText: "A jar of red sauce on a wooden table.",
-      }),
-    );
+    const result =
+      request.assetType === "image"
+        ? postFixtureReply(request, "Image ready.", [TINY_PNG])
+        : mode === "bad"
+          ? postFixtureReply(request, "{")
+          : mode === "redo"
+            ? postFixtureReply(
+                request,
+                JSON.stringify({
+                  caption: "A second take, still about the hot sauce.",
+                  hashtags: ["#secondtake"],
+                  altText: "The same jar, seen again.",
+                }),
+              )
+            : postFixtureReply(
+                request,
+                JSON.stringify({
+                  caption: "Wear gloves when you bottle the hot sauce.",
+                  hashtags: ["#hotsauce"],
+                  altText: "A jar of red sauce on a wooden table.",
+                }),
+              );
+    await writeFixtureGeneration({
+      id: result.generationId,
+      workspace_id: workspaceId,
+      user_id: userId,
+      model_id: result.modelId,
+      prompt: request.prompt,
+      input_tokens: result.inputTokens,
+      output_tokens: result.outputTokens,
+      image_count: result.imageCount,
+      cost_usd: result.costUsd,
+    });
+    return result;
   };
 }
 
@@ -215,7 +260,7 @@ export async function makePostAction(workspaceId: string): Promise<ShapeActionRe
     outcome = await makeCurrentPost(access.supabase, {
       workspaceId: access.workspaceId,
       userId: access.userId,
-      generateImpl: postFixtureGenerate(fixture),
+      generateImpl: postFixtureGenerate(fixture, access.workspaceId, access.userId),
     });
   } catch (error) {
     return { error: makeErrorMessage(error) };
@@ -223,6 +268,7 @@ export async function makePostAction(workspaceId: string): Promise<ShapeActionRe
   if (outcome.hasDraft) {
     revalidatePath("/draft");
     revalidatePath("/shape");
+    revalidatePath("/history");
     redirect("/draft");
   }
   return { error: outcome.error ?? SAVE_MESSAGE };
@@ -246,7 +292,7 @@ export async function redoPostAction(
       piece,
       variant: Number(variant),
       handleId: typeof handleId === "string" ? handleId : "",
-      generateImpl: postFixtureGenerate(fixture),
+      generateImpl: postFixtureGenerate(fixture, access.workspaceId, access.userId),
     });
   } catch (error) {
     return { error: makeErrorMessage(error) };
@@ -254,6 +300,7 @@ export async function redoPostAction(
   if (outcome.saved) {
     revalidatePath("/draft");
     revalidatePath("/shape");
+    revalidatePath("/history");
     redirect("/draft");
   }
   return { error: outcome.error ?? REDO_MISSING_MESSAGE };

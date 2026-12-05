@@ -10,6 +10,7 @@ import {
   imageFileFromDataUrl,
   makePost,
   parseCaptionReply,
+  type MadeCaption,
   redoCaptionPiece,
   redoImagePiece,
 } from "@/lib/make-post";
@@ -83,6 +84,51 @@ const captionJson = JSON.stringify({
   caption: "Wear gloves when you bottle the hot sauce.",
   hashtags: ["hotsauce", "#hotsauce"],
   altText: "A jar of red sauce on a wooden table.",
+});
+
+test("a caption retry keeps both prompts, and the picture keeps its model", async () => {
+  const saved: MadeCaption[] = [];
+  let textCalls = 0;
+  await makePost({
+    brief: brief(),
+    workspaceId,
+    userId,
+    generateImpl: async (request) => {
+      if (request.assetType === "image") {
+        return {
+          ...reply("Image ready.", [PNG]),
+          generationId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+          modelId: "openai/gpt-image-2.6-sunburst",
+          costUsd: 0.04,
+          fallbackFromModelId: "microsoft/mai-image-2.7",
+        };
+      }
+      textCalls += 1;
+      if (textCalls === 1) return reply("{");
+      return {
+        ...reply(captionJson),
+        generationId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        modelId: "anthropic/claude-opus-5.5",
+        costUsd: 0.02,
+      };
+    },
+    onCaption: async (caption) => {
+      saved.push(caption);
+    },
+    onImage: async (image) => {
+      expect(image.calls[0]?.modelId).toBe("openai/gpt-image-2.6-sunburst");
+      expect(image.calls[0]?.fallbackFromModelId).toBe("microsoft/mai-image-2.7");
+      expect(image.calls[0]?.logged).toBe(true);
+      expect(image.calls[0]?.prompt).toContain("Aspect ratio: Instagram 4:5");
+    },
+  });
+  expect(saved[0]?.calls).toHaveLength(2);
+  expect(saved[0]?.calls[0]?.logged).toBe(false);
+  expect(saved[0]?.calls[0]?.prompt.length).toBeGreaterThan(0);
+  expect(saved[0]?.calls[1]?.modelId).toBe("anthropic/claude-opus-5.5");
+  expect(saved[0]?.calls[1]?.logged).toBe(true);
+  expect(saved[0]?.calls[1]?.costUsd).toBe(0.02);
+  expect(saved[0]?.calls[1]?.prompt).toContain("not valid JSON");
 });
 
 test("a caption reply keeps the text, the tags, and the alt text", () => {

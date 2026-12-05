@@ -57,7 +57,12 @@ export function continueDestination(decision: AfterSignIn, requested: string | n
   if (decision.destination === "pick") return "/workspaces";
   if (
     decision.destination === "enter" &&
-    (requested === "/handles" || requested === "/admin" || requested === "/ideas" || requested === "/shape")
+    (requested === "/handles" ||
+      requested === "/admin" ||
+      requested === "/ideas" ||
+      requested === "/shape" ||
+      requested === "/history" ||
+      requested === "/draft")
   ) {
     return requested;
   }

@@ -18,6 +18,7 @@ import { CAPTION_COST_ROW, IMAGE_COST_ROW } from "@/lib/brief-edit";
 import { type PictureTier } from "@/lib/picture-tier";
 import { VARIATIONS_MAX, VARIATIONS_MIN, type CreativeBrief } from "@/lib/brief-schema";
 import { PICK_HANDLE_MESSAGE, POST_CAP_MESSAGE } from "@/lib/brief-view";
+import { pieceCall, type HistoryCall } from "@/lib/piece-calls";
 import { composeImagePrompt } from "@/lib/platform-norms";
 import { compileCaptionPrompt, type KeptPostExamples } from "@/lib/prompt-compiler";
 import {
@@ -63,6 +64,7 @@ export type MadeCaption = {
   caption: string;
   hashtags: string[];
   altText: string;
+  calls: HistoryCall[];
 };
 
 export type ImageContentType = "image/png" | "image/jpeg" | "image/webp";
@@ -73,6 +75,7 @@ export type MadeImage = {
   bytes: Uint8Array;
   contentType: ImageContentType;
   extension: ImageExtension;
+  calls: HistoryCall[];
 };
 
 export type StoredPiece = {
@@ -323,8 +326,8 @@ function remembered(warning: string, result: GenerateResult): string {
   return warning;
 }
 
-type ProducedCaption = { parts: CaptionParts; warning: string } | { error: string };
-type ProducedImage = { file: ImageFile; warning: string } | { error: string };
+type ProducedCaption = { parts: CaptionParts; warning: string; calls: HistoryCall[] } | { error: string };
+type ProducedImage = { file: ImageFile; warning: string; calls: HistoryCall[] } | { error: string };
 
 async function produceCaption(input: {
   call: GenerateFn;
@@ -336,36 +339,37 @@ async function produceCaption(input: {
 }): Promise<ProducedCaption> {
   let warning = input.warning;
   let parts: CaptionParts | null = null;
+  const calls: HistoryCall[] = [];
   try {
-    const first = await input.call(
-      buildCaptionRequest({
+    const firstRequest = buildCaptionRequest({
+      brief: input.brief,
+      handleIndex: input.handleIndex,
+      workspaceId: input.workspaceId,
+      userId: input.userId,
+      retry: false,
+    });
+    const first = await input.call(firstRequest);
+    warning = remembered(warning, first);
+    calls.push(pieceCall(first, firstRequest.prompt));
+    parts = parseCaptionReply(first.reply);
+    if (!parts) {
+      const retryRequest = buildCaptionRequest({
         brief: input.brief,
         handleIndex: input.handleIndex,
         workspaceId: input.workspaceId,
         userId: input.userId,
-        retry: false,
-      }),
-    );
-    warning = remembered(warning, first);
-    parts = parseCaptionReply(first.reply);
-    if (!parts) {
-      const second = await input.call(
-        buildCaptionRequest({
-          brief: input.brief,
-          handleIndex: input.handleIndex,
-          workspaceId: input.workspaceId,
-          userId: input.userId,
-          retry: true,
-        }),
-      );
+        retry: true,
+      });
+      const second = await input.call(retryRequest);
       warning = remembered(warning, second);
+      calls.push(pieceCall(second, retryRequest.prompt));
       parts = parseCaptionReply(second.reply);
     }
   } catch (error) {
     return { error: modelProblem(error, "caption") };
   }
   if (!parts) return { error: CAPTION_BAD_MESSAGE };
-  return { parts, warning };
+  return { parts, warning, calls };
 }
 
 async function produceImage(input: {
@@ -376,16 +380,18 @@ async function produceImage(input: {
 }): Promise<ProducedImage> {
   let file: ImageFile | null = null;
   let warning = input.warning;
+  let calls: HistoryCall[] = [];
   try {
     const result = await input.call(input.request);
     warning = remembered(warning, result);
+    calls = [pieceCall(result, input.request.prompt)];
     const src = result.images?.[0] ?? "";
     file = src ? await imageFileFromSrc(src, input.fetchImpl) : null;
   } catch (error) {
     return { error: modelProblem(error, "image") };
   }
   if (!file) return { error: PICTURE_FORMAT_MESSAGE };
-  return { file, warning };
+  return { file, warning, calls };
 }
 
 export async function makePost(input: {
@@ -434,6 +440,7 @@ export async function makePost(input: {
           handleName: handle.name,
           platform: handle.platform,
           ...produced.parts,
+          calls: produced.calls,
         });
       } catch (error) {
         return { error: modelProblem(error, "caption"), complete: false };
@@ -450,7 +457,7 @@ export async function makePost(input: {
     if ("error" in image) return { error: image.error, complete: false };
     warning = image.warning;
     try {
-      await input.onImage({ variant, ...image.file });
+      await input.onImage({ variant, ...image.file, calls: image.calls });
     } catch (error) {
       return { error: modelProblem(error, "image"), complete: false };
     }
@@ -488,6 +495,7 @@ export async function redoCaptionPiece(input: {
       handleName: handle.name,
       platform: handle.platform,
       ...produced.parts,
+      calls: produced.calls,
     });
   } catch (error) {
     return { error: modelProblem(error, "caption"), complete: false };
@@ -521,7 +529,7 @@ export async function redoImagePiece(input: {
   });
   if ("error" in image) return { error: image.error, complete: false };
   try {
-    await input.onImage({ variant: input.variant, ...image.file });
+    await input.onImage({ variant: input.variant, ...image.file, calls: image.calls });
   } catch (error) {
     return { error: modelProblem(error, "image"), complete: false };
   }
