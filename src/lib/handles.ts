@@ -33,6 +33,7 @@ export const DEFAULT_TONES = [
 export const HANDLE_NAME_MAX = 80;
 export const LEARNED_SUMMARY_MAX = 2000;
 export const EXAMPLES_MAX = 10000;
+export const LEARNED_FROM_MAX = 40000;
 export const AUDIENCE_MAX = 200;
 export const AVOID_WORD_MAX = 40;
 export const AVOID_WORDS_MAX = 100;
@@ -53,6 +54,8 @@ export type Handle = {
   audience: string;
   wordsToAvoid: string[];
   examples: string;
+  lastLearnedAt: string | null;
+  learnedFrom: string;
   createdAt: string;
   updatedAt: string;
 };
@@ -72,6 +75,8 @@ export type HandleChanges = {
   audience?: string;
   wordsToAvoid?: readonly string[];
   examples?: string;
+  lastLearnedAt?: string;
+  learnedFrom?: string;
 };
 
 export class HandleDataError extends Error {
@@ -82,7 +87,7 @@ export class HandleDataError extends Error {
 }
 
 const columns =
-  "id, workspace_id, platform, name, learned_summary, kept_post_count, default_tones, audience, words_to_avoid, examples, created_at, updated_at";
+  "id, workspace_id, platform, name, learned_summary, kept_post_count, default_tones, audience, words_to_avoid, examples, last_learned_at, learned_from, created_at, updated_at";
 
 function isPlatform(value: string): value is Platform {
   return (PLATFORMS as readonly string[]).includes(value);
@@ -156,6 +161,19 @@ export function parseExamples(value: string): string {
   return examples;
 }
 
+export function parseLearnedFrom(value: string): string {
+  if (value.length > LEARNED_FROM_MAX) {
+    throw new HandleDataError("Couldn't save what was learned. Try again.");
+  }
+  return value;
+}
+
+export function parseLastLearnedAt(value: string): string {
+  const time = Date.parse(value);
+  if (Number.isNaN(time)) throw new HandleDataError("Couldn't save what was learned. Try again.");
+  return new Date(time).toISOString();
+}
+
 export function parseKeptPostCount(value: number): number {
   if (!Number.isInteger(value) || value < 0) {
     throw new HandleDataError("Kept post count must be a whole number, zero or more.");
@@ -180,12 +198,20 @@ type HandleRow = {
   audience?: unknown;
   words_to_avoid?: unknown;
   examples?: unknown;
+  last_learned_at?: unknown;
+  learned_from?: unknown;
   created_at?: unknown;
   updated_at?: unknown;
 };
 
 function text(value: unknown): string | null {
   return typeof value === "string" ? value : null;
+}
+
+function learnedAt(value: unknown): string | null | undefined {
+  if (value === null) return null;
+  if (typeof value === "string" && value.trim()) return value;
+  return undefined;
 }
 
 function stringList(value: unknown): string[] | null {
@@ -209,6 +235,8 @@ function handleFromRow(value: unknown): Handle {
   const learnedSummary = text(row.learned_summary);
   const audience = text(row.audience);
   const examples = text(row.examples);
+  const learnedFrom = text(row.learned_from);
+  const lastLearnedAt = learnedAt(row.last_learned_at);
   const createdAt = text(row.created_at);
   const updatedAt = text(row.updated_at);
   const keptPostCount = wholeNumber(row.kept_post_count);
@@ -225,6 +253,8 @@ function handleFromRow(value: unknown): Handle {
     learnedSummary === null ||
     audience === null ||
     examples === null ||
+    learnedFrom === null ||
+    lastLearnedAt === undefined ||
     !createdAt ||
     !updatedAt ||
     keptPostCount === null ||
@@ -244,6 +274,8 @@ function handleFromRow(value: unknown): Handle {
     audience,
     wordsToAvoid: parseWordsToAvoid(wordsToAvoid),
     examples,
+    lastLearnedAt,
+    learnedFrom,
     createdAt,
     updatedAt,
   };
@@ -301,6 +333,8 @@ export async function updateHandle(
   if (changes.name !== undefined) row.name = parseHandleName(changes.name);
   if (changes.learnedSummary !== undefined) row.learned_summary = parseLearnedSummary(changes.learnedSummary);
   if (changes.examples !== undefined) row.examples = parseExamples(changes.examples);
+  if (changes.learnedFrom !== undefined) row.learned_from = parseLearnedFrom(changes.learnedFrom);
+  if (changes.lastLearnedAt !== undefined) row.last_learned_at = parseLastLearnedAt(changes.lastLearnedAt);
   if (changes.audience !== undefined) row.audience = parseAudience(changes.audience);
   if (changes.defaultTones !== undefined) row.default_tones = parseDefaultTones(changes.defaultTones);
   if (changes.wordsToAvoid !== undefined) row.words_to_avoid = parseWordsToAvoid(changes.wordsToAvoid);

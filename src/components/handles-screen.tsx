@@ -7,6 +7,7 @@ import {
   addHandleAction,
   addScreenshotAction,
   deleteHandleAction,
+  learnStyleAction,
   removeScreenshotAction,
   renameHandleAction,
   saveProfileAction,
@@ -20,6 +21,12 @@ import {
   type HandleField,
 } from "@/lib/handle-form";
 import { DEFAULT_TONES, PLATFORMS, type Handle } from "@/lib/handles";
+import {
+  EXAMPLE_LIMIT,
+  EXAMPLES_CHANGED,
+  SCREENSHOT_LIMIT,
+  examplesChangedSinceLearn,
+} from "@/lib/style-source";
 
 export type ScreenshotCard = { id: string; url: string };
 
@@ -195,10 +202,32 @@ function HandleDetail({
   const [fileError, setFileError] = useState("");
   const [dismissedSave, setDismissedSave] = useState(false);
   const [hadSummary] = useState(handle.learnedSummary.trim().length > 0);
+  const [learnedFrom, setLearnedFrom] = useState(handle.learnedFrom);
+  const [lastLearnedAt, setLastLearnedAt] = useState(handle.lastLearnedAt);
   const [state, save, pending] = useActionState(saveProfileAction, emptyHandleAction);
   const [seenState, setSeenState] = useState(state);
+  const [learnState, learn, learning] = useActionState(learnStyleAction, emptyHandleAction);
+  const [seenLearn, setSeenLearn] = useState(learnState);
   const [uploading, startUpload] = useTransition();
+  if (learnState !== seenLearn) {
+    setSeenLearn(learnState);
+    if (learnState.learned) {
+      setSummary(learnState.learned.summary);
+      setExamples(learnState.learned.examples);
+      setLearnedFrom(learnState.learned.learnedFrom);
+      setLastLearnedAt(learnState.learned.lastLearnedAt);
+    }
+  }
   const hasExamples = examples.trim().length > 0 || screenshots.length > 0;
+  const showSummary = hadSummary || summary.trim().length > 0;
+  const stale = examplesChangedSinceLearn({
+    lastLearnedAt,
+    learnedFrom,
+    examples,
+    screenshotIds: screenshots.map((shot) => shot.id),
+  });
+  const learnNotice =
+    learnState.learned && !stale && summary === learnState.learned.summary ? learnState.learned.notice : "";
   const shownFileError = fileError || screenshotError;
   if (state !== seenState) {
     setSeenState(state);
@@ -296,7 +325,7 @@ function HandleDetail({
 
         <section className="grid gap-2">
           <h3 className="text-[17px] font-semibold">What MadAcorns has picked up</h3>
-          {hadSummary ? (
+          {showSummary ? (
             <>
               <label className="sr-only" htmlFor="learned-style">
                 Learned style
@@ -310,7 +339,7 @@ function HandleDetail({
                   markDirty();
                 }}
                 aria-invalid={Boolean(fieldMessage("learnedSummary"))}
-                className={`${control} min-h-[70px] resize-y`}
+                className={`${control} min-h-48 resize-y`}
               />
               <FieldError id="learned-error" message={fieldMessage("learnedSummary")} />
               <p className="text-sm text-muted">{learnedStyleNote(handle.keptPostCount, hasExamples)}</p>
@@ -327,6 +356,9 @@ function HandleDetail({
           <p className="text-sm text-muted">
             Paste a few past posts or links to them, or add screenshots. Instagram and TikTok links usually
             can&apos;t be read, so screenshots work better.
+          </p>
+          <p className="text-sm text-muted">
+            One learn reads up to {EXAMPLE_LIMIT} posts and the {SCREENSHOT_LIMIT} newest screenshots.
           </p>
           <label className="sr-only" htmlFor="examples">
             Examples
@@ -354,10 +386,29 @@ function HandleDetail({
               accept="image/png,image/jpeg,image/webp"
               multiple
               className="sr-only"
-              disabled={uploading}
+              disabled={uploading || learning}
               onChange={onFiles}
             />
+            <button
+              type="submit"
+              formAction={learn}
+              className={`${primary} ${small}`}
+              disabled={learning || uploading || pending}
+            >
+              {learning ? "Learning…" : "Learn from these"}
+            </button>
           </div>
+          {stale ? (
+            <p role="status" className="text-sm text-acorn">
+              {EXAMPLES_CHANGED}
+            </p>
+          ) : null}
+          {learnNotice ? (
+            <p role="status" className="text-sm text-oak">
+              {learnNotice}
+            </p>
+          ) : null}
+          <FieldError id="learn-error" message={learnState.field === "learn" ? learnState.error : undefined} />
           {screenshots.length > 0 ? (
             <ul className="flex flex-wrap gap-3">
               {screenshots.map((shot, index) => (
@@ -372,7 +423,7 @@ function HandleDetail({
                   <button
                     type="button"
                     className={ghost}
-                    disabled={uploading}
+                    disabled={uploading || learning}
                     onClick={() => onRemoveScreenshot(shot.id)}
                   >
                     Remove screenshot {index + 1}
@@ -492,7 +543,7 @@ function HandleDetail({
         </details>
 
         <div className="flex flex-wrap items-center gap-3">
-          <button type="submit" className={`${primary} ${small}`} disabled={pending}>
+          <button type="submit" className={`${primary} ${small}`} disabled={pending || learning}>
             {pending ? "Saving…" : "Save"}
           </button>
           {notice ? (

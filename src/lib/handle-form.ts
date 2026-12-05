@@ -29,7 +29,8 @@ export type HandleField =
   | "audience"
   | "defaultTones"
   | "wordsToAvoid"
-  | "file";
+  | "file"
+  | "learn";
 
 export type ProfileField = "learnedSummary" | "examples" | "audience" | "defaultTones" | "wordsToAvoid";
 
@@ -37,6 +38,13 @@ export type HandleActionState = {
   error?: string;
   field?: HandleField;
   saved?: boolean;
+  learned?: {
+    summary: string;
+    examples: string;
+    learnedFrom: string;
+    lastLearnedAt: string;
+    notice: string;
+  };
 };
 
 export const emptyHandleAction: HandleActionState = {};

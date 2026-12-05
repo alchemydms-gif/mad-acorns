@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vitest";
 import type { Handle } from "@/lib/handles";
+import { EXAMPLES_CHANGED, styleSourceKey } from "@/lib/style-source";
 import { HandlesScreen } from "./handles-screen";
 
 const workspaceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -17,11 +18,15 @@ function handle(overrides: Partial<Handle> = {}): Handle {
     audience: "friends and gardeners",
     wordsToAvoid: ["#blessed"],
     examples: "A past post",
+    lastLearnedAt: null,
+    learnedFrom: "",
     createdAt: "2026-12-05T00:00:00.000Z",
     updatedAt: "2026-12-05T00:00:00.000Z",
     ...overrides,
   };
 }
+
+const shotId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 
 function page(handles: Handle[]) {
   return renderToStaticMarkup(
@@ -32,7 +37,7 @@ function page(handles: Handle[]) {
       selectedId={handles[0]?.id ?? null}
       screenshots={[
         {
-          id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+          id: shotId,
           url: "https://files.example/storage/v1/object/sign/handle-example-screenshots/a/b/c.png?token=short",
         },
       ]}
@@ -61,7 +66,9 @@ test("draws the handles list, the profile, and a private screenshot", () => {
   expect(html).toContain("Add a handle");
   expect(html).toContain("MadAcorns never signs in to your accounts or posts for you.");
   expect(html).toContain("Remove @dave.grows?");
-  expect(html).not.toContain("Learn from these");
+  expect(html).toContain("Learn from these");
+  expect(html).toContain("One learn reads up to 6 posts and the 2 newest screenshots.");
+  expect(html).not.toContain(EXAMPLES_CHANGED);
   expect(html).not.toContain("Logo");
   expect(html).not.toContain("+ Color");
 });
@@ -82,5 +89,24 @@ test("an empty profile stays blank until something has been learned", () => {
   ]);
   expect(html).toContain("Nothing yet, and that&#x27;s fine.");
   expect(html).not.toContain("learnedSummary");
-  expect(html).not.toContain("Learn from these");
+  expect(html).toContain("Learn from these");
+});
+
+test("says when examples changed since the last learn", () => {
+  const examples = "A past post";
+  const current = page([
+    handle({
+      lastLearnedAt: "2026-12-05T12:00:00.000Z",
+      learnedFrom: styleSourceKey(examples, [shotId]),
+    }),
+  ]);
+  expect(current).not.toContain(EXAMPLES_CHANGED);
+  const changed = page([
+    handle({
+      examples: "A different post",
+      lastLearnedAt: "2026-12-05T12:00:00.000Z",
+      learnedFrom: styleSourceKey(examples, [shotId]),
+    }),
+  ]);
+  expect(changed).toContain(EXAMPLES_CHANGED);
 });

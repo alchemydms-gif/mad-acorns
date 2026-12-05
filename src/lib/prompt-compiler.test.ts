@@ -1,5 +1,12 @@
 import { expect, test } from "vitest";
-import { POST_TYPES, parseCreativeBrief, type CreativeBrief } from "@/lib/brief-schema";
+import {
+  POST_TYPES,
+  briefHandleFromProfile,
+  emptyAnswers,
+  mergeBrief,
+  parseCreativeBrief,
+  type CreativeBrief,
+} from "@/lib/brief-schema";
 import { PLATFORMS } from "@/lib/handles";
 import {
   FALLBACK_ASPECT_RATIO,
@@ -132,6 +139,43 @@ test("words to avoid, must-includes, and kept posts are included only when prese
   const long = compileCaptionPrompt(brief(), brief().handles[0], ["a".repeat(600)]);
   expect(long).toContain(`1. ${"a".repeat(500)}`);
   expect(long).not.toContain("a".repeat(501));
+});
+
+test("a saved learned summary is the caption prompt's learned style", () => {
+  const saved =
+    "Voice: Short and jokey. Length: a few sentences. Emoji and hashtags: one or two emojis. Structure: a joke, then a question. Often says: trust me. Avoid: long lectures.";
+  const handle = briefHandleFromProfile({
+    id: "22222222-2222-4222-8222-222222222222",
+    name: "@dave.grows",
+    platform: "Instagram",
+    learnedSummary: saved,
+    wordsToAvoid: ["#blessed"],
+  });
+  expect(handle.learnedStyle).toBe(saved);
+  const source = brief();
+  const merged = mergeBrief({
+    idea: source.idea,
+    inspiration: source.inspiration,
+    handles: [handle],
+    answers: emptyAnswers(),
+    model: {
+      tones: ["Funny"],
+      postType: "Single image",
+      look: "Phone-camera style",
+      goal: "",
+      takeaway: "",
+      mustInclude: "Habaneros from the garden.",
+      callToAction: "Ask a question",
+      timing: "",
+      angle: "A homemade gift feels personal.",
+      keyMessage: "Homemade hot sauce beats a store gift.",
+      visualConcept: "A jar of red sauce on a wooden table.",
+      imagePrompt: "A glass jar of red sauce on a wooden table.",
+    },
+  });
+  expect(merged.handles[0]?.learnedStyle).toBe(saved);
+  const prompt = compileCaptionPrompt(merged, merged.handles[0], []);
+  expect(prompt).toContain(`Learned style: ${saved}`);
 });
 
 test("the picture prompt gains an aspect ratio and keeps the same wording", () => {

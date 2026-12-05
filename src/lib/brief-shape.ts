@@ -26,6 +26,7 @@ import {
 import {
   BriefSchemaError,
   answersForSave,
+  briefHandleFromProfile,
   displayLearnedStyle,
   emptyAnswers,
   isShapeStep,
@@ -410,14 +411,7 @@ async function factsFor(
     inspiration,
     handles: handles
       .filter((handle) => chosen.has(handle.id))
-      .map((handle) => ({
-        id: handle.id,
-        name: handle.name,
-        platform: handle.platform,
-        learnedStyle: handle.learnedSummary,
-        wordsToAvoid: [...handle.wordsToAvoid],
-        audience: handle.audience,
-      })),
+      .map((handle) => ({ ...briefHandleFromProfile(handle), audience: handle.audience })),
   };
 }
 
@@ -613,13 +607,7 @@ export async function saveBriefEdit(
   const edited = editBrief(
     current,
     edit,
-    handles.map((handle) => ({
-      id: handle.id,
-      name: handle.name,
-      platform: handle.platform,
-      learnedStyle: handle.learnedSummary,
-      wordsToAvoid: handle.wordsToAvoid,
-    })),
+    handles.map((handle) => briefHandleFromProfile(handle)),
   );
   if ("error" in edited) throw new BriefFlowError(edited.error);
   let next: CreativeBrief;

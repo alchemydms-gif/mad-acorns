@@ -31,6 +31,8 @@ const stored = {
   audience: "",
   words_to_avoid: ["#blessed"],
   examples: "Past post\nhttps://example.com/one",
+  last_learned_at: null,
+  learned_from: "",
   created_at: "2026-12-05T00:00:00.000Z",
   updated_at: "2026-12-05T00:00:00.000Z",
 };
@@ -46,6 +48,8 @@ const mapped = {
   audience: "",
   wordsToAvoid: ["#blessed"],
   examples: "Past post\nhttps://example.com/one",
+  lastLearnedAt: null,
+  learnedFrom: "",
   createdAt: "2026-12-05T00:00:00.000Z",
   updatedAt: "2026-12-05T00:00:00.000Z",
 };

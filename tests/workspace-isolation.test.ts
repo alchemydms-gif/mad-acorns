@@ -664,13 +664,17 @@ test("a member only reads handles in their own workspace", async () => {
   const ownerB = sessions.ownerB;
   if (!ownerA || !ownerB) throw new Error("handle read setup missing");
 
-  const mine = await ownerA.client.from("handles").select("id, name, learned_summary, workspace_id");
+  const mine = await ownerA.client
+    .from("handles")
+    .select("id, name, learned_summary, learned_from, last_learned_at, workspace_id");
   expect(mine.error).toBeNull();
   expect(mine.data).toEqual([
     {
       id: sessions.handleA,
       name: "@dave.grows",
       learned_summary: "handle-a private style",
+      learned_from: "",
+      last_learned_at: null,
       workspace_id: sessions.workspaceA,
     },
   ]);
@@ -692,7 +696,9 @@ test("a member can add, edit, and remove a handle in their workspace", async () 
   const created = await memberA.client
     .from("handles")
     .insert({ workspace_id: sessions.workspaceA, platform: "Threads", name: "@member.writes" })
-    .select("id, learned_summary, kept_post_count, default_tones, audience, words_to_avoid, examples")
+    .select(
+      "id, learned_summary, kept_post_count, default_tones, audience, words_to_avoid, examples, learned_from, last_learned_at",
+    )
     .single();
   expect(created.error).toBeNull();
   const id = created.data?.id;
@@ -704,6 +710,8 @@ test("a member can add, edit, and remove a handle in their workspace", async () 
     audience: "",
     words_to_avoid: [],
     examples: "",
+    learned_from: "",
+    last_learned_at: null,
   });
 
   try {
@@ -756,7 +764,12 @@ test("a member cannot read or change another workspace's handles", async () => {
     .select("id");
   const edited = await ownerA.client
     .from("handles")
-    .update({ learned_summary: "stolen style", name: "stolen" })
+    .update({
+      learned_summary: "stolen style",
+      learned_from: "stolen",
+      last_learned_at: "2026-12-05T00:00:00.000Z",
+      name: "stolen",
+    })
     .eq("id", sessions.handleB)
     .select("id");
   const removed = await ownerA.client.from("handles").delete().eq("id", sessions.handleB).select("id");
@@ -768,10 +781,16 @@ test("a member cannot read or change another workspace's handles", async () => {
   expect(removed.error).toBeNull();
   expect(removed.data ?? []).toEqual([]);
 
-  const after = await admin.from("handles").select("name, learned_summary, workspace_id").eq("id", sessions.handleB).single();
+  const after = await admin
+    .from("handles")
+    .select("name, learned_summary, learned_from, last_learned_at, workspace_id")
+    .eq("id", sessions.handleB)
+    .single();
   expect(after.data).toEqual({
     name: "@backyardheat",
     learned_summary: "handle-b private style",
+    learned_from: "",
+    last_learned_at: null,
     workspace_id: sessions.workspaceB,
   });
   const smuggled = await admin.from("handles").select("id").eq("name", "@smuggled");
