@@ -66,8 +66,8 @@ npx supabase db query "update public.workspaces set monthly_spend_cap_usd = 5 wh
 
 Use the workspace name you gave the admin script. The text/draft per-call ceiling is $0.001140, so a cap of $5 covers a short call.
 
-4. Open http://127.0.0.1:3000 and sign in with the magic link from the local inbox (see [Inviting someone](#inviting-someone)). On the home page, pick that workspace, leave asset type on Text and tier on Draft, and send a short prompt.
-5. The page shows the reply, the model id, and the cost. Confirm the ledger:
+4. Open http://127.0.0.1:3000 and sign in with the magic link from the local inbox (see [Inviting someone](#inviting-someone)). You land on What's on your mind? for that workspace. That screen saves a note, photos, and links. It does not call a model.
+5. A real logged call is still `POST /api/generate` from a signed-in session, once the cap is above $0. The $0 refusal is covered by the gateway unit tests. When a call has been made, confirm the ledger:
 
 ```bash
 npx supabase db query "select model_id, left(prompt, 80) as prompt, input_tokens, output_tokens, image_count, cost_usd from public.generations order by created_at desc limit 5;"

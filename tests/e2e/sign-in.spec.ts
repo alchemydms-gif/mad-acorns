@@ -31,12 +31,9 @@ test("an invited email signs in and a stranger sees the same check-your-email me
   const link = await magicLink(invited, requestedAt);
   await page.goto(link);
   await expect(page.getByRole("heading", { name: "Which workspace?" })).toHaveCount(0);
-  await expect(page.getByRole("heading", { name: "Try a generation" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "What's on your mind?" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "New post" })).toHaveAttribute("aria-current", "page");
   await expect(page.locator("header").getByText(workspace, { exact: true })).toBeVisible();
-
-  await page.getByLabel("Ask a model").fill("Say hello in one sentence");
-  await page.getByRole("button", { name: "Send" }).click();
-  await expect(page.getByText("monthly cap is $0")).toBeVisible();
 });
 
 test("a person with two workspaces picks one, and one workspace would skip that screen", async ({
@@ -57,7 +54,7 @@ test("a person with two workspaces picks one, and one workspace would skip that 
   await page.goto(link);
   await expect(page.getByRole("heading", { name: "Which workspace?" })).toBeVisible();
   await page.getByRole("button", { name: "Choose Playwright garden" }).click();
-  await expect(page.getByRole("heading", { name: "Try a generation" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "What's on your mind?" })).toBeVisible();
   await expect(page.locator("header").getByText("Playwright garden", { exact: true })).toBeVisible();
 
   await page.getByRole("link", { name: "Switch workspace, current Playwright garden" }).click();

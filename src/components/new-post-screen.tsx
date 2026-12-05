@@ -1,0 +1,349 @@
+"use client";
+
+import { useActionState, useState, useTransition, type ChangeEvent, type FormEvent } from "react";
+import { addLinkAction, addPhotoAction, removeInspirationAction, saveNoteAction } from "@/app/new-post/actions";
+import {
+  emptyPostInputAction,
+  linkProblem,
+  noteProblem,
+  parseNote,
+  photoFileProblem,
+  PHOTO_MAX_COUNT,
+  TOO_MANY_PHOTOS_MESSAGE,
+  UNREADABLE_LINK_MESSAGE,
+} from "@/lib/post-inputs";
+
+export type InspirationView =
+  | { id: string; kind: "image"; label: string; url: string }
+  | { id: string; kind: "link"; label: string; unreadable: boolean };
+
+const control = "w-full rounded-[10px] border border-line bg-bg px-3 py-[11px] text-base text-ink";
+const button =
+  "inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-[10px] border border-line bg-bg px-[18px] py-2.5 font-semibold text-ink disabled:cursor-not-allowed disabled:opacity-50";
+const primary = `${button} border-oak bg-oak text-on-oak`;
+const small = "min-h-9 px-3 py-1.5 text-sm";
+const ghost =
+  "inline-flex min-h-9 cursor-pointer items-center justify-center rounded-[10px] px-3 py-1.5 text-sm font-semibold text-oak disabled:cursor-not-allowed disabled:opacity-50";
+
+function LaterTag() {
+  return (
+    <span
+      aria-hidden="true"
+      className="rounded-full bg-acorn-bg px-2 py-0.5 text-xs font-semibold text-acorn"
+    >
+      Later
+    </span>
+  );
+}
+
+function FieldError({ id, message }: { id: string; message: string }) {
+  if (!message) return null;
+  return (
+    <p id={id} role="alert" className="text-sm text-danger">
+      {message}
+    </p>
+  );
+}
+
+export function NewPostScreen({
+  workspaceId,
+  note,
+  items,
+  photoError = "",
+}: {
+  workspaceId: string;
+  note: string;
+  items: readonly InspirationView[];
+  photoError?: string;
+}) {
+  const [draft, setDraft] = useState(note);
+  const [seenNote, setSeenNote] = useState(note);
+  const [noteError, setNoteError] = useState("");
+  const [noteNotice, setNoteNotice] = useState("");
+  const [linkText, setLinkText] = useState("");
+  const [linkError, setLinkError] = useState("");
+  const [linkNotice, setLinkNotice] = useState("");
+  const [fileError, setFileError] = useState("");
+  const [linkState, submitLink, linkPending] = useActionState(addLinkAction, emptyPostInputAction);
+  const [seenLink, setSeenLink] = useState(linkState);
+  const [savingNote, startNoteSave] = useTransition();
+  const [uploading, startUpload] = useTransition();
+
+  if (note !== seenNote) {
+    setSeenNote(note);
+    setDraft((current) => {
+      if (current === seenNote) return note;
+      try {
+        if (parseNote(current) === note) return note;
+      } catch {
+        return current;
+      }
+      return current;
+    });
+  }
+  if (linkState !== seenLink) {
+    setSeenLink(linkState);
+    if (linkState.added) {
+      setLinkText("");
+      setLinkError("");
+      setLinkNotice(linkState.notice ?? "");
+    } else if (linkState.error) {
+      setLinkNotice("");
+      if (linkState.field === "note") setNoteError(linkState.error);
+      else setLinkError(linkState.error);
+    }
+  }
+
+  const busy = savingNote || linkPending || uploading;
+  const shownFileError = fileError || photoError;
+
+  function onNoteBlur() {
+    const problem = noteProblem(draft);
+    if (problem) {
+      setNoteError(problem);
+      setNoteNotice("");
+      return;
+    }
+    const parsed = parseNote(draft);
+    setDraft(parsed);
+    setNoteError("");
+    if (parsed === note) return;
+    const body = new FormData();
+    body.set("workspaceId", workspaceId);
+    body.set("note", parsed);
+    startNoteSave(async () => {
+      const result = await saveNoteAction(body);
+      if (result.error) {
+        setNoteError(result.error);
+        setNoteNotice("");
+        return;
+      }
+      setNoteNotice(result.notice ?? "");
+    });
+  }
+
+  function onSubmitLink(event: FormEvent<HTMLFormElement>) {
+    const problem = linkProblem(linkText);
+    if (problem) {
+      event.preventDefault();
+      setLinkError(problem);
+      setLinkNotice("");
+      return;
+    }
+    const noteIssue = noteProblem(draft);
+    if (noteIssue) {
+      event.preventDefault();
+      setNoteError(noteIssue);
+      setNoteNotice("");
+      return;
+    }
+    setLinkError("");
+    setDraft(parseNote(draft));
+  }
+
+  function onFiles(event: ChangeEvent<HTMLInputElement>) {
+    const input = event.target;
+    const files = [...(input.files ?? [])];
+    input.value = "";
+    if (files.length === 0) return;
+    const noteIssue = noteProblem(draft);
+    if (noteIssue) {
+      setNoteError(noteIssue);
+      setNoteNotice("");
+      return;
+    }
+    const images = items.filter((item) => item.kind === "image").length;
+    if (images + files.length > PHOTO_MAX_COUNT) {
+      setFileError(TOO_MANY_PHOTOS_MESSAGE);
+      return;
+    }
+    for (const file of files) {
+      const problem = photoFileProblem(file.type, file.size);
+      if (problem) {
+        setFileError(`${file.name}: ${problem}`);
+        return;
+      }
+    }
+    const parsed = parseNote(draft);
+    setDraft(parsed);
+    setFileError("");
+    setNoteError("");
+    startUpload(async () => {
+      for (const file of files) {
+        const body = new FormData();
+        body.set("workspaceId", workspaceId);
+        body.set("note", parsed);
+        body.set("file", file);
+        const result = await addPhotoAction(body);
+        if (result.error) {
+          if (result.field === "note") setNoteError(result.error);
+          else setFileError(`${file.name}: ${result.error}`);
+          return;
+        }
+      }
+    });
+  }
+
+  function onRemove(id: string) {
+    const body = new FormData();
+    body.set("workspaceId", workspaceId);
+    body.set("inspirationId", id);
+    body.set("note", noteProblem(draft) ? draft : parseNote(draft));
+    setFileError("");
+    startUpload(async () => {
+      const result = await removeInspirationAction(body);
+      if (!result.error) return;
+      if (result.field === "note") setNoteError(result.error);
+      else setFileError(result.error);
+    });
+  }
+
+  return (
+    <main className="mx-auto w-full max-w-[1180px] px-[max(1rem,3vw)] pt-8 pb-16">
+      <div className="grid max-w-3xl gap-3">
+        <h1>What&apos;s on your mind?</h1>
+        <p className="text-muted">
+          Half a thought is fine. Add a photo, a screenshot or a link if something inspired you. Or add nothing at
+          all.
+        </p>
+        <label className="sr-only" htmlFor="mind">
+          What&apos;s on your mind
+        </label>
+        <textarea
+          id="mind"
+          name="note"
+          value={draft}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            setNoteError("");
+            setNoteNotice("");
+          }}
+          onBlur={onNoteBlur}
+          placeholder="Something that happened, something you saw, something you want to share…"
+          aria-invalid={Boolean(noteError)}
+          aria-describedby={noteError ? "mind-error" : undefined}
+          className={`${control} min-h-[110px] resize-y text-lg`}
+        />
+        <FieldError id="mind-error" message={noteError} />
+        {noteNotice ? (
+          <p role="status" className="text-sm text-muted">
+            {noteNotice}
+          </p>
+        ) : null}
+
+        <div className="rounded-[14px] bg-panel p-4">
+          <h2 className="text-lg font-semibold">
+            Inspiration <span className="text-sm font-normal text-muted">(optional)</span>
+          </h2>
+          {items.length > 0 ? (
+            <ul className="mt-3 grid gap-2">
+              {items.map((item) => (
+                <li
+                  key={item.id}
+                  className="grid grid-cols-[44px_minmax(0,1fr)_auto] items-center gap-3 rounded-[10px] border border-line bg-bg px-2 py-1.5"
+                >
+                  {item.kind === "image" ? (
+                    // Signed URLs expire. The image optimizer must not rewrite them.
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={item.url} alt="" className="size-11 rounded-lg object-cover" />
+                  ) : (
+                    <span
+                      aria-hidden="true"
+                      className="grid size-11 place-items-center rounded-lg bg-leaf text-oak"
+                    >
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                        <path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1" />
+                        <path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1" />
+                      </svg>
+                    </span>
+                  )}
+                  <span className="min-w-0 text-sm break-words">
+                    {item.label}
+                    {item.kind === "link" && item.unreadable ? (
+                      <>
+                        <br />
+                        <span className="text-[13px] font-semibold text-acorn">{UNREADABLE_LINK_MESSAGE}</span>
+                      </>
+                    ) : null}
+                  </span>
+                  <button
+                    type="button"
+                    className={ghost}
+                    aria-label={`Remove ${item.label}`}
+                    disabled={busy}
+                    onClick={() => onRemove(item.id)}
+                  >
+                    ✕
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <div className="mt-3">
+            <label className={`${button} ${small}`} htmlFor="up">
+              Add photos or screenshots
+            </label>
+            <input
+              id="up"
+              type="file"
+              accept="image/*"
+              multiple
+              className="sr-only"
+              disabled={busy}
+              onChange={onFiles}
+            />
+          </div>
+          <FieldError id="photo-error" message={shownFileError} />
+          <form action={submitLink} onSubmit={onSubmitLink} className="mt-2.5 flex flex-wrap items-center gap-2">
+            <input type="hidden" name="workspaceId" value={workspaceId} />
+            <input type="hidden" name="note" value={noteProblem(draft) ? draft : parseNote(draft)} />
+            <label className="sr-only" htmlFor="lnk">
+              Paste a link
+            </label>
+            <input
+              id="lnk"
+              name="link"
+              type="text"
+              value={linkText}
+              onChange={(event) => {
+                setLinkText(event.target.value);
+                setLinkError("");
+                setLinkNotice("");
+              }}
+              placeholder="Paste a link to a post or web page"
+              autoComplete="off"
+              aria-invalid={Boolean(linkError)}
+              aria-describedby={linkError ? "link-error" : undefined}
+              className={`${control} min-w-[220px] flex-1`}
+            />
+            <button type="submit" className={`${button} ${small}`} disabled={busy}>
+              {linkPending ? "Adding…" : "Add link"}
+            </button>
+          </form>
+          <FieldError id="link-error" message={linkError} />
+          {linkNotice ? (
+            <p role="status" className="mt-2 text-sm text-muted">
+              {linkNotice}
+            </p>
+          ) : null}
+          <p className="mt-2 text-sm text-muted">
+            Articles and blogs work best. Instagram and TikTok links usually can&apos;t be read, so a screenshot is
+            the safer bet.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap gap-3">
+          <button type="button" className={primary} disabled aria-describedby="ideas-later">
+            Show me ideas <LaterTag />
+          </button>
+          <button type="button" className={button} disabled aria-describedby="ideas-later">
+            I&apos;ve got nothing, inspire me <LaterTag />
+          </button>
+        </div>
+        <p id="ideas-later" className="text-sm text-muted">
+          Ideas come in the next update. Your note, photos, and links stay saved.
+        </p>
+      </div>
+    </main>
+  );
+}

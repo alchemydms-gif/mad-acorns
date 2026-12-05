@@ -631,8 +631,10 @@ test("the anon key cannot read workspace data or model config", async () => {
   const models = await anon.from("model_configs").select("model_id, note");
   const handles = await anon.from("handles").select("name, learned_summary");
   const screenshots = await anon.from("handle_example_screenshots").select("path");
+  const postInputs = await anon.from("post_inputs").select("note");
+  const inspirations = await anon.from("post_inspirations").select("link_url, path");
 
-  for (const result of [workspaces, generations, members, spend, models, handles, screenshots]) {
+  for (const result of [workspaces, generations, members, spend, models, handles, screenshots, postInputs, inspirations]) {
     expect(result.error).not.toBeNull();
     expect(JSON.stringify(result.data ?? [])).not.toContain(promptA);
     expect(JSON.stringify(result.data ?? [])).not.toContain(promptB);
@@ -1022,5 +1024,207 @@ test("another workspace cannot read, list, upload, or delete example screenshots
     if (createdIds.length > 0) {
       await admin.from("handle_example_screenshots").delete().in("id", createdIds);
     }
+  }
+});
+
+test("another workspace cannot read what's on your mind, its photos, or its links", async () => {
+  const admin = sessions.admin;
+  const memberA = sessions.memberA;
+  const ownerB = sessions.ownerB;
+  const appAdmin = sessions.appAdmin;
+  if (!admin || !memberA || !ownerB || !appAdmin) throw new Error("post input setup missing");
+
+  const bucket = "post-inspiration-images";
+  const note = "workspace-a private thought";
+  const secretLink = "https://secret.example/a-private-page";
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  const created = await admin
+    .from("post_inputs")
+    .insert({ workspace_id: sessions.workspaceA, note, status: "open" })
+    .select("id")
+    .single();
+  if (created.error || !created.data) throw new Error(created.error?.message ?? "post input");
+  const inputId = created.data.id as string;
+  const folder = `${sessions.workspaceA}/${inputId}`;
+  const path = `${folder}/kept.png`;
+  const storagePaths = [path];
+
+  try {
+    const info = await admin.storage.getBucket(bucket);
+    expect(info.data?.public).toBe(false);
+    expect(Number(info.data?.file_size_limit)).toBe(4 * 1024 * 1024);
+
+    const mine = await memberA.client.from("post_inputs").select("note").eq("id", inputId).single();
+    expect(mine.data?.note).toBe(note);
+    const hidden = await ownerB.client.from("post_inputs").select("note");
+    expect(hidden.data ?? []).toEqual([]);
+    expect(JSON.stringify(hidden.data ?? [])).not.toContain(note);
+    const adminRows = await appAdmin.client.from("post_inputs").select("note");
+    expect(adminRows.data ?? []).toEqual([]);
+
+    const smuggled = await memberA.client
+      .from("post_inputs")
+      .insert({ workspace_id: sessions.workspaceB, note: "stolen thought" })
+      .select("id");
+    expect(smuggled.error?.code).toBe("42501");
+    const edited = await ownerB.client.from("post_inputs").update({ note: "stolen" }).eq("id", inputId).select("id");
+    expect(edited.data ?? []).toEqual([]);
+    const removed = await ownerB.client.from("post_inputs").delete().eq("id", inputId).select("id");
+    expect(removed.data ?? []).toEqual([]);
+    const still = await admin.from("post_inputs").select("note").eq("id", inputId).single();
+    expect(still.data?.note).toBe(note);
+
+    const tooLong = await memberA.client
+      .from("post_inputs")
+      .update({ note: "a".repeat(2001) })
+      .eq("id", inputId)
+      .select("note");
+    expect(tooLong.error).not.toBeNull();
+
+    const linked = await memberA.client
+      .from("post_inspirations")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        post_input_id: inputId,
+        kind: "link",
+        link_url: secretLink,
+        link_readable: false,
+      })
+      .select("id, link_url")
+      .single();
+    expect(linked.error).toBeNull();
+    expect(linked.data?.link_url).toBe(secretLink);
+    const hiddenLinks = await ownerB.client.from("post_inspirations").select("link_url");
+    expect(hiddenLinks.data ?? []).toEqual([]);
+    expect(JSON.stringify(hiddenLinks.data ?? [])).not.toContain(secretLink);
+    const claimed = await memberA.client
+      .from("post_inspirations")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        post_input_id: inputId,
+        kind: "link",
+        link_url: "https://example.com/already-read",
+        link_readable: true,
+      })
+      .select("id");
+    expect(claimed.error).not.toBeNull();
+    const stolenLink = await ownerB.client
+      .from("post_inspirations")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        post_input_id: inputId,
+        kind: "link",
+        link_url: "https://example.com/stolen",
+      })
+      .select("id");
+    expect(stolenLink.error?.code).toBe("42501");
+
+    for (let i = 0; i < 7; i += 1) {
+      const extra = await memberA.client
+        .from("post_inspirations")
+        .insert({
+          workspace_id: sessions.workspaceA,
+          post_input_id: inputId,
+          kind: "link",
+          link_url: `https://example.com/p/${i}`,
+        })
+        .select("id");
+      expect(extra.error).toBeNull();
+    }
+    const overflow = await memberA.client
+      .from("post_inspirations")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        post_input_id: inputId,
+        kind: "link",
+        link_url: "https://example.com/p/overflow",
+      })
+      .select("id");
+    expect(overflow.error?.message ?? "").toContain("8 links");
+
+    const uploaded = await memberA.client.storage.from(bucket).upload(path, png, {
+      contentType: "image/png",
+      upsert: false,
+    });
+    expect(uploaded.error).toBeNull();
+    const shot = await memberA.client
+      .from("post_inspirations")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        post_input_id: inputId,
+        kind: "image",
+        path,
+        size_bytes: png.length,
+        content_type: "image/png",
+        file_name: "kept.png",
+      })
+      .select("id")
+      .single();
+    expect(shot.error).toBeNull();
+    const downloaded = await memberA.client.storage.from(bucket).download(path);
+    expect(downloaded.data?.size).toBe(png.length);
+    const hiddenFile = await ownerB.client.storage.from(bucket).download(path);
+    expect(hiddenFile.error).not.toBeNull();
+    const hiddenList = await ownerB.client.storage.from(bucket).list(folder);
+    expect(JSON.stringify(hiddenList.data ?? [])).not.toContain("kept.png");
+    const sneaky = await ownerB.client.storage.from(bucket).upload(`${folder}/sneak.png`, png, {
+      contentType: "image/png",
+      upsert: false,
+    });
+    expect(sneaky.error).not.toBeNull();
+    storagePaths.push(`${folder}/sneak.png`);
+    const gif = await memberA.client.storage.from(bucket).upload(`${folder}/note.gif`, png, {
+      contentType: "image/gif",
+      upsert: false,
+    });
+    expect(gif.error).not.toBeNull();
+    storagePaths.push(`${folder}/note.gif`);
+    const tooBig = await memberA.client.storage
+      .from(bucket)
+      .upload(`${folder}/big.png`, Buffer.alloc(4 * 1024 * 1024 + 1), { contentType: "image/png", upsert: false });
+    expect(tooBig.error).not.toBeNull();
+    storagePaths.push(`${folder}/big.png`);
+    const anonFile = await userClient().storage.from(bucket).download(path);
+    expect(anonFile.error).not.toBeNull();
+    const adminView = await appAdmin.client.storage.from(bucket).download(path);
+    expect(adminView.error).not.toBeNull();
+
+    for (let i = 0; i < 7; i += 1) {
+      const fileName = `extra-${i}.png`;
+      const extraPath = `${folder}/${fileName}`;
+      storagePaths.push(extraPath);
+      const extra = await memberA.client
+        .from("post_inspirations")
+        .insert({
+          workspace_id: sessions.workspaceA,
+          post_input_id: inputId,
+          kind: "image",
+          path: extraPath,
+          size_bytes: 1,
+          content_type: "image/png",
+          file_name: fileName,
+        })
+        .select("id");
+      expect(extra.error).toBeNull();
+    }
+    const extraPhoto = await memberA.client
+      .from("post_inspirations")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        post_input_id: inputId,
+        kind: "image",
+        path: `${folder}/overflow.png`,
+        size_bytes: 1,
+        content_type: "image/png",
+        file_name: "overflow.png",
+      })
+      .select("id");
+    expect(extraPhoto.error?.message ?? "").toContain("8 photos");
+  } finally {
+    await admin.storage.from(bucket).remove(storagePaths);
+    await admin.from("post_inputs").delete().eq("id", inputId);
   }
 });
