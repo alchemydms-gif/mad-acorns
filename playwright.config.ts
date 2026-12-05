@@ -16,6 +16,8 @@ export default defineConfig({
       ...process.env,
       // Browser tests never call OpenRouter. The dev server substitutes canned ideas.
       MAD_ACORNS_IDEAS_FIXTURE: "1",
+      // Browser tests never call OpenRouter. The dev server substitutes a canned brief.
+      MAD_ACORNS_SHAPE_FIXTURE: "1",
     },
   },
 });

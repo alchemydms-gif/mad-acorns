@@ -1,0 +1,525 @@
+// Writes the creative brief for the idea the person picked.
+// Suggest for me does not call a model. See the brief and Skip to the brief do.
+// That call uses the top text tier, the same tier as a fresh set of ideas.
+// The model fills blanks. Choices the person already made stay as they set them.
+// A reply that does not match the brief schema is tried once more, then stopped.
+
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { CostCeilingError, GatewayError, SpendCapError, generate, type GenerateRequest, type GenerateResult } from "@/lib/ai/gateway";
+import {
+  BriefSchemaError,
+  answersForSave,
+  displayLearnedStyle,
+  emptyAnswers,
+  isShapeStep,
+  keepKnownHandles,
+  mergeBrief,
+  parseCreativeBrief,
+  parseModelBrief,
+  parseStoredAnswers,
+  planMove,
+  type BriefHandle,
+  type BriefIdea,
+  type BriefInspiration,
+  type CreativeBrief,
+  type OwnPhoto,
+  type ShapeAnswers,
+  type ShapeStep,
+} from "@/lib/brief-schema";
+import {
+  BAD_REPLY_MESSAGE,
+  CAP_MESSAGE,
+  CAP_OFF_MESSAGE,
+  LOAD_MESSAGE,
+  MIGRATION_MESSAGE,
+  MODERATION_MESSAGE,
+  NO_IDEA_MESSAGE,
+  PROVIDER_MESSAGE,
+  SAVE_MESSAGE,
+  TOO_BIG_MESSAGE,
+} from "@/lib/brief-view";
+import { listHandles, type Handle } from "@/lib/handles";
+import {
+  INSPIRATION_BUCKET,
+  loadPostDraft,
+  openPostInput,
+  parsePhotoBytes,
+  parsePhotoContentType,
+  parsePhotoFileName,
+  type PhotoContentType,
+} from "@/lib/post-inputs";
+
+const PROMPT_MAX = 6000;
+const MODERATION =
+  /declined this prompt|content policy|content moderation|safety system|responsible[ _-]?ai|moderation[ _-]?blocked/i;
+
+export class BriefFlowError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "BriefFlowError";
+  }
+}
+
+export type PromptHandle = BriefHandle & { audience: string };
+
+export type BriefFacts = {
+  workspaceId: string;
+  userId: string;
+  idea: BriefIdea;
+  inspiration: BriefInspiration;
+  handles: PromptHandle[];
+};
+
+export type ShapeHandleChoice = {
+  id: string;
+  name: string;
+  platform: string;
+  defaultTones: string[];
+};
+
+export type ShapeScreenData = {
+  updatedAt: string;
+  step: ShapeStep | "saved";
+  version: number;
+  answers: ShapeAnswers;
+  idea: { id: string; title: string; hook: string };
+  handles: ShapeHandleChoice[];
+  brief: CreativeBrief | null;
+};
+
+type GenerateFn = (request: GenerateRequest) => Promise<GenerateResult>;
+
+type Working = {
+  id: string;
+  workspaceId: string;
+  postInputId: string;
+  postIdeaId: string;
+  step: ShapeStep | "saved";
+  version: number;
+  answers: ShapeAnswers;
+  updatedAt: string;
+};
+
+type PickedIdea = BriefIdea & { postInputId: string };
+
+export function briefErrorMessage(error: unknown, fallback = SAVE_MESSAGE): string {
+  if (error instanceof BriefFlowError || error instanceof BriefSchemaError) {
+    return error instanceof BriefSchemaError ? BAD_REPLY_MESSAGE : error.message;
+  }
+  if (error instanceof SpendCapError) {
+    return /monthly cap is \$0/.test(error.message) ? CAP_OFF_MESSAGE : CAP_MESSAGE;
+  }
+  if (error instanceof CostCeilingError) return TOO_BIG_MESSAGE;
+  if (error instanceof GatewayError && MODERATION.test(error.message)) return MODERATION_MESSAGE;
+  if (error instanceof GatewayError) return PROVIDER_MESSAGE;
+  const text = error instanceof Error ? error.message : "";
+  if (/post_briefs/i.test(text)) return MIGRATION_MESSAGE;
+  if (error instanceof Error && error.name === "PostInputError") return error.message;
+  return fallback;
+}
+
+export function buildBriefRequest(facts: BriefFacts, answers: ShapeAnswers, retry: boolean): GenerateRequest {
+  const handles = facts.handles.length
+    ? facts.handles
+        .map((handle) => {
+          const avoid = handle.wordsToAvoid.length ? ` Words to avoid: ${handle.wordsToAvoid.join(", ")}.` : "";
+          const audience = handle.audience ? ` Who it's for: ${handle.audience}.` : "";
+          return `- ${handle.name} on ${handle.platform}. Learned style: ${displayLearnedStyle(handle.learnedStyle)}.${avoid}${audience}`;
+        })
+        .join("\n")
+    : "No handle chosen yet.";
+  const items = facts.inspiration.items.length
+    ? facts.inspiration.items.map((item) => `${item.kind === "image" ? "Photo" : "Link"}: ${item.label}`).join("\n")
+    : "none";
+  const chosen = [
+    `Tones already chosen: ${answers.tonesTouched ? answers.tones.join(", ") || "(they cleared every tone)" : "(not chosen)"}`,
+    `Post type already chosen: ${answers.postType || "(not chosen)"}`,
+    `Look already chosen: ${answers.look || "(not chosen)"}`,
+    `Goal already chosen: ${answers.goal || "(not chosen)"}`,
+    `Takeaway already chosen: ${answers.takeaway || "(not chosen)"}`,
+    `Must-include already chosen: ${answers.mustInclude || "(not chosen)"}`,
+    `Call to action already chosen: ${answers.callToAction || "(not chosen)"}`,
+    `Timing already chosen: ${answers.timing || "(not chosen)"}`,
+  ].join("\n");
+  const body = [
+    "Fill the creative brief for one social post. Return JSON only, no markdown.",
+    '{"tones":[],"postType":"","look":"","goal":"","takeaway":"","mustInclude":"","callToAction":"","timing":""}',
+    "Copy a choice marked already chosen. Fill a blank from the idea and each handle's learned style.",
+    "tones: up to 8 short words. Use Funny, Irreverent, Sarcastic, Informative, Heartfelt, Inspiring, Nostalgic, Calm, Excited, Matter-of-fact, or one short custom word.",
+    "postType: Single image, Carousel, Text post, Quote or stat card, Story, Meme, Pin, or empty. Never Short video.",
+    "look: Photo-real, Illustration, 3D, Phone-camera style, Minimal type, Brand template, or empty.",
+    "goal: Get noticed, Start a conversation, Send people to a link, Sell or sign up, Build community, Share know-how, Just for fun, or empty.",
+    "takeaway, mustInclude, and timing: one short line or empty. callToAction: one short line or empty.",
+    "Do not use a handle's words to avoid. Do not invent a handle.",
+    `Idea: ${facts.idea.title}. Hook: ${facts.idea.hook}. Why: ${facts.idea.why}. Source: ${facts.idea.source}. Remix: ${facts.idea.remix || "none"}.`,
+    `Note: ${facts.inspiration.note.trim() || "(none)"}`,
+    `Handles:\n${handles}`,
+    chosen,
+    `Inspiration:\n${items}`,
+  ].join("\n");
+  const prefix = retry ? "Your previous reply was not valid JSON for the brief. Return only the JSON object.\n" : "";
+  return {
+    workspaceId: facts.workspaceId,
+    userId: facts.userId,
+    assetType: "text",
+    qualityTier: "best",
+    prompt: (prefix + body).slice(0, PROMPT_MAX),
+  };
+}
+
+export async function fillBrief(input: {
+  facts: BriefFacts;
+  answers: ShapeAnswers;
+  generateImpl?: GenerateFn;
+}): Promise<CreativeBrief> {
+  const call = input.generateImpl ?? generate;
+  const once = async (retry: boolean) => {
+    const result = await call(buildBriefRequest(input.facts, input.answers, retry));
+    try {
+      return parseModelBrief(result.reply);
+    } catch (error) {
+      if (error instanceof BriefSchemaError) throw new BriefFlowError(BAD_REPLY_MESSAGE);
+      throw error;
+    }
+  };
+  try {
+    const model = await once(false);
+    return mergeBrief({ ...input.facts, model, answers: input.answers });
+  } catch (error) {
+    if (!(error instanceof BriefFlowError)) throw error;
+  }
+  try {
+    const model = await once(true);
+    return mergeBrief({ ...input.facts, model, answers: input.answers });
+  } catch (error) {
+    if (error instanceof BriefFlowError) throw new BriefFlowError(BAD_REPLY_MESSAGE);
+    throw error;
+  }
+}
+
+function extensionFor(contentType: PhotoContentType): string {
+  if (contentType === "image/png") return "png";
+  if (contentType === "image/webp") return "webp";
+  return "jpg";
+}
+
+function scopeOf(working: Working) {
+  return { workspaceId: working.workspaceId, postInputId: working.postInputId };
+}
+
+async function pickedIdea(supabase: SupabaseClient, workspaceId: string, postInputId: string): Promise<PickedIdea | null> {
+  const { data, error } = await supabase
+    .from("post_ideas")
+    .select("id, title, hook, reason, source, remix, post_input_id")
+    .eq("workspace_id", workspaceId)
+    .eq("post_input_id", postInputId)
+    .eq("picked", true)
+    .maybeSingle();
+  if (error) throw new BriefFlowError(LOAD_MESSAGE);
+  if (!data) return null;
+  const id = typeof data.id === "string" ? data.id : "";
+  const title = typeof data.title === "string" ? data.title : "";
+  const hook = typeof data.hook === "string" ? data.hook : "";
+  if (!id || !title || !hook) return null;
+  return {
+    id,
+    title,
+    hook,
+    why: typeof data.reason === "string" ? data.reason : "",
+    source: typeof data.source === "string" ? data.source : "",
+    remix: typeof data.remix === "string" ? data.remix : "",
+    postInputId,
+  };
+}
+
+async function readWorking(supabase: SupabaseClient, workspaceId: string, postInputId: string): Promise<Working | null> {
+  const { data, error } = await supabase
+    .from("post_briefs")
+    .select("id, post_input_id, post_idea_id, step, version, answers, updated_at")
+    .eq("workspace_id", workspaceId)
+    .eq("post_input_id", postInputId)
+    .maybeSingle();
+  if (error) throw new BriefFlowError(/post_briefs/i.test(error.message) ? MIGRATION_MESSAGE : LOAD_MESSAGE);
+  if (!data) return null;
+  const id = typeof data.id === "string" ? data.id : "";
+  const postIdeaId = typeof data.post_idea_id === "string" ? data.post_idea_id : "";
+  const step = typeof data.step === "string" ? data.step : "";
+  if (!id || !postIdeaId || (!isShapeStep(step) && step !== "saved")) throw new BriefFlowError(LOAD_MESSAGE);
+  return {
+    id,
+    workspaceId,
+    postInputId,
+    postIdeaId,
+    step,
+    version: Number(data.version) || 0,
+    answers: parseStoredAnswers(data.answers, { workspaceId, postInputId }),
+    updatedAt: typeof data.updated_at === "string" ? data.updated_at : "",
+  };
+}
+
+async function ensureWorking(supabase: SupabaseClient, workspaceId: string, idea: PickedIdea): Promise<Working> {
+  const existing = await readWorking(supabase, workspaceId, idea.postInputId);
+  if (!existing) {
+    const inserted = await supabase
+      .from("post_briefs")
+      .insert({
+        workspace_id: workspaceId,
+        post_input_id: idea.postInputId,
+        post_idea_id: idea.id,
+        step: "handles",
+        version: 0,
+        answers: emptyAnswers(),
+      })
+      .select("id")
+      .single();
+    if (inserted.error || !inserted.data?.id) {
+      throw new BriefFlowError(/post_briefs/i.test(inserted.error?.message ?? "") ? MIGRATION_MESSAGE : SAVE_MESSAGE);
+    }
+  } else if (existing.postIdeaId !== idea.id) {
+    const reset = await supabase
+      .from("post_briefs")
+      .update({ post_idea_id: idea.id, step: "handles", answers: emptyAnswers() })
+      .eq("id", existing.id)
+      .eq("workspace_id", workspaceId)
+      .select("id");
+    if (reset.error || !Array.isArray(reset.data) || reset.data.length !== 1) throw new BriefFlowError(SAVE_MESSAGE);
+  }
+  const working = await readWorking(supabase, workspaceId, idea.postInputId);
+  if (!working) throw new BriefFlowError(SAVE_MESSAGE);
+  return working;
+}
+
+async function writeWorking(
+  supabase: SupabaseClient,
+  working: Working,
+  answers: ShapeAnswers,
+  step: ShapeStep | "saved",
+  postIdeaId = working.postIdeaId,
+): Promise<void> {
+  const saved = await supabase
+    .from("post_briefs")
+    .update({ answers, step, post_idea_id: postIdeaId })
+    .eq("id", working.id)
+    .eq("workspace_id", working.workspaceId)
+    .select("id");
+  if (saved.error || !Array.isArray(saved.data) || saved.data.length !== 1) throw new BriefFlowError(SAVE_MESSAGE);
+}
+
+async function latestBrief(supabase: SupabaseClient, working: Working): Promise<CreativeBrief | null> {
+  const { data, error } = await supabase
+    .from("post_brief_versions")
+    .select("body")
+    .eq("post_brief_id", working.id)
+    .eq("workspace_id", working.workspaceId)
+    .order("version", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (error) throw new BriefFlowError(LOAD_MESSAGE);
+  if (!data) return null;
+  return parseCreativeBrief(data.body);
+}
+
+function choice(handle: Handle): ShapeHandleChoice {
+  return {
+    id: handle.id,
+    name: handle.name,
+    platform: handle.platform,
+    defaultTones: [...handle.defaultTones],
+  };
+}
+
+export async function loadShapeScreen(supabase: SupabaseClient, workspaceId: string): Promise<ShapeScreenData | null> {
+  const open = await openPostInput(supabase, workspaceId);
+  if (!open) return null;
+  const idea = await pickedIdea(supabase, workspaceId, open.id);
+  if (!idea) return null;
+  const working = await ensureWorking(supabase, workspaceId, idea);
+  let handles: Handle[] = [];
+  try {
+    handles = await listHandles(supabase, workspaceId);
+  } catch {
+    handles = [];
+  }
+  const brief = working.step === "saved" ? await latestBrief(supabase, working) : null;
+  if (working.step === "saved" && !brief) throw new BriefFlowError(LOAD_MESSAGE);
+  return {
+    updatedAt: working.updatedAt,
+    step: working.step,
+    version: working.version,
+    answers: working.answers,
+    idea: { id: idea.id, title: idea.title, hook: idea.hook },
+    handles: handles.map(choice),
+    brief,
+  };
+}
+
+async function factsFor(
+  supabase: SupabaseClient,
+  workspaceId: string,
+  userId: string,
+  working: Working,
+  answers: ShapeAnswers,
+): Promise<BriefFacts> {
+  const idea = await pickedIdea(supabase, workspaceId, working.postInputId);
+  if (!idea || idea.id !== working.postIdeaId) throw new BriefFlowError(NO_IDEA_MESSAGE);
+  const draft = await loadPostDraft(supabase, workspaceId);
+  let handles: Handle[] = [];
+  try {
+    handles = await listHandles(supabase, workspaceId);
+  } catch {
+    handles = [];
+  }
+  const chosen = new Set(answers.handleIds);
+  const items: BriefInspiration["items"] = draft.items.map((item) =>
+    item.kind === "image" ? { kind: "image", label: item.fileName } : { kind: "link", label: item.label },
+  );
+  const inspiration: BriefInspiration = { note: draft.note, items };
+  return {
+    workspaceId,
+    userId,
+    idea,
+    inspiration,
+    handles: handles
+      .filter((handle) => chosen.has(handle.id))
+      .map((handle) => ({
+        id: handle.id,
+        name: handle.name,
+        platform: handle.platform,
+        learnedStyle: handle.learnedSummary,
+        wordsToAvoid: [...handle.wordsToAvoid],
+        audience: handle.audience,
+      })),
+  };
+}
+
+async function compileStored(
+  supabase: SupabaseClient,
+  workspaceId: string,
+  userId: string,
+  generateImpl?: GenerateFn,
+): Promise<void> {
+  const open = await openPostInput(supabase, workspaceId);
+  if (!open) throw new BriefFlowError(NO_IDEA_MESSAGE);
+  const working = await readWorking(supabase, workspaceId, open.id);
+  if (!working) throw new BriefFlowError(NO_IDEA_MESSAGE);
+  const facts = await factsFor(supabase, workspaceId, userId, working, working.answers);
+  const brief = await fillBrief({ facts, answers: working.answers, generateImpl });
+  const { data: latest, error: latestError } = await supabase
+    .from("post_brief_versions")
+    .select("version")
+    .eq("post_brief_id", working.id)
+    .order("version", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (latestError) throw new BriefFlowError(SAVE_MESSAGE);
+  const version = Math.max(working.version, Number(latest?.version) || 0) + 1;
+  const inserted = await supabase
+    .from("post_brief_versions")
+    .insert({
+      workspace_id: workspaceId,
+      post_brief_id: working.id,
+      post_input_id: working.postInputId,
+      post_idea_id: working.postIdeaId,
+      version,
+      body: brief,
+    })
+    .select("id")
+    .single();
+  if (inserted.error || !inserted.data?.id) throw new BriefFlowError(SAVE_MESSAGE);
+  const marked = await supabase
+    .from("post_briefs")
+    .update({ step: "saved", version, answers: { ...working.answers, ownPhoto: brief.ownPhoto ? working.answers.ownPhoto : null } })
+    .eq("id", working.id)
+    .eq("workspace_id", workspaceId)
+    .select("id");
+  if (marked.error || !Array.isArray(marked.data) || marked.data.length !== 1) throw new BriefFlowError(SAVE_MESSAGE);
+}
+
+async function currentWorking(supabase: SupabaseClient, workspaceId: string): Promise<{ working: Working; handles: Handle[] }> {
+  const open = await openPostInput(supabase, workspaceId);
+  if (!open) throw new BriefFlowError(NO_IDEA_MESSAGE);
+  const idea = await pickedIdea(supabase, workspaceId, open.id);
+  if (!idea) throw new BriefFlowError(NO_IDEA_MESSAGE);
+  const working = await ensureWorking(supabase, workspaceId, idea);
+  let handles: Handle[] = [];
+  try {
+    handles = await listHandles(supabase, workspaceId);
+  } catch {
+    handles = [];
+  }
+  return { working, handles };
+}
+
+async function replacePhoto(
+  supabase: SupabaseClient,
+  working: Working,
+  answers: ShapeAnswers,
+  photo: { bytes: Uint8Array; contentType: string; fileName: string },
+): Promise<ShapeAnswers> {
+  const contentType = parsePhotoContentType(photo.contentType);
+  const bytes = parsePhotoBytes(photo.bytes);
+  const fileName = parsePhotoFileName(photo.fileName);
+  const path = `${working.workspaceId}/${working.postInputId}/own-${crypto.randomUUID()}.${extensionFor(contentType)}`;
+  const uploaded = await supabase.storage.from(INSPIRATION_BUCKET).upload(path, bytes, { contentType, upsert: false });
+  if (uploaded.error) throw new BriefFlowError("Couldn't save that photo. Try again.");
+  const ownPhoto: OwnPhoto = { path, fileName, contentType };
+  return { ...answers, ownPhoto };
+}
+
+export async function applyShapeIntent(
+  supabase: SupabaseClient,
+  input: {
+    workspaceId: string;
+    userId: string;
+    intent: string;
+    rawAnswers: unknown;
+    photo?: { bytes: Uint8Array; contentType: string; fileName: string } | null;
+    generateImpl?: GenerateFn;
+  },
+): Promise<{ notice: string; redirectTo?: string }> {
+  const { working, handles } = await currentWorking(supabase, input.workspaceId);
+  const choices = handles.map(choice);
+  let answers = keepKnownHandles(answersForSave(input.rawAnswers, working.answers, scopeOf(working)), choices);
+  const step = working.step;
+
+  if (input.intent === "photo") {
+    if (!input.photo) throw new BriefFlowError("Choose an image first.");
+    const previous = answers.ownPhoto?.path ?? "";
+    answers = await replacePhoto(supabase, working, answers, input.photo);
+    try {
+      await writeWorking(supabase, working, answers, step === "saved" ? "details" : step);
+    } catch (error) {
+      if (answers.ownPhoto) await supabase.storage.from(INSPIRATION_BUCKET).remove([answers.ownPhoto.path]);
+      throw error;
+    }
+    if (previous && previous !== answers.ownPhoto?.path) {
+      await supabase.storage.from(INSPIRATION_BUCKET).remove([previous]);
+    }
+    return { notice: "" };
+  }
+  if (input.intent === "leave" || input.intent === "add-handle") {
+    await writeWorking(supabase, working, answers, step === "saved" ? "details" : step);
+    return { notice: "", redirectTo: input.intent === "leave" ? "/ideas" : "/handles" };
+  }
+  if (input.intent === "compile") {
+    await writeWorking(supabase, working, answers, step === "saved" ? "details" : step);
+    await compileStored(supabase, input.workspaceId, input.userId, input.generateImpl);
+    return { notice: "" };
+  }
+  if (input.intent === "next" || input.intent === "back" || input.intent === "suggest" || input.intent === "revise") {
+    const plan = planMove(step, answers, input.intent, choices);
+    if (plan.destination === "compile") {
+      await writeWorking(supabase, working, plan.answers, "details");
+      await compileStored(supabase, input.workspaceId, input.userId, input.generateImpl);
+      return { notice: "" };
+    }
+    if (plan.destination === "ideas") {
+      await writeWorking(supabase, working, plan.answers, step === "saved" ? "handles" : step);
+      return { notice: "", redirectTo: "/ideas" };
+    }
+    const next = plan.step === "saved" ? "details" : plan.step;
+    await writeWorking(supabase, working, plan.answers, next);
+    return { notice: plan.notice };
+  }
+  throw new BriefFlowError(SAVE_MESSAGE);
+}

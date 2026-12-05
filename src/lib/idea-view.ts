@@ -5,7 +5,6 @@ export const REMIX_MAX = 280;
 
 export const EMPTY_REMIX_MESSAGE = "Say what you would change first.";
 export const LONG_STEER_MESSAGE = `Keep that to ${STEER_MAX} characters or fewer.`;
-export const SHAPE_LATER_MESSAGE = "Shaping the post comes in the next update. This idea stays saved.";
 
 export type IdeaActionState = { error?: string };
 

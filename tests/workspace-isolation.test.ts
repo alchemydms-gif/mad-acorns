@@ -1308,3 +1308,114 @@ test("another workspace cannot read pitched ideas", async () => {
     await admin.from("post_inputs").delete().eq("id", inputId);
   }
 });
+
+test("another workspace cannot read a shaped brief", async () => {
+  const admin = sessions.admin;
+  const memberA = sessions.memberA;
+  const ownerB = sessions.ownerB;
+  const appAdmin = sessions.appAdmin;
+  if (!admin || !memberA || !ownerB || !appAdmin) throw new Error("brief setup missing");
+
+  const created = await admin
+    .from("post_inputs")
+    .insert({ workspace_id: sessions.workspaceA, note: "workspace-a private thought", status: "open" })
+    .select("id")
+    .single();
+  if (created.error || !created.data) throw new Error(created.error?.message ?? "post input");
+  const inputId = created.data.id as string;
+  const takeaway = "workspace-a private takeaway";
+
+  try {
+    const set = await memberA.client
+      .from("post_idea_sets")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        post_input_id: inputId,
+        mode: "shared",
+        steer: "",
+        notices: "",
+        image_count: 0,
+        link_count: 0,
+      })
+      .select("id")
+      .single();
+    expect(set.error).toBeNull();
+    const idea = await memberA.client
+      .from("post_ideas")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        post_input_id: inputId,
+        set_id: set.data?.id,
+        position: 1,
+        title: "workspace-a private idea",
+        hook: "A private hook.",
+        reason: "Because it is theirs.",
+        source: "From your note",
+        picked: true,
+      })
+      .select("id")
+      .single();
+    expect(idea.error).toBeNull();
+    const brief = await memberA.client
+      .from("post_briefs")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        post_input_id: inputId,
+        post_idea_id: idea.data?.id,
+        step: "handles",
+        version: 0,
+        answers: {},
+      })
+      .select("id")
+      .single();
+    expect(brief.error).toBeNull();
+    const version = await memberA.client
+      .from("post_brief_versions")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        post_brief_id: brief.data?.id,
+        post_input_id: inputId,
+        post_idea_id: idea.data?.id,
+        version: 1,
+        body: { takeaway },
+      })
+      .select("id")
+      .single();
+    expect(version.error).toBeNull();
+
+    const mine = await memberA.client.from("post_brief_versions").select("body").eq("id", version.data?.id).single();
+    expect(JSON.stringify(mine.data?.body)).toContain(takeaway);
+    const hidden = await ownerB.client.from("post_briefs").select("id");
+    expect(hidden.data ?? []).toEqual([]);
+    const hiddenVersions = await ownerB.client.from("post_brief_versions").select("body");
+    expect(hiddenVersions.data ?? []).toEqual([]);
+    expect(JSON.stringify(hiddenVersions.data ?? [])).not.toContain(takeaway);
+    const adminRows = await appAdmin.client.from("post_brief_versions").select("body");
+    expect(adminRows.data ?? []).toEqual([]);
+
+    const stolen = await ownerB.client
+      .from("post_briefs")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        post_input_id: inputId,
+        post_idea_id: idea.data?.id,
+        step: "tone",
+        answers: {},
+      })
+      .select("id");
+    expect(stolen.error?.code).toBe("42501");
+    const edited = await ownerB.client.from("post_briefs").update({ step: "tone" }).eq("id", brief.data?.id).select("id");
+    expect(edited.data ?? []).toEqual([]);
+    const changed = await ownerB.client
+      .from("post_brief_versions")
+      .update({ body: { takeaway: "stolen" } })
+      .eq("id", version.data?.id)
+      .select("id");
+    expect(changed.data ?? []).toEqual([]);
+    const still = await memberA.client.from("post_brief_versions").select("body").eq("id", version.data?.id).single();
+    expect(JSON.stringify(still.data?.body)).toContain(takeaway);
+    expect(JSON.stringify(still.data?.body)).not.toContain("stolen");
+  } finally {
+    await admin.from("post_inputs").delete().eq("id", inputId);
+  }
+});

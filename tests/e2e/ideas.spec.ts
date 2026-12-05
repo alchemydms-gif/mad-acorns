@@ -9,7 +9,7 @@ test("a signed-out visit to ideas returns to sign in", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
 });
 
-test("idea buttons pitch five ideas and keep the next step for later", async ({ page }) => {
+test("idea buttons pitch five ideas and Use this opens shaping", async ({ page }) => {
   test.setTimeout(120_000);
   mkdirSync(artifacts, { recursive: true });
   const stamp = Date.now();
@@ -39,8 +39,9 @@ test("idea buttons pitch five ideas and keep the next step for later", async ({ 
   await page.setViewportSize({ width: 1280, height: 800 });
 
   await page.getByRole("button", { name: "Use this" }).first().click();
-  await expect(page.getByText("Shaping the post comes in the next update. This idea stays saved.")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Shape the post" })).toBeDisabled();
+  await expect(page.getByRole("heading", { name: "Which accounts is this for?" })).toBeVisible();
+  await page.getByRole("button", { name: "Change" }).click();
+  await expect(page.getByRole("heading", { name: "A few ideas to get you going" })).toBeVisible();
 
   const first = page.getByRole("article").first();
   await first.getByRole("button", { name: "Remix", exact: true }).click();

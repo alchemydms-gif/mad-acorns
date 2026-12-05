@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { BriefFlowError, loadShapeScreen } from "@/lib/brief-shape";
 import {
   CAP_MESSAGE,
   MODERATION_MESSAGE,
@@ -217,6 +218,7 @@ function actionError(error: unknown): IdeaActionState {
 function refresh() {
   revalidatePath("/");
   revalidatePath("/ideas");
+  revalidatePath("/shape");
 }
 
 export async function startIdeasAction(
@@ -333,7 +335,10 @@ export async function pickIdeaAction(formData: FormData): Promise<IdeaActionStat
   if (!access.workspaceId) return { error: "Unknown workspace." };
   try {
     await pickIdea(access.supabase, access.workspaceId, String(formData.get("ideaId") ?? ""));
+    const screen = await loadShapeScreen(access.supabase, access.workspaceId);
+    if (!screen) return { error: "Couldn't save that. Try again." };
   } catch (error) {
+    if (error instanceof BriefFlowError) return { error: error.message };
     return actionError(error);
   }
   refresh();
