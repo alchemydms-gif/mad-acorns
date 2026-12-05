@@ -26,6 +26,7 @@ test("a family member cannot see Admin, open it, or call the route", async ({ pa
   await page.goto("/admin");
   await expect(page.getByRole("heading", { name: "Not allowed" })).toBeVisible();
   await expect(page.getByText("This page is only for the app admin.")).toBeVisible();
+  await expect(page.getByText("Make the post picture tier")).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Try a generation" })).toHaveCount(0);
 
   const refused = await page.evaluate(async () => {
@@ -69,6 +70,9 @@ test("the app admin can open Try a generation and see a mocked result", async ({
   await expect(page.getByText("Only you see this.")).toBeVisible();
   await expect(page.getByRole("link", { name: /^Admin/ })).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("heading", { name: "Try a generation" })).toBeVisible();
+  await expect(page.getByRole("group", { name: "Make the post picture tier" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Best" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: "Standard" })).toHaveAttribute("aria-pressed", "false");
 
   await page.route("**/api/generate", async (route) => {
     const body = route.request().postDataJSON() as {

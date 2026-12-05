@@ -97,7 +97,7 @@ test("a caption reply keeps the text, the tags, and the alt text", () => {
   expect(file?.bytes[0]).toBe(0x89);
 });
 
-test("caption and picture requests use the priced rows and the stored prompts", () => {
+test("caption and picture requests use the priced rows and the stored prompts", async () => {
   const source = readFileSync(join(import.meta.dirname, "make-post.ts"), "utf8");
   expect(source).not.toMatch(/claude|gpt-image|flux|mai-image/i);
   expect(source).toContain("CAPTION_COST_ROW");
@@ -114,6 +114,22 @@ test("caption and picture requests use the priced rows and the stored prompts", 
   expect(caption.prompt).toContain('{"caption":""');
   const image = buildImageRequest({ brief: one, workspaceId, userId });
   expect(image).toMatchObject({ assetType: "image", qualityTier: "best" });
+  const standard = buildImageRequest({ brief: one, workspaceId, userId, pictureTier: "standard" });
+  expect(standard).toMatchObject({ assetType: "image", qualityTier: "standard" });
+  const sent: GenerateRequest[] = [];
+  await makePost({
+    brief: one,
+    workspaceId,
+    userId,
+    pictureTier: "standard",
+    generateImpl: async (request) => {
+      sent.push(request);
+      return request.assetType === "image" ? reply("Image ready.", [PNG]) : reply(captionJson);
+    },
+    onCaption: async () => undefined,
+    onImage: async () => undefined,
+  });
+  expect(sent.map((request) => `${request.assetType}/${request.qualityTier}`)).toEqual(["text/best", "image/standard"]);
   expect(image.prompt).toContain("Aspect ratio: Instagram 4:5");
   expect(image.prompt).toContain("glass jar of red sauce");
 });

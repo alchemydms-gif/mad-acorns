@@ -1,8 +1,9 @@
 // Edits to a saved brief. A change is stored as a new version.
 // This module does not write to the database and does not call a model.
 // One version is one caption per handle, plus one image.
-// Captions use the top text row. The image uses the top image row.
-// Maximum = versions × (handles × top text ceiling + one top image ceiling).
+// Captions use the top text row. The picture uses the tier on Admin.
+// That tier is best unless an app admin switches it to standard.
+// Maximum = versions × (handles × top text ceiling + one picture ceiling).
 // A small rewrite of the picture prompt is not part of that maximum.
 
 import {

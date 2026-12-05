@@ -16,6 +16,7 @@ import {
   type MadeImage,
   type StoredPiece,
 } from "@/lib/make-post";
+import { readPictureTier } from "@/lib/picture-tier";
 import {
   draftProgress,
   NO_BRIEF_MESSAGE,
@@ -465,6 +466,7 @@ export async function makeCurrentPost(
       workspaceId: input.workspaceId,
       userId: input.userId,
       existing,
+      pictureTier: await readPictureTier(supabase),
       generateImpl: input.generateImpl,
       onCaption: async (caption) => {
         await persistCaption(supabase, located, caption);

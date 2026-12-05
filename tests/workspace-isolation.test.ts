@@ -1708,3 +1708,35 @@ test("another workspace cannot read a generated draft or its picture", async () 
     await admin.from("post_inputs").delete().eq("id", inputId);
   }
 });
+
+test("only an app admin can change the picture tier, and members can read it", async () => {
+  const memberA = sessions.memberA;
+  const appAdmin = sessions.appAdmin;
+  if (!memberA || !appAdmin) throw new Error("picture tier setup missing");
+
+  const key = "make_post_image_tier";
+  try {
+    const seen = await memberA.client.from("app_settings").select("value").eq("key", key).single();
+    expect(seen.error).toBeNull();
+    expect(seen.data?.value).toBe("best");
+
+    const blocked = await memberA.client.from("app_settings").update({ value: "standard" }).eq("key", key).select("value");
+    expect(blocked.data ?? []).toEqual([]);
+    const unchanged = await memberA.client.from("app_settings").select("value").eq("key", key).single();
+    expect(unchanged.data?.value).toBe("best");
+
+    const inserted = await memberA.client.from("app_settings").insert({ key: "other", value: "best" }).select("key");
+    expect(inserted.error).not.toBeNull();
+
+    const saved = await appAdmin.client.from("app_settings").update({ value: "standard" }).eq("key", key).select("value").single();
+    expect(saved.error).toBeNull();
+    expect(saved.data?.value).toBe("standard");
+    const memberSees = await memberA.client.from("app_settings").select("value").eq("key", key).single();
+    expect(memberSees.data?.value).toBe("standard");
+
+    const anon = await userClient().from("app_settings").select("value");
+    expect(anon.data ?? []).toEqual([]);
+  } finally {
+    await appAdmin.client.from("app_settings").update({ value: "best" }).eq("key", key);
+  }
+});

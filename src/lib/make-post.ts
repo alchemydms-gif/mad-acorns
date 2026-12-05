@@ -15,6 +15,7 @@ import {
   type GenerateResult,
 } from "@/lib/ai/gateway";
 import { CAPTION_COST_ROW, IMAGE_COST_ROW } from "@/lib/brief-edit";
+import { type PictureTier } from "@/lib/picture-tier";
 import { VARIATIONS_MAX, VARIATIONS_MIN, type CreativeBrief } from "@/lib/brief-schema";
 import { PICK_HANDLE_MESSAGE, POST_CAP_MESSAGE } from "@/lib/brief-view";
 import { composeImagePrompt } from "@/lib/platform-norms";
@@ -131,12 +132,13 @@ export function buildImageRequest(input: {
   brief: CreativeBrief;
   workspaceId: string;
   userId: string;
+  pictureTier?: PictureTier;
 }): GenerateRequest {
   return {
     workspaceId: input.workspaceId,
     userId: input.userId,
     assetType: IMAGE_COST_ROW.assetType,
-    qualityTier: IMAGE_COST_ROW.qualityTier,
+    qualityTier: input.pictureTier === "standard" ? "standard" : IMAGE_COST_ROW.qualityTier,
     prompt: composeImagePrompt(input.brief.imagePrompt, input.brief.handles, input.brief.postType),
   };
 }
@@ -325,6 +327,7 @@ export async function makePost(input: {
   workspaceId: string;
   userId: string;
   existing?: readonly StoredPiece[];
+  pictureTier?: PictureTier;
   generateImpl?: GenerateFn;
   fetchImpl?: typeof fetch;
   onCaption: (caption: MadeCaption) => Promise<void>;
@@ -335,7 +338,8 @@ export async function makePost(input: {
   const call = input.generateImpl ?? ((request: GenerateRequest) => generate(request));
   const fetchImpl = input.fetchImpl ?? fetch;
   if (brief.handles.length === 0) return { error: PICK_HANDLE_MESSAGE, complete: false };
-  const picture = buildImageRequest({ brief, workspaceId: input.workspaceId, userId: input.userId }).prompt;
+  const pictureRequest = { brief, workspaceId: input.workspaceId, userId: input.userId, pictureTier: input.pictureTier };
+  const picture = buildImageRequest(pictureRequest).prompt;
   if (!picture) return { error: NO_IMAGE_PROMPT_MESSAGE, complete: false };
 
   const versions = versionsOf(brief.variations);
@@ -375,7 +379,7 @@ export async function makePost(input: {
     if (stored?.hasImage) continue;
     let file: ImageFile | null = null;
     try {
-      const result = await call(buildImageRequest({ brief, workspaceId: input.workspaceId, userId: input.userId }));
+      const result = await call(buildImageRequest(pictureRequest));
       warning = remembered(warning, result);
       const src = result.images?.[0] ?? "";
       file = src ? await imageFileFromSrc(src, fetchImpl) : null;

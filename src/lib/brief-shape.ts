@@ -9,6 +9,7 @@ import { CostCeilingError, GatewayError, SpendCapError, generate, type GenerateR
 import { imagePromptForSavedEdit } from "@/lib/image-prompt";
 import { composeImagePrompt } from "@/lib/platform-norms";
 import { getModel } from "@/lib/ai/models";
+import { readPictureTier } from "@/lib/picture-tier";
 import {
   CAPTION_COST_ROW,
   IMAGE_COST_ROW,
@@ -496,7 +497,8 @@ export async function loadPostEstimate(
 ): Promise<PostEstimate | null> {
   try {
     const caption = await getModel(supabase, CAPTION_COST_ROW.assetType, CAPTION_COST_ROW.qualityTier);
-    const image = await getModel(supabase, IMAGE_COST_ROW.assetType, IMAGE_COST_ROW.qualityTier);
+    const pictureTier = await readPictureTier(supabase);
+    const image = await getModel(supabase, IMAGE_COST_ROW.assetType, pictureTier);
     return estimatePostCost({ captionUsd: caption.maxCostUsd, imageUsd: image.maxCostUsd }, variations, handleCount);
   } catch {
     return null;
