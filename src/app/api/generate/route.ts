@@ -8,6 +8,7 @@ import {
   type QualityTier,
 } from "@/lib/ai/models";
 import { createClient } from "@/lib/supabase/server";
+import { viewerIsAdmin } from "@/lib/workspaces";
 
 const MAX_PROMPT_LENGTH = 1000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -38,6 +39,10 @@ export async function POST(request: Request) {
   const supabase = await createClient();
   const { data } = await supabase.auth.getUser();
   if (!data.user) return Response.json({ ok: false, error: "Sign in first." }, { status: 401 });
+  // This route is the Admin test form. The monthly cap still runs inside generate().
+  if (!(await viewerIsAdmin(supabase))) {
+    return Response.json({ ok: false, error: "Only the app admin can try a generation." }, { status: 403 });
+  }
 
   let payload: unknown;
   try {

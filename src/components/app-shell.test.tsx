@@ -9,7 +9,7 @@ const workspace = {
   capUsd: 20,
 };
 
-test("Handles opens its screen and the other sections stay inert", () => {
+test("Handles opens its screen and History and Settings stay inert", () => {
   const html = renderToStaticMarkup(
     <AppShell workspace={workspace} workspaceCount={1} isAdmin current="handles" />,
   );
@@ -17,11 +17,27 @@ test("Handles opens its screen and the other sections stay inert", () => {
   expect(html).toContain('aria-current="page"');
   expect(html).toContain(">Handles<");
   expect(html).toContain('href="/"');
+  expect(html).toContain('href="/admin"');
   expect(html).toContain("disabled");
   expect(html).toContain(">History<");
   expect(html).toContain(">Settings<");
   expect(html).toContain("Dave only");
   expect(html).not.toContain('href="/history"');
   expect(html).not.toContain('href="/settings"');
-  expect(html).not.toContain('href="/admin"');
+});
+
+test("Admin opens its page for the app admin and is missing for everyone else", () => {
+  const admin = renderToStaticMarkup(
+    <AppShell workspace={workspace} workspaceCount={1} isAdmin current="admin" />,
+  );
+  expect(admin).toContain('href="/admin"');
+  expect(admin).toContain('aria-current="page"');
+  expect(admin).toContain("Dave only");
+
+  const member = renderToStaticMarkup(
+    <AppShell workspace={workspace} workspaceCount={1} isAdmin={false} current="home" />,
+  );
+  expect(member).not.toContain('href="/admin"');
+  expect(member).not.toContain("Dave only");
+  expect(member).not.toContain(">Admin");
 });
