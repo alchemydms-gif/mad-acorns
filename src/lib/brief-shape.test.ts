@@ -9,7 +9,15 @@ import {
   PROVIDER_MESSAGE,
   SAVE_MESSAGE,
 } from "@/lib/brief-view";
-import { BriefFlowError, briefErrorMessage, buildBriefRequest, fillBrief, persistEditedBrief, type BriefFacts } from "@/lib/brief-shape";
+import {
+  BriefFlowError,
+  briefErrorMessage,
+  buildBriefRequest,
+  fillBrief,
+  loadTypicalPerVersion,
+  persistEditedBrief,
+  type BriefFacts,
+} from "@/lib/brief-shape";
 
 const workspaceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const userId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -277,3 +285,93 @@ function memory(state: {
     },
   } as unknown as SupabaseClient;
 }
+
+test("the typical price reads this workspace's log and hides until both kinds have three calls", async () => {
+  const seen: string[] = [];
+  const rows = [
+    { cost_usd: "0.010000", image_count: null, refused: false },
+    { cost_usd: "0.020000", image_count: null, refused: false },
+    { cost_usd: "0.030000", image_count: null, refused: false },
+    { cost_usd: "0.040000", image_count: 1, refused: false },
+    { cost_usd: "0.050000", image_count: 1, refused: false },
+    { cost_usd: "0.060000", image_count: 1, refused: false },
+  ];
+  const client = {
+    from(table: string) {
+      seen.push(table);
+      const builder = {
+        select() {
+          return builder;
+        },
+        eq(column: string, value: string) {
+          seen.push(`${column}=${value}`);
+          return builder;
+        },
+        gte(column: string) {
+          seen.push(column);
+          return builder;
+        },
+        order() {
+          return builder;
+        },
+        limit(count: number) {
+          seen.push(`limit:${count}`);
+          return Promise.resolve({ data: rows, error: null });
+        },
+      };
+      return builder;
+    },
+  } as unknown as SupabaseClient;
+  await expect(loadTypicalPerVersion(client, workspaceId, new Date("2026-12-05T00:00:00.000Z"))).resolves.toBe(0.07);
+  expect(seen).toContain("generations");
+  expect(seen).toContain(`workspace_id=${workspaceId}`);
+  expect(seen).toContain("limit:200");
+
+  const short = {
+    from() {
+      const builder = {
+        select() {
+          return builder;
+        },
+        eq() {
+          return builder;
+        },
+        gte() {
+          return builder;
+        },
+        order() {
+          return builder;
+        },
+        limit() {
+          return Promise.resolve({ data: rows.slice(0, 4), error: null });
+        },
+      };
+      return builder;
+    },
+  } as unknown as SupabaseClient;
+  await expect(loadTypicalPerVersion(short, workspaceId)).resolves.toBeNull();
+
+  const failed = {
+    from() {
+      const builder = {
+        select() {
+          return builder;
+        },
+        eq() {
+          return builder;
+        },
+        gte() {
+          return builder;
+        },
+        order() {
+          return builder;
+        },
+        limit() {
+          return Promise.resolve({ data: null, error: { message: "no" } });
+        },
+      };
+      return builder;
+    },
+  } as unknown as SupabaseClient;
+  await expect(loadTypicalPerVersion(failed, workspaceId)).resolves.toBeNull();
+});

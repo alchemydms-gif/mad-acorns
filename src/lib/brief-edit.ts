@@ -24,6 +24,7 @@ import {
   type CreativeBrief,
   type ShapeAnswers,
 } from "@/lib/brief-schema";
+import { formatUsd } from "@/lib/workspace-choice";
 import {
   CTA_LONG_MESSAGE,
   GOAL_MESSAGE,
@@ -95,6 +96,46 @@ export function costSentence(variations: number, handleCount: number): string {
   const versions = `${variations} version${variations === 1 ? "" : "s"}`;
   const handles = `${handleCount} handle${handleCount === 1 ? "" : "s"}`;
   return `${versions} × (caption + 1 image), sized for ${handles}.`;
+}
+
+// The big number is a ceiling: the most one caption plus one image can cost,
+// times the number of versions. One version says "per version". More than one
+// version shows the total ceiling for all of them.
+export function ceilingHeading(estimate: PostEstimate): string {
+  const amount = formatUsd(estimate.totalUsd);
+  if (micros(estimate.totalUsd) === micros(estimate.perVersionUsd)) return `Up to ${amount} per version`;
+  return `Up to ${amount}`;
+}
+
+// How many logged calls of each kind are needed before a typical price is shown.
+export const TYPICAL_MIN_EACH = 3;
+// The page looks at this many of the workspace's newest logged calls.
+export const TYPICAL_SAMPLE_MAX = 200;
+// Calls older than this are left out of the typical price.
+export const TYPICAL_WINDOW_DAYS = 30;
+
+export type LoggedCall = {
+  costUsd: number;
+  // Null is a text call. A number is an image call, including zero when the
+  // image model returned no picture. That matches how the gateway logs them.
+  imageCount: number | null;
+  refused?: boolean;
+};
+
+// Average recent text cost plus average recent image cost: one caption and one
+// image, which is one version. Returns null until both kinds have enough calls.
+// Refused calls are left out. The caller already limited the list to the window.
+export function typicalPerVersionUsd(calls: readonly LoggedCall[]): number | null {
+  const kept = calls.filter((call) => call.refused !== true && money(call.costUsd));
+  const text = kept.filter((call) => call.imageCount === null).map((call) => micros(call.costUsd));
+  const images = kept.filter((call) => typeof call.imageCount === "number").map((call) => micros(call.costUsd));
+  if (text.length < TYPICAL_MIN_EACH || images.length < TYPICAL_MIN_EACH) return null;
+  const average = (values: number[]) => Math.round(values.reduce((sum, value) => sum + value, 0) / values.length);
+  return (average(text) + average(images)) / 1_000_000;
+}
+
+export function typicalLine(perVersionUsd: number): string {
+  return `Typically about ${formatUsd(perVersionUsd)} per version`;
 }
 
 export function compileBriefPrompt(workspaceName: string, brief: CreativeBrief): string {

@@ -43,7 +43,7 @@ const brief: CreativeBrief = {
   variations: 2,
 };
 
-function htmlFor(handles = brief.handles, capUsd = 0) {
+function htmlFor(handles = brief.handles, capUsd = 0, typicalPerVersionUsd: number | null = null) {
   return renderToStaticMarkup(
     <BriefScreen
       workspaceId={workspaceId}
@@ -56,6 +56,7 @@ function htmlFor(handles = brief.handles, capUsd = 0) {
       answers={{ ...emptyAnswers(), variations: 2, handleIds: handles.map((handle) => handle.id) }}
       handles={[{ id: handleId, name: "@dave.grows", platform: "Instagram", defaultTones: ["Funny"] }]}
       estimate={{ perVersionUsd: 0.3324, totalUsd: 0.6648 }}
+      typicalPerVersionUsd={typicalPerVersionUsd}
     />,
   );
 }
@@ -82,7 +83,9 @@ test("the brief screen shows every field, the live cost, and a later make button
   expect(html).toContain(">2<");
   expect(html).toContain("See the prompt (read-only)");
   expect(html).toContain("never use: #blessed");
-  expect(html).toContain("about $0.66");
+  expect(html).toContain("Maximum cost");
+  expect(html).toContain("Up to $0.66");
+  expect(html).not.toContain("Typically about");
   expect(html).toContain("2 versions × (caption + 1 image), sized for 1 handle.");
   expect(html).toContain("Dave&#x27;s key");
   expect(html).toContain("Make the posts");
@@ -98,4 +101,5 @@ test("no handles asks for one, and room under the cap does not warn", () => {
   const under = htmlFor(brief.handles, 20);
   expect(under).not.toContain(POST_CAP_MESSAGE);
   expect(under).toContain("$20.00 left");
+  expect(htmlFor(brief.handles, 0, 0.04)).toContain("Typically about $0.04 per version");
 });

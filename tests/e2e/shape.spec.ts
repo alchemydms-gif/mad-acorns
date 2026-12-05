@@ -95,7 +95,8 @@ test("use this walks the five screens and saves a brief", async ({ page }) => {
   await expect(page.getByRole("paragraph").filter({ hasText: /^kitchen\.png$/ })).toBeVisible();
   await expect(page.getByRole("paragraph").filter({ hasText: /^2$/ })).toBeVisible();
   await expect(page.getByText("Nothing learned yet. Uses a plain, friendly style.")).toBeVisible();
-  await expect(page.getByText("about $0.66")).toBeVisible();
+  await expect(page.getByText("Up to $0.66")).toBeVisible();
+  await expect(page.getByText("Typically about")).toHaveCount(0);
   await expect(page.getByText("2 versions × (caption + 1 image), sized for 1 handle.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Make the posts" })).toBeDisabled();
   await expect(page.getByText("Later").first()).toBeVisible();
@@ -174,7 +175,8 @@ test("the brief can be edited into a new version, and a bad edit is kept off the
 
   await expect(page.getByRole("heading", { name: "Check the brief" })).toBeVisible();
   await expect(page.getByText("Words to avoid: #blessed")).toBeVisible();
-  await expect(page.getByText("about $0.33")).toBeVisible();
+  await expect(page.getByText("Up to $0.33 per version")).toBeVisible();
+  await expect(page.getByText("Typically about")).toHaveCount(0);
   await expect(page.getByText("1 version × (caption + 1 image), sized for 1 handle.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Make the post" })).toBeDisabled();
   await page.getByText("See the prompt (read-only)").click();

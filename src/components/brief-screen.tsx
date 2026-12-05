@@ -4,9 +4,11 @@ import { useRef, useState, useTransition, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { briefEditAction, shapeAction } from "@/app/shape/actions";
 import {
+  ceilingHeading,
   compileBriefPrompt,
   costSentence,
   overMonthlyBudget,
+  typicalLine,
   type PostEstimate,
 } from "@/lib/brief-edit";
 import {
@@ -71,6 +73,7 @@ export function BriefScreen({
   answers,
   handles,
   estimate,
+  typicalPerVersionUsd,
 }: {
   workspaceId: string;
   workspaceName: string;
@@ -82,6 +85,7 @@ export function BriefScreen({
   answers: ShapeAnswers;
   handles: readonly HandleChoice[];
   estimate: PostEstimate | null;
+  typicalPerVersionUsd: number | null;
 }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -115,6 +119,7 @@ export function BriefScreen({
         answers={answers}
         handles={handles}
         estimate={estimate}
+        typicalPerVersionUsd={typicalPerVersionUsd}
         onDone={onDone}
       />
     </main>
@@ -130,6 +135,7 @@ function Editor({
   answers,
   handles,
   estimate,
+  typicalPerVersionUsd,
   onDone,
 }: {
   workspaceId: string;
@@ -140,6 +146,7 @@ function Editor({
   answers: ShapeAnswers;
   handles: readonly HandleChoice[];
   estimate: PostEstimate | null;
+  typicalPerVersionUsd: number | null;
   onDone: (result: ShapeActionResult) => void;
 }) {
   const router = useRouter();
@@ -467,12 +474,13 @@ function Editor({
         </details>
       </div>
       <aside className="rounded-[14px] bg-panel p-5">
-        <p className="text-sm text-muted">Estimated cost</p>
+        <p className="text-sm text-muted">Maximum cost</p>
         {estimate ? (
-          <p className="mt-2 font-display text-[40px] leading-none font-semibold text-acorn">about {formatUsd(estimate.totalUsd)}</p>
+          <p className="mt-2 font-display text-[32px] leading-none font-semibold text-acorn">{ceilingHeading(estimate)}</p>
         ) : (
           <p className="mt-2 text-sm">{COST_UNAVAILABLE_MESSAGE}</p>
         )}
+        {typicalPerVersionUsd !== null ? <p className="mt-2 text-sm">{typicalLine(typicalPerVersionUsd)}</p> : null}
         <p className="mt-2 mb-4 text-sm">{costSentence(brief.variations, brief.handles.length)}</p>
         <p className="mb-2 text-sm">
           Paid by: <b>Dave&apos;s key</b>

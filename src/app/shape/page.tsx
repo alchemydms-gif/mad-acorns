@@ -7,7 +7,7 @@ import { signOut } from "@/app/sign-in/actions";
 import { AppShell } from "@/components/app-shell";
 import { BriefScreen } from "@/components/brief-screen";
 import { ShapeScreen } from "@/components/shape-screen";
-import { briefErrorMessage, loadPostEstimate, loadShapeScreen } from "@/lib/brief-shape";
+import { briefErrorMessage, loadPostEstimate, loadShapeScreen, loadTypicalPerVersion } from "@/lib/brief-shape";
 import { LOAD_MESSAGE, NO_IDEA_MESSAGE } from "@/lib/brief-view";
 import { createClient } from "@/lib/supabase/server";
 import { parseWorkspaceId, routeAfterSignIn, WORKSPACE_COOKIE } from "@/lib/workspace-choice";
@@ -91,6 +91,7 @@ async function ShapeGate() {
 
   if (screen.step === "saved" && screen.brief) {
     const estimate = await loadPostEstimate(supabase, screen.brief.variations);
+    const typicalPerVersionUsd = await loadTypicalPerVersion(supabase, current.id);
     return (
       <>
         {shell}
@@ -105,6 +106,7 @@ async function ShapeGate() {
           answers={screen.answers}
           handles={screen.handles}
           estimate={estimate}
+          typicalPerVersionUsd={typicalPerVersionUsd}
         />
       </>
     );
