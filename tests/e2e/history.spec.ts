@@ -59,6 +59,9 @@ test("history lists this post newest first, with the brief, the model, the cost,
   await expect(open.getByText("Wear gloves when you bottle the hot sauce.", { exact: true })).toBeVisible();
   await expect(open.getByText("Follow this brief:")).toBeVisible();
   await expect(open.getByText("This page only reads what was already made.")).toBeVisible();
+  await expect(open.getByText("Logged total")).toBeVisible();
+  await expect(open.getByText(/OpenRouter id gen-txt/)).toBeVisible();
+  await expect(open.getByText(/OpenRouter id gen-img/)).toBeVisible();
   await expect(page.getByRole("banner").getByText("$0.06 of $5.00").first()).toBeVisible();
   const picture = page.getByRole("img", { name: "A jar of red sauce on a wooden table." });
   await expect(picture).toBeVisible();

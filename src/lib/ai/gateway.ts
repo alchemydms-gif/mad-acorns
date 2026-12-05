@@ -7,8 +7,18 @@
 // ceiling and refuses before the call when that amount would exceed the row
 // or the monthly cap. Image draft stores 25 percent above its published price.
 // Image standard and best store a temporary flat ceiling until a measured
-// call replaces it. A charge above the ceiling is still logged.
-// A paid call retries the generations insert. If that still fails, the cost is
+// call replaces it. The cap check still reserves that estimate. It does not
+// reserve the measured charge, which is only known after the call.
+// cost_usd is the charge OpenRouter reports in usage.cost. If that field is
+// missing, one lookup of /api/v1/generation by the returned gen- id supplies
+// total_cost. If both are missing, cost_usd is the estimate already reserved
+// and cost_is_actual is false, so the screen does not call it exact.
+// ceiling_usd keeps the model ceiling beside that number. The OpenRouter
+// generation id is stored so a row can be matched to the Activity page.
+// A charge above the ceiling is still logged.
+// A paid call retries the generations insert. If the new cost columns are not
+// in the database yet, the insert is retried without them so the cap still
+// counts the call. If that still fails, the cost is
 // written to the server log as generation_cost_unlogged and the caller is told.
 // An image moderation refusal tries the row's fallback tier once, using that
 // row's own settings and ceiling. A refusal is HTTP 200, 400, 403, or 422
@@ -24,6 +34,8 @@ import { getModel, type AssetType, type ModelChoice, type QualityTier } from "./
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 const OPENROUTER_IMAGES_URL = "https://openrouter.ai/api/v1/images";
+const OPENROUTER_GENERATION_URL = "https://openrouter.ai/api/v1/generation";
+const PROVIDER_GENERATION_ID = /^gen-[0-9A-Za-z-]{1,120}$/;
 // Qualities other models may send. GPT Image is limited to "high" below.
 // "max" is never sent.
 const IMAGE_QUALITIES = new Set(["low", "medium", "high", "xhigh"]);
@@ -80,6 +92,17 @@ export type GenerateRequest = {
   images?: readonly GenerateImageInput[];
 };
 
+export type ChargedRefusal = {
+  generationId: string;
+  modelId: string;
+  costUsd: number;
+  costLogged?: false;
+  providerGenerationId: string;
+  costIsActual: boolean;
+  ceilingUsd: number;
+  calledAt: string;
+};
+
 export type GenerateResult = {
   generationId: string;
   modelId: string;
@@ -88,6 +111,12 @@ export type GenerateResult = {
   outputTokens: number | null;
   imageCount: number | null;
   costUsd: number;
+  // OpenRouter's gen- id. Empty when the response did not include one.
+  providerGenerationId?: string;
+  // False when costUsd is the reserved estimate because OpenRouter omitted the cost.
+  costIsActual?: boolean;
+  ceilingUsd?: number;
+  calledAt?: string;
   // Renderable picture addresses for the test form. Never written to generations.
   images?: string[];
   // Present only when OpenRouter charged us and the generations insert did not stick.
@@ -96,6 +125,8 @@ export type GenerateResult = {
   // Set when a fallback model made the image after the chosen model declined it.
   fallbackFromModelId?: string;
   fallbackNote?: string;
+  // A moderation refusal that reported a charge, kept so the post total includes it.
+  chargedRefusal?: ChargedRefusal;
 };
 
 export type GatewayDeps = {
@@ -110,14 +141,17 @@ type Usage = {
   cost?: unknown;
 };
 
-type ParsedCall = {
+type ReadCall = {
   reply: string;
   inputTokens: number | null;
   outputTokens: number | null;
   imageCount: number | null;
-  costUsd: number;
+  costUsd: number | null;
   images: string[];
+  providerGenerationId: string;
 };
+
+type PricedCall = ReadCall & { costUsd: number; costIsActual: boolean };
 
 // Keep one inline picture under the platform response limit. A normal 1K image fits.
 const MAX_IMAGE_SRC_CHARS = 3_000_000;
@@ -408,42 +442,117 @@ function visibleReply(text: string, collected: CollectedImages): string {
   return "";
 }
 
-function parseImageCall(payload: unknown): ParsedCall | null {
-  if (!payload || typeof payload !== "object") return null;
-  const data = (payload as { data?: unknown }).data;
-  const usage = (payload as { usage?: Usage }).usage;
-  if (!Array.isArray(data) || !usage || typeof usage !== "object") return null;
-  const collected = collectRecords(data);
+function providerGenerationIdOf(payload: unknown): string {
+  const id = asRecord(payload)?.id;
+  if (typeof id !== "string") return "";
+  const trimmed = id.trim();
+  return PROVIDER_GENERATION_ID.test(trimmed) ? trimmed : "";
+}
+
+function readUsageCost(usage: Usage | null): { costUsd: number | null; inputTokens: number | null; outputTokens: number | null } {
+  if (!usage) return { costUsd: null, inputTokens: null, outputTokens: null };
   const cost = toMicros(usage.cost);
-  if (collected.count === 0 || cost === null) return null;
   return {
-    reply: visibleReply("", collected),
+    costUsd: cost === null ? null : cost / MICRO,
     inputTokens: whole(usage.prompt_tokens),
     outputTokens: whole(usage.completion_tokens),
-    imageCount: collected.count,
-    costUsd: cost / MICRO,
-    images: collected.srcs,
   };
 }
 
-function parseCall(payload: unknown, assetType: AssetType): ParsedCall | null {
+function parseImageCall(payload: unknown): ReadCall | null {
+  if (!payload || typeof payload !== "object") return null;
+  const data = (payload as { data?: unknown }).data;
+  if (!Array.isArray(data)) return null;
+  const collected = collectRecords(data);
+  if (collected.count === 0) return null;
+  const usage = (payload as { usage?: Usage }).usage;
+  const read = readUsageCost(usage && typeof usage === "object" ? usage : null);
+  return {
+    reply: visibleReply("", collected),
+    inputTokens: read.inputTokens,
+    outputTokens: read.outputTokens,
+    imageCount: collected.count,
+    costUsd: read.costUsd,
+    images: collected.srcs,
+    providerGenerationId: providerGenerationIdOf(payload),
+  };
+}
+
+function parseCall(payload: unknown, assetType: AssetType): ReadCall | null {
   if (!payload || typeof payload !== "object") return null;
   const choices = (payload as { choices?: unknown }).choices;
-  const usage = (payload as { usage?: Usage }).usage;
-  if (!Array.isArray(choices) || !usage || typeof usage !== "object") return null;
+  if (!Array.isArray(choices)) return null;
   const message = (choices[0] as { message?: unknown } | undefined)?.message;
   const text = replyText(message);
   const collected = collectMessage(message);
-  const cost = toMicros(usage.cost);
-  if ((!text && collected.count === 0) || cost === null) return null;
+  if (!text && collected.count === 0) return null;
+  const usage = (payload as { usage?: Usage }).usage;
+  const read = readUsageCost(usage && typeof usage === "object" ? usage : null);
   return {
     reply: visibleReply(text, collected),
-    inputTokens: whole(usage.prompt_tokens),
-    outputTokens: whole(usage.completion_tokens),
+    inputTokens: read.inputTokens,
+    outputTokens: read.outputTokens,
     imageCount: collected.count > 0 ? collected.count : assetType === "image" ? 0 : null,
-    costUsd: cost / MICRO,
+    costUsd: read.costUsd,
     images: collected.srcs,
+    providerGenerationId: providerGenerationIdOf(payload),
   };
+}
+
+// OpenRouter's Activity page uses total_cost on this endpoint. The lookup
+// sends only the generation id. It does not send the prompt again.
+async function lookupReportedCost(
+  fetchImpl: typeof fetch,
+  apiKey: string,
+  providerId: string,
+): Promise<{ costUsd: number; inputTokens: number | null; outputTokens: number | null } | null> {
+  if (!providerId || !apiKey) return null;
+  let response: Response;
+  try {
+    const url = new URL(OPENROUTER_GENERATION_URL);
+    url.searchParams.set("id", providerId);
+    response = await fetchImpl(url, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${apiKey}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch {
+    return null;
+  }
+  if (!response.ok) return null;
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    return null;
+  }
+  const data = asRecord(asRecord(payload)?.data);
+  if (!data) return null;
+  const cost = toMicros(data.total_cost);
+  if (cost === null) return null;
+  return {
+    costUsd: cost / MICRO,
+    inputTokens: whole(data.tokens_prompt),
+    outputTokens: whole(data.tokens_completion),
+  };
+}
+
+async function priceCall(read: ReadCall, reservedMicros: number, ctx: CallContext): Promise<PricedCall> {
+  if (read.costUsd !== null) return { ...read, costUsd: read.costUsd, costIsActual: true };
+  if (read.providerGenerationId) {
+    const looked = await lookupReportedCost(ctx.fetchImpl, ctx.apiKey, read.providerGenerationId);
+    if (looked) {
+      return {
+        ...read,
+        costUsd: looked.costUsd,
+        costIsActual: true,
+        inputTokens: read.inputTokens ?? looked.inputTokens,
+        outputTokens: read.outputTokens ?? looked.outputTokens,
+      };
+    }
+  }
+  return { ...read, costUsd: reservedMicros / MICRO, costIsActual: false };
 }
 
 async function serviceClient(): Promise<SupabaseClient> {
@@ -473,28 +582,50 @@ type GenerationInsert = {
   output_tokens: number | null;
   image_count: number | null;
   cost_usd: number;
+  provider_generation_id: string | null;
+  ceiling_usd: number;
+  cost_is_actual: boolean;
   // True only for a moderation refusal whose response reported a cost above zero.
   refused?: boolean;
   // The model that declined, on the successful fallback row.
   fallback_from_model_id?: string;
 };
 
+function costColumnsMissing(message: string): boolean {
+  return /provider_generation_id|ceiling_usd|cost_is_actual/i.test(message) && /schema cache|does not exist|column/i.test(message);
+}
+
+function withoutCostColumns(row: GenerationInsert): Omit<GenerationInsert, "provider_generation_id" | "ceiling_usd" | "cost_is_actual"> {
+  const { provider_generation_id, ceiling_usd, cost_is_actual, ...rest } = row;
+  void provider_generation_id;
+  void ceiling_usd;
+  void cost_is_actual;
+  return rest;
+}
+
 // Same primary key on every try. A lost response after a successful insert
 // comes back as a duplicate key, which means the cost is already on the ledger.
+// A database that has not picked up the cost columns yet still stores cost_usd.
 async function saveGeneration(
   supabase: SupabaseClient,
   row: GenerationInsert,
-): Promise<{ id: string } | { error: string }> {
+): Promise<{ id: string; storedProviderId: boolean } | { error: string }> {
   let lastError = "The generation log returned no id.";
+  let payload: GenerationInsert | Omit<GenerationInsert, "provider_generation_id" | "ceiling_usd" | "cost_is_actual"> = row;
+  let storedProviderId = true;
   for (let attempt = 0; attempt < GENERATION_LOG_ATTEMPTS; attempt += 1) {
-    const inserted = await supabase.from("generations").insert(row).select("id").single();
+    const inserted = await supabase.from("generations").insert(payload).select("id").single();
     if (inserted.error) {
-      if (inserted.error.code === DUPLICATE_KEY) return { id: row.id };
+      if (inserted.error.code === DUPLICATE_KEY) return { id: row.id, storedProviderId };
       const message = inserted.error.message.trim();
       if (message) lastError = message;
+      if (storedProviderId && costColumnsMissing(message)) {
+        storedProviderId = false;
+        payload = withoutCostColumns(row);
+      }
       continue;
     }
-    if (inserted.data?.id) return { id: inserted.data.id };
+    if (inserted.data?.id) return { id: inserted.data.id, storedProviderId };
   }
   return { error: lastError };
 }
@@ -533,17 +664,29 @@ function logUnrecordedCost(
   console.error(`generation_cost_unlogged ${JSON.stringify(line)}`);
 }
 
-function resultWarning(charged: number | null, ceiling: number, logged: boolean): string | undefined {
+const COST_COLUMNS_WARNING =
+  "The OpenRouter id was not stored on the cost ledger. Run the latest database update, then make another post for the cost check.";
+
+function resultWarning(charged: number | null, ceiling: number, logged: boolean, actual: boolean, storedProviderId: boolean): string | undefined {
   const parts: string[] = [];
-  if (charged !== null && charged > ceiling) {
+  if (actual && charged !== null && charged > ceiling) {
     const over = `OpenRouter charged ${dollars(charged)}, over the ${dollars(ceiling)} ceiling for this model.`;
     parts.push(logged ? `${over} The real cost was logged.` : over);
+  }
+  if (!actual) {
+    parts.push(
+      `OpenRouter did not report a cost for this call. The log shows the reserved estimate of ${dollars(charged ?? 0)}, not a measured charge.`,
+    );
   }
   if (!logged) {
     const amount = charged !== null ? ` (${dollars(charged)})` : "";
     parts.push(
-      `This call was paid${amount} but the cost could not be saved to the generation log after ${GENERATION_LOG_ATTEMPTS} tries. It has not been counted toward the monthly cap. Search the server log for generation_cost_unlogged.`,
+      actual
+        ? `This call was paid${amount} but the cost could not be saved to the generation log after ${GENERATION_LOG_ATTEMPTS} tries. It has not been counted toward the monthly cap. Search the server log for generation_cost_unlogged.`
+        : `The reserved estimate could not be saved to the generation log after ${GENERATION_LOG_ATTEMPTS} tries. It has not been counted toward the monthly cap. Search the server log for generation_cost_unlogged.`,
     );
+  } else if (!storedProviderId) {
+    parts.push(COST_COLUMNS_WARNING);
   }
   return parts.length > 0 ? parts.join(" ") : undefined;
 }
@@ -866,16 +1009,27 @@ type CallContext = {
 };
 
 type ModelAttempt =
-  | { kind: "ok"; parsed: ParsedCall; ceilingMicros: number }
+  | { kind: "ok"; parsed: PricedCall; ceilingMicros: number }
   | {
       kind: "refused";
       costMicros: number | null;
+      costIsActual: boolean;
+      providerGenerationId: string;
       inputTokens: number | null;
       outputTokens: number | null;
       ceilingMicros: number;
     };
 
-type RefusalRecord = { modelId: string; costMicros: number; logged: boolean };
+type RefusalRecord = {
+  modelId: string;
+  costMicros: number;
+  logged: boolean;
+  generationId: string;
+  providerGenerationId: string;
+  costIsActual: boolean;
+  ceilingMicros: number;
+  calledAt: string;
+};
 
 function declined(modelId: string, apiKey: string): GatewayError {
   return new GatewayError(scrub(`${modelId} declined this prompt. No image was made.`, apiKey), 422);
@@ -1004,9 +1158,21 @@ async function attemptModel(model: ModelChoice, ctx: CallContext): Promise<Model
   if (!parsed) {
     if (refused) {
       const usage = reportedUsage(payload);
+      const providerGenerationId = providerGenerationIdOf(payload);
+      let costMicros = usage ? toMicros(usage.cost) : null;
+      let costIsActual = costMicros !== null;
+      if (costMicros === null && providerGenerationId) {
+        const looked = await lookupReportedCost(ctx.fetchImpl, ctx.apiKey, providerGenerationId);
+        if (looked) {
+          costMicros = Math.round(looked.costUsd * MICRO);
+          costIsActual = true;
+        }
+      }
       return {
         kind: "refused",
-        costMicros: usage ? toMicros(usage.cost) : null,
+        costMicros,
+        costIsActual,
+        providerGenerationId,
         inputTokens: usage ? whole(usage.prompt_tokens) : null,
         outputTokens: usage ? whole(usage.completion_tokens) : null,
         ceilingMicros: ceiling,
@@ -1017,7 +1183,7 @@ async function attemptModel(model: ModelChoice, ctx: CallContext): Promise<Model
     const message =
       sawCost && (imageApi || ctx.assetType === "image")
         ? EMPTY_IMAGE
-        : "OpenRouter returned no usable reply or cost, so nothing was logged.";
+        : "OpenRouter returned no usable reply, so nothing was logged.";
     logProviderOutcome(
       {
         moderation: false,
@@ -1032,11 +1198,22 @@ async function attemptModel(model: ModelChoice, ctx: CallContext): Promise<Model
     throw new GatewayError(message);
   }
 
-  return { kind: "ok", parsed, ceilingMicros: ceiling };
+  return { kind: "ok", parsed: await priceCall(parsed, reserved, ctx), ceilingMicros: ceiling };
 }
 
 async function recordRefusal(model: ModelChoice, attempt: Extract<ModelAttempt, { kind: "refused" }>, ctx: CallContext): Promise<RefusalRecord> {
   const costMicros = attempt.costMicros;
+  const calledAt = new Date().toISOString();
+  const uncharged: RefusalRecord = {
+    modelId: model.modelId,
+    costMicros: 0,
+    logged: false,
+    generationId: "",
+    providerGenerationId: attempt.providerGenerationId,
+    costIsActual: false,
+    ceilingMicros: attempt.ceilingMicros,
+    calledAt,
+  };
   if (costMicros === null || costMicros <= 0) {
     const line = {
       event: "generation_moderation_refused",
@@ -1046,9 +1223,10 @@ async function recordRefusal(model: ModelChoice, attempt: Extract<ModelAttempt, 
       prompt: scrub(ctx.prompt, ctx.apiKey),
       charged: false,
       costUsd: costMicros === null ? null : 0,
+      providerGenerationId: attempt.providerGenerationId || null,
     };
     console.warn(`generation_moderation_refused ${JSON.stringify(line)}`);
-    return { modelId: model.modelId, costMicros: 0, logged: false };
+    return uncharged;
   }
 
   const generationId = crypto.randomUUID();
@@ -1062,6 +1240,9 @@ async function recordRefusal(model: ModelChoice, attempt: Extract<ModelAttempt, 
     output_tokens: attempt.outputTokens,
     image_count: 0,
     cost_usd: costMicros / MICRO,
+    provider_generation_id: attempt.providerGenerationId || null,
+    ceiling_usd: attempt.ceilingMicros / MICRO,
+    cost_is_actual: attempt.costIsActual,
     refused: true,
   });
   if (!("id" in saved)) {
@@ -1081,9 +1262,15 @@ async function recordRefusal(model: ModelChoice, attempt: Extract<ModelAttempt, 
       },
       ctx.apiKey,
     );
-    return { modelId: model.modelId, costMicros, logged: false };
+    return { ...uncharged, costMicros, costIsActual: attempt.costIsActual, generationId: "", logged: false };
   }
-  return { modelId: model.modelId, costMicros, logged: true };
+  return {
+    ...uncharged,
+    costMicros,
+    logged: true,
+    generationId: saved.id,
+    costIsActual: attempt.costIsActual,
+  };
 }
 
 function chargedRefusalWarning(record: RefusalRecord | null): string | undefined {
@@ -1103,6 +1290,7 @@ async function completeCall(
   priorRefusal: RefusalRecord | null,
 ): Promise<GenerateResult> {
   const parsed = attempt.parsed;
+  const calledAt = new Date().toISOString();
   const generationId = crypto.randomUUID();
   const saved = await saveGeneration(ctx.supabase, {
     id: generationId,
@@ -1114,6 +1302,9 @@ async function completeCall(
     output_tokens: parsed.outputTokens,
     image_count: parsed.imageCount,
     cost_usd: parsed.costUsd,
+    provider_generation_id: parsed.providerGenerationId || null,
+    ceiling_usd: attempt.ceilingMicros / MICRO,
+    cost_is_actual: parsed.costIsActual,
     ...(fallbackFromModelId ? { fallback_from_model_id: fallbackFromModelId } : {}),
   });
   const logged = "id" in saved;
@@ -1136,13 +1327,29 @@ async function completeCall(
   }
 
   const charged = toMicros(parsed.costUsd);
-  const warning = [resultWarning(charged, attempt.ceilingMicros, logged), chargedRefusalWarning(priorRefusal)]
+  const warning = [
+    resultWarning(charged, attempt.ceilingMicros, logged, parsed.costIsActual, logged ? saved.storedProviderId : true),
+    chargedRefusalWarning(priorRefusal),
+  ]
     .filter((part): part is string => Boolean(part))
     .join(" ");
   const images = parsed.images.map((src) => scrub(src, ctx.apiKey)).filter((src) => src.length > 0);
   const fallbackNote = fallbackFromModelId
     ? `Made by ${model.modelId} because ${fallbackFromModelId} declined this prompt.`
     : undefined;
+  const chargedRefusal =
+    priorRefusal && priorRefusal.costMicros > 0
+      ? {
+          generationId: priorRefusal.logged ? priorRefusal.generationId : "",
+          modelId: priorRefusal.modelId,
+          costUsd: priorRefusal.costMicros / MICRO,
+          ...(priorRefusal.logged ? {} : { costLogged: false as const }),
+          providerGenerationId: priorRefusal.providerGenerationId,
+          costIsActual: priorRefusal.costIsActual,
+          ceilingUsd: priorRefusal.ceilingMicros / MICRO,
+          calledAt: priorRefusal.calledAt,
+        }
+      : undefined;
 
   return {
     generationId: logged ? saved.id : "",
@@ -1152,11 +1359,16 @@ async function completeCall(
     outputTokens: parsed.outputTokens,
     imageCount: parsed.imageCount,
     costUsd: parsed.costUsd,
+    providerGenerationId: parsed.providerGenerationId,
+    costIsActual: parsed.costIsActual,
+    ceilingUsd: attempt.ceilingMicros / MICRO,
+    calledAt,
     ...(images.length > 0 ? { images } : {}),
     ...(logged ? {} : { costLogged: false as const }),
     ...(warning ? { warning } : {}),
     ...(fallbackFromModelId ? { fallbackFromModelId } : {}),
     ...(fallbackNote ? { fallbackNote: scrub(fallbackNote, ctx.apiKey) } : {}),
+    ...(chargedRefusal ? { chargedRefusal } : {}),
   };
 }
 

@@ -326,6 +326,31 @@ function remembered(warning: string, result: GenerateResult): string {
   return warning;
 }
 
+function callsFor(result: GenerateResult, prompt: string): HistoryCall[] {
+  const calls: HistoryCall[] = [];
+  const prior = result.chargedRefusal;
+  if (prior && prior.costUsd > 0) {
+    calls.push(
+      pieceCall(
+        {
+          generationId: prior.generationId,
+          modelId: prior.modelId,
+          costUsd: prior.costUsd,
+          ...(prior.costLogged === false ? { costLogged: false as const } : {}),
+          providerGenerationId: prior.providerGenerationId,
+          costIsActual: prior.costIsActual,
+          ceilingUsd: prior.ceilingUsd,
+          calledAt: prior.calledAt,
+          refused: true,
+        },
+        prompt,
+      ),
+    );
+  }
+  calls.push(pieceCall(result, prompt));
+  return calls;
+}
+
 type ProducedCaption = { parts: CaptionParts; warning: string; calls: HistoryCall[] } | { error: string };
 type ProducedImage = { file: ImageFile; warning: string; calls: HistoryCall[] } | { error: string };
 
@@ -350,7 +375,7 @@ async function produceCaption(input: {
     });
     const first = await input.call(firstRequest);
     warning = remembered(warning, first);
-    calls.push(pieceCall(first, firstRequest.prompt));
+    calls.push(...callsFor(first, firstRequest.prompt));
     parts = parseCaptionReply(first.reply);
     if (!parts) {
       const retryRequest = buildCaptionRequest({
@@ -362,7 +387,7 @@ async function produceCaption(input: {
       });
       const second = await input.call(retryRequest);
       warning = remembered(warning, second);
-      calls.push(pieceCall(second, retryRequest.prompt));
+      calls.push(...callsFor(second, retryRequest.prompt));
       parts = parseCaptionReply(second.reply);
     }
   } catch (error) {
@@ -384,7 +409,7 @@ async function produceImage(input: {
   try {
     const result = await input.call(input.request);
     warning = remembered(warning, result);
-    calls = [pieceCall(result, input.request.prompt)];
+    calls = callsFor(result, input.request.prompt);
     const src = result.images?.[0] ?? "";
     file = src ? await imageFileFromSrc(src, input.fetchImpl) : null;
   } catch (error) {

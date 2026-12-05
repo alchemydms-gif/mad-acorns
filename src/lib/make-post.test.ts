@@ -86,6 +86,74 @@ const captionJson = JSON.stringify({
   altText: "A jar of red sauce on a wooden table.",
 });
 
+test("a charged refusal is copied onto the picture so the post total includes it", async () => {
+  const captionId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const imageId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+  const refusalId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+  let calls: { providerGenerationId: string; refused: boolean; costUsd: number; costIsActual: boolean | null }[] = [];
+  await makePost({
+    brief: brief(),
+    workspaceId,
+    userId,
+    generateImpl: async (request) => {
+      if (request.assetType === "image") {
+        return {
+          ...reply("Image ready.", [PNG]),
+          generationId: imageId,
+          modelId: "openai/gpt-image-2.6-sunburst",
+          costUsd: 0.04,
+          costIsActual: true,
+          providerGenerationId: "gen-fallbackimage001",
+          ceilingUsd: 0.15,
+          calledAt: "2026-12-05T18:01:00.000Z",
+          chargedRefusal: {
+            generationId: refusalId,
+            modelId: "microsoft/mai-image-2.7",
+            costUsd: 0.02,
+            providerGenerationId: "gen-refusedimage0001",
+            costIsActual: true,
+            ceilingUsd: 0.07,
+            calledAt: "2026-12-05T18:00:00.000Z",
+          },
+        };
+      }
+      return {
+        ...reply(captionJson),
+        generationId: captionId,
+        modelId: "anthropic/claude-opus-5.5",
+        costUsd: 0.02,
+        costIsActual: true,
+        providerGenerationId: "gen-txtmeasured0001",
+        ceilingUsd: 0.1824,
+        calledAt: "2026-12-05T18:00:00.000Z",
+      };
+    },
+    onCaption: async () => {},
+    onImage: async (image) => {
+      calls = image.calls.map((call) => ({
+        providerGenerationId: call.providerGenerationId,
+        refused: call.refused,
+        costUsd: call.costUsd,
+        costIsActual: call.costIsActual,
+      }));
+    },
+  });
+  expect(calls).toEqual([
+    {
+      providerGenerationId: "gen-refusedimage0001",
+      refused: true,
+      costUsd: 0.02,
+      costIsActual: true,
+    },
+    {
+      providerGenerationId: "gen-fallbackimage001",
+      refused: false,
+      costUsd: 0.04,
+      costIsActual: true,
+    },
+  ]);
+});
+
 test("a caption retry keeps both prompts, and the picture keeps its model", async () => {
   const saved: MadeCaption[] = [];
   let textCalls = 0;

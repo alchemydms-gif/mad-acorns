@@ -15,6 +15,11 @@ const captionCall: HistoryCall = {
   costUsd: 0.02,
   logged: true,
   fallbackFromModelId: "",
+  providerGenerationId: "gen-txtcaptioncheck01",
+  costIsActual: true,
+  ceilingUsd: 0.1824,
+  calledAt: "2026-12-05T15:00:00.000Z",
+  refused: false,
 };
 
 const brief: HistoryBrief = {
@@ -51,6 +56,10 @@ const draft: HistoryDraftInput = {
       modelId: "openai/gpt-image-2.6-sunburst",
       prompt: "A glass jar. Aspect ratio: Instagram 4:5",
       costUsd: 0.04,
+      providerGenerationId: "gen-imgpicturecheck01",
+      costIsActual: true,
+      ceilingUsd: 0.15,
+      calledAt: "2026-12-05T15:00:00.000Z",
     },
   ],
   brief,
@@ -77,6 +86,10 @@ test("the history screen is read-only and renders the signed picture, the model,
   expect(html).toContain("anthropic/claude-opus-5.5");
   expect(html).toContain("openai/gpt-image-2.6-sunburst");
   expect(html).toContain("$0.06");
+  expect(html).toContain("Logged total");
+  expect(html).toContain("OpenRouter id gen-txtcaptioncheck01");
+  expect(html).toContain("OpenRouter id gen-imgpicturecheck01");
+  expect(html).toContain("Ceiling $0.15");
   expect(html).toContain("Wear gloves when you bottle the hot sauce.");
   expect(html).toContain("/object/sign/post-draft-images/");
   expect(html).toContain("token=short-lived");
