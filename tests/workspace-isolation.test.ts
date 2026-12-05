@@ -1560,6 +1560,7 @@ test("another workspace cannot read a generated draft or its picture", async () 
   if (created.error || !created.data) throw new Error(created.error?.message ?? "post input");
   const inputId = created.data.id as string;
   let picturePath = "";
+  let redoPath = "";
 
   try {
     const info = await admin.storage.getBucket(bucket);
@@ -1696,6 +1697,93 @@ test("another workspace cannot read a generated draft or its picture", async () 
     const still = await memberA.client.from("post_drafts").select("notice").eq("id", draftId).single();
     expect(still.data?.notice).toBe("");
 
+    const pictureId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    const redoCaption = "workspace-a redone caption";
+    redoPath = `${sessions.workspaceA}/${draftId}/${pictureId}.png`;
+    const take = await memberA.client
+      .from("post_draft_caption_takes")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        post_draft_id: draftId,
+        handle_id: "22222222-2222-4222-8222-222222222222",
+        handle_name: "@dave.grows",
+        platform: "Instagram",
+        caption: redoCaption,
+        hashtags: ["#secondtake"],
+        alt_text: "Seen again.",
+      })
+      .select("id")
+      .single();
+    expect(take.error).toBeNull();
+    const laterPicture = await memberA.client
+      .from("post_draft_pictures")
+      .insert({
+        id: pictureId,
+        workspace_id: sessions.workspaceA,
+        post_draft_id: draftId,
+        image_path: redoPath,
+        image_content_type: "image/png",
+      })
+      .select("id")
+      .single();
+    expect(laterPicture.error).toBeNull();
+    const redoUpload = await memberA.client.storage.from(bucket).upload(redoPath, png, {
+      contentType: "image/png",
+      upsert: false,
+    });
+    expect(redoUpload.error).toBeNull();
+
+    const original = await memberA.client.from("post_draft_captions").select("caption").eq("post_draft_id", draftId);
+    expect(original.data?.map((row) => row.caption)).toEqual([caption]);
+    const seenTake = await memberA.client.from("post_draft_caption_takes").select("caption").eq("post_draft_id", draftId);
+    expect(seenTake.data?.map((row) => row.caption)).toEqual([redoCaption]);
+    const hiddenTakes = await ownerB.client.from("post_draft_caption_takes").select("caption, alt_text");
+    expect(hiddenTakes.data ?? []).toEqual([]);
+    expect(JSON.stringify(hiddenTakes.data ?? [])).not.toContain(redoCaption);
+    const hiddenPictures = await ownerB.client.from("post_draft_pictures").select("image_path");
+    expect(hiddenPictures.data ?? []).toEqual([]);
+    const adminTakes = await appAdmin.client.from("post_draft_caption_takes").select("caption");
+    expect(adminTakes.data ?? []).toEqual([]);
+    const anonTakes = await userClient().from("post_draft_caption_takes").select("caption");
+    expect(anonTakes.data ?? []).toEqual([]);
+    const editedTake = await memberA.client
+      .from("post_draft_caption_takes")
+      .update({ caption: "stolen" })
+      .eq("id", take.data?.id)
+      .select("id");
+    expect(editedTake.data ?? []).toEqual([]);
+    const takeStill = await memberA.client.from("post_draft_caption_takes").select("caption").eq("id", take.data?.id).single();
+    expect(takeStill.data?.caption).toBe(redoCaption);
+    const stolenTake = await ownerB.client
+      .from("post_draft_caption_takes")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        post_draft_id: draftId,
+        handle_id: "22222222-2222-4222-8222-222222222222",
+        handle_name: "@dave.grows",
+        platform: "Instagram",
+        caption: "stolen",
+        hashtags: [],
+        alt_text: "",
+      })
+      .select("id");
+    expect(stolenTake.error?.code).toBe("42501");
+    const badPath = await memberA.client
+      .from("post_draft_pictures")
+      .insert({
+        id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+        workspace_id: sessions.workspaceA,
+        post_draft_id: draftId,
+        image_path: `${sessions.workspaceA}/${draftId}/picture.png`,
+        image_content_type: "image/png",
+      })
+      .select("id");
+    expect(badPath.error).not.toBeNull();
+    const hiddenRedo = await ownerB.client.storage.from(bucket).download(redoPath);
+    expect(hiddenRedo.data).toBeNull();
+    const sneakyRedo = await ownerB.client.storage.from(bucket).upload(redoPath, png, { contentType: "image/png" });
+    expect(sneakyRedo.error).not.toBeNull();
+
     const signed = await memberA.client.storage.from(bucket).createSignedUrl(picturePath, 60);
     expect(signed.data?.signedUrl ?? "").toContain("/object/sign/post-draft-images/");
     expect(signed.data?.signedUrl ?? "").toContain("token=");
@@ -1704,7 +1792,7 @@ test("another workspace cannot read a generated draft or its picture", async () 
     const sneaky = await ownerB.client.storage.from(bucket).upload(picturePath, png, { contentType: "image/png" });
     expect(sneaky.error).not.toBeNull();
   } finally {
-    if (picturePath) await admin.storage.from(bucket).remove([picturePath]);
+    if (picturePath || redoPath) await admin.storage.from(bucket).remove([picturePath, redoPath].filter(Boolean));
     await admin.from("post_inputs").delete().eq("id", inputId);
   }
 });

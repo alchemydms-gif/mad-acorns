@@ -1,10 +1,21 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { SpendCapError } from "@/lib/ai/gateway";
-import { draftImagePath, isDraftImageUrl, makeErrorMessage } from "@/lib/post-drafts";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { SpendCapError, type GenerateRequest } from "@/lib/ai/gateway";
+import { parseCreativeBrief, type CreativeBrief } from "@/lib/brief-schema";
 import { POST_CAP_MESSAGE } from "@/lib/brief-view";
-import { draftProgress, POST_CAP_OFF_MESSAGE, POST_MIGRATION_MESSAGE } from "@/lib/post-view";
+import {
+  applyDraftRedo,
+  draftImagePath,
+  draftRedoImagePath,
+  isDraftImageUrl,
+  loadRedoCeilings,
+  makeErrorMessage,
+  shownCaption,
+  shownImagePath,
+} from "@/lib/post-drafts";
+import { draftProgress, POST_CAP_OFF_MESSAGE, POST_MIGRATION_MESSAGE, redoControlLabel } from "@/lib/post-view";
 
 const workspaceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const draftId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
@@ -39,6 +50,45 @@ test("a picture link is a short-lived signed url for this bucket", () => {
   expect(isDraftImageUrl("http://127.0.0.1:54321/storage/v1/object/sign/post-draft-images/a/b/picture.png?token=t")).toBe(
     true,
   );
+  const redoId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+  expect(draftRedoImagePath(workspaceId, draftId, redoId, "png")).toBe(`${workspaceId}/${draftId}/${redoId}.png`);
+  expect(draftRedoImagePath(workspaceId, draftId, redoId, "jpg")).toContain(`/${redoId}.jpg`);
+  expect(() => draftRedoImagePath(workspaceId, draftId, "picture", "png")).toThrow();
+  const redoUrl = `https://files.example/storage/v1/object/sign/post-draft-images/${workspaceId}/${draftId}/${redoId}.png?token=short-lived`;
+  expect(isDraftImageUrl(redoUrl)).toBe(true);
+});
+
+test("the redo migration keeps old rows, adds a new picture path, and stays private", () => {
+  const sql = readFileSync(
+    join(import.meta.dirname, "../../supabase/migrations/20261206030000_post_draft_redos.sql"),
+    "utf8",
+  );
+  expect(sql).toContain("create table if not exists public.post_draft_caption_takes");
+  expect(sql).toContain("create table if not exists public.post_draft_pictures");
+  expect(sql).toContain("enable row level security");
+  expect(sql).toContain("private.is_workspace_member(workspace_id)");
+  expect(sql).toContain("picture.png");
+  expect(sql).toContain("id::text || '.png'");
+  expect(sql).not.toMatch(/drop\s+table/i);
+  expect(sql).not.toMatch(/drop\s+column/i);
+  expect(sql.toLowerCase()).not.toMatch(/delete\s+from/);
+  expect(sql.toLowerCase()).not.toMatch(/\btruncate\b/);
+});
+
+test("the screen keeps earlier pieces and shows only the latest", () => {
+  const first = { id: "a", createdAt: "2026-12-06T00:00:00Z", caption: "first" };
+  const second = { id: "b", createdAt: "2026-12-06T01:00:00Z", caption: "second" };
+  const tied = { id: "c", createdAt: "2026-12-06T01:00:00Z", caption: "tied" };
+  expect(shownCaption(first, [])).toBe(first);
+  expect(shownCaption(first, [first, second])?.caption).toBe("second");
+  expect(shownCaption(first, [second, tied])?.caption).toBe("tied");
+  expect(shownImagePath(`${workspaceId}/${draftId}/picture.png`, [])).toBe(`${workspaceId}/${draftId}/picture.png`);
+  expect(
+    shownImagePath(`${workspaceId}/${draftId}/picture.png`, [
+      { id: "a", createdAt: "2026-12-06T00:00:00Z", path: `${workspaceId}/${draftId}/picture.png` },
+      { id: "b", createdAt: "2026-12-06T01:00:00Z", path: `${workspaceId}/${draftId}/b.png` },
+    ]),
+  ).toBe(`${workspaceId}/${draftId}/b.png`);
 });
 
 test("draft progress and the cap message", () => {
@@ -53,4 +103,328 @@ test("draft progress and the cap message", () => {
     POST_CAP_OFF_MESSAGE,
   );
   expect(makeErrorMessage(new Error("relation post_drafts does not exist"))).toBe(POST_MIGRATION_MESSAGE);
+  expect(makeErrorMessage(new Error("relation post_draft_caption_takes does not exist"))).toBe(POST_MIGRATION_MESSAGE);
+});
+
+const userId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+const briefId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const postInputId = "11111111-1111-4111-8111-111111111111";
+const handleId = "22222222-2222-4222-8222-222222222222";
+const secondHandle = "33333333-3333-4333-8333-333333333333";
+const PNG =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+type ModelCostRow = {
+  asset_type: string;
+  quality_tier: string;
+  model_id: string;
+  max_cost_usd: string;
+  max_output_tokens: number;
+  max_prompt_usd_per_million: string;
+  max_completion_usd_per_million: string;
+  max_image_usd: string;
+  enabled: boolean;
+  request_api: string;
+  image_resolution: null;
+  image_quality: string | null;
+  image_aspect_ratio: string | null;
+  fallback_quality_tier: string | null;
+};
+
+function costRow(asset: string, tier: string, cost: string): ModelCostRow {
+  return {
+    asset_type: asset,
+    quality_tier: tier,
+    model_id: `${asset}/${tier}`,
+    max_cost_usd: cost,
+    max_output_tokens: asset === "text" ? 4096 : 1,
+    max_prompt_usd_per_million: asset === "text" ? "5" : "0",
+    max_completion_usd_per_million: asset === "text" ? "25" : "0",
+    max_image_usd: asset === "text" ? "0" : cost,
+    enabled: true,
+    request_api: asset === "text" ? "chat" : "images",
+    image_resolution: null,
+    image_quality: asset === "image" && tier === "best" ? "high" : null,
+    image_aspect_ratio: asset === "image" && tier === "standard" ? "1:1" : null,
+    fallback_quality_tier: asset === "image" && tier === "best" ? "standard" : null,
+  };
+}
+
+const costCatalog = [costRow("text", "best", "0.182400"), costRow("image", "best", "0.150000"), costRow("image", "standard", "0.070000")];
+
+function costClient(tier: string): SupabaseClient {
+  return {
+    from(table: string) {
+      if (table === "app_settings") {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({ data: { value: tier }, error: null }),
+            }),
+          }),
+        };
+      }
+      if (table === "model_configs") {
+        const filters: Record<string, string> = {};
+        const query = {
+          eq(column: string, value: string) {
+            filters[column] = value;
+            return query;
+          },
+          maybeSingle: async () => ({
+            data: costCatalog.find((row) => row.asset_type === filters.asset_type && row.quality_tier === filters.quality_tier) ?? null,
+            error: null,
+          }),
+        };
+        return { select: () => query };
+      }
+      throw new Error(`unexpected table ${table}`);
+    },
+  } as unknown as SupabaseClient;
+}
+
+function creativeBrief(): CreativeBrief {
+  const parsed = parseCreativeBrief({
+    idea: {
+      id: "11111111-1111-4111-8111-111111111112",
+      title: "Homemade gift",
+      hook: "This year everyone's getting hot sauce.",
+      why: "Timely.",
+      source: "From the season",
+      remix: "",
+    },
+    inspiration: { note: "", items: [] },
+    handles: [
+      {
+        id: handleId,
+        name: "@dave.grows",
+        platform: "Instagram",
+        learnedStyle: "Short and jokey.",
+        wordsToAvoid: [],
+      },
+      {
+        id: secondHandle,
+        name: "@dave.writes",
+        platform: "X",
+        learnedStyle: "Short.",
+        wordsToAvoid: [],
+      },
+    ],
+    tones: ["Funny"],
+    postType: "Single image",
+    look: "Phone-camera style",
+    goal: "",
+    takeaway: "Wear gloves.",
+    mustInclude: "",
+    callToAction: "",
+    timing: "",
+    angle: "A homemade gift feels personal.",
+    keyMessage: "Homemade hot sauce beats a store gift.",
+    visualConcept: "A jar of red sauce on a wooden table.",
+    imagePrompt: "A glass jar of red sauce on a wooden table.",
+    variations: 1,
+  });
+  if (!parsed) throw new Error("fixture brief");
+  return parsed;
+}
+
+function resultOf(reply: string, images?: string[]) {
+  return {
+    generationId: "gen",
+    modelId: "fixture/post",
+    reply,
+    inputTokens: 1,
+    outputTokens: 1,
+    imageCount: images ? 1 : null,
+    costUsd: 0.01,
+    ...(images ? { images } : {}),
+  };
+}
+
+function memoryDraft(options: { failPictureInsert?: boolean } = {}) {
+  const writes: { table: string; row: Record<string, unknown> }[] = [];
+  const uploads: string[] = [];
+  const removed: string[] = [];
+  const chain = (result: { data: unknown; error: { message: string } | null }) => {
+    const query = {
+      eq() {
+        return query;
+      },
+      select() {
+        return Promise.resolve(result);
+      },
+    };
+    return query;
+  };
+  const supabase = {
+    from(table: string) {
+      return {
+        insert(row: Record<string, unknown>) {
+          writes.push({ table, row });
+          if (table === "post_draft_captions" || table === "post_drafts") throw new Error(`wrote ${table}`);
+          const failed = table === "post_draft_pictures" && options.failPictureInsert === true;
+          return chain(
+            failed ? { data: null, error: { message: "insert failed" } } : { data: [{ id: row.id ?? "take" }], error: null },
+          );
+        },
+        update(row: Record<string, unknown>) {
+          writes.push({ table, row });
+          if ("image_path" in row || "image_content_type" in row) throw new Error("picture column overwritten");
+          return chain({ data: [{ id: draftId }], error: null });
+        },
+      };
+    },
+    storage: {
+      from() {
+        return {
+          upload(path: string) {
+            uploads.push(path);
+            return Promise.resolve({ error: null });
+          },
+          remove(paths: string[]) {
+            removed.push(...paths);
+            return Promise.resolve({ error: null });
+          },
+        };
+      },
+    },
+  };
+  return { writes, uploads, removed, supabase: supabase as unknown as SupabaseClient };
+}
+
+test("the redo price is the ceiling of the selected row", async () => {
+  const best = await loadRedoCeilings(costClient("best"));
+  const standard = await loadRedoCeilings(costClient("standard"));
+  expect(redoControlLabel("caption", best.captionUsd)).toBe("Redo caption · up to $0.18");
+  expect(redoControlLabel("image", best.imageUsd)).toBe("Redo image · up to $0.15");
+  expect(redoControlLabel("caption", standard.captionUsd)).toBe("Redo caption · up to $0.18");
+  expect(redoControlLabel("image", standard.imageUsd)).toBe("Redo image · up to $0.07");
+  expect(best.captionUsd).toBeCloseTo(0.1824, 6);
+  expect(best.imageUsd).toBeCloseTo(0.15, 6);
+  expect(standard.imageUsd).toBeCloseTo(0.07, 6);
+  expect(redoControlLabel("image", null)).toBeNull();
+});
+
+test("redo picture keeps every caption, and redo caption keeps the picture and the other handles", async () => {
+  const brief = creativeBrief();
+  const located = { workspaceId, briefId, postInputId, version: 1, brief };
+  const picture = memoryDraft();
+  const sent: GenerateRequest[] = [];
+  const redone = await applyDraftRedo(picture.supabase, {
+    located,
+    draftId,
+    variant: 1,
+    piece: "image",
+    handleId: handleId,
+    storedHandles: [handleId, secondHandle],
+    hasImage: true,
+    userId,
+    pictureTier: "standard",
+    generateImpl: async (request) => {
+      sent.push(request);
+      return resultOf("Image ready.", [PNG]);
+    },
+  });
+  expect(redone).toEqual({ error: null, saved: true });
+  expect(sent.map((request) => `${request.assetType}/${request.qualityTier}`)).toEqual(["image/standard"]);
+  expect(picture.writes.map((write) => write.table)).toEqual(["post_draft_pictures", "post_drafts"]);
+  expect(picture.writes[1]?.row).toEqual({ notice: "" });
+  expect(picture.uploads).toHaveLength(1);
+  expect(picture.uploads[0]).toMatch(new RegExp(`^${workspaceId}/${draftId}/[0-9a-f-]{36}\\.png$`));
+  expect(picture.uploads[0]).not.toContain("picture.png");
+  expect(picture.writes[0]?.row.image_path).toBe(picture.uploads[0]);
+  expect(picture.removed).toEqual([]);
+
+  const captions = memoryDraft();
+  const captionCalls: GenerateRequest[] = [];
+  const captionRedo = await applyDraftRedo(captions.supabase, {
+    located,
+    draftId,
+    variant: 1,
+    piece: "caption",
+    handleId: secondHandle,
+    storedHandles: [handleId, secondHandle],
+    hasImage: true,
+    userId,
+    pictureTier: "best",
+    generateImpl: async (request) => {
+      captionCalls.push(request);
+      const text = request.prompt.includes("@dave.writes") ? "A new caption for the second handle." : "Should not replace the first.";
+      return resultOf(JSON.stringify({ caption: text, hashtags: ["#fresh"], altText: "Still the jar." }));
+    },
+  });
+  expect(captionRedo).toEqual({ error: null, saved: true });
+  expect(captionCalls).toHaveLength(1);
+  expect(captionCalls[0]?.assetType).toBe("text");
+  expect(captionCalls[0]?.qualityTier).toBe("best");
+  expect(captionCalls[0]?.prompt).toContain("@dave.writes");
+  expect(captionCalls[0]?.prompt).toContain("at most 280 characters");
+  expect(captionCalls[0]?.prompt).not.toContain("@dave.grows");
+  expect(captions.uploads).toEqual([]);
+  expect(captions.removed).toEqual([]);
+  expect(captions.writes.map((write) => write.table)).toEqual(["post_draft_caption_takes", "post_drafts"]);
+  expect(captions.writes[0]?.row).toMatchObject({
+    handle_id: secondHandle,
+    caption: "A new caption for the second handle.",
+    alt_text: "Still the jar.",
+    hashtags: ["#fresh"],
+  });
+  expect(JSON.stringify(captions.writes)).not.toContain(handleId);
+
+  const blocked = memoryDraft();
+  const blockedRedo = await applyDraftRedo(blocked.supabase, {
+    located,
+    draftId,
+    variant: 1,
+    piece: "caption",
+    handleId: handleId,
+    storedHandles: [handleId, secondHandle],
+    hasImage: true,
+    userId,
+    pictureTier: "best",
+    generateImpl: async () => {
+      throw new SpendCapError("This call could cost up to $0.18 and $0.00 is left this month.");
+    },
+  });
+  expect(blockedRedo).toEqual({ error: POST_CAP_MESSAGE, saved: false });
+  expect(blocked.writes).toEqual([]);
+  expect(blocked.uploads).toEqual([]);
+  expect(blocked.removed).toEqual([]);
+
+  const missing = await applyDraftRedo(memoryDraft().supabase, {
+    located,
+    draftId,
+    variant: 1,
+    piece: "image",
+    handleId: handleId,
+    storedHandles: [handleId],
+    hasImage: false,
+    userId,
+    pictureTier: "best",
+    generateImpl: async () => {
+      throw new Error("should not call the model");
+    },
+  });
+  expect(missing).toEqual({ error: "That piece isn't ready to redo yet.", saved: false });
+});
+
+test("a failed picture save removes only the new file", async () => {
+  const failed = memoryDraft({ failPictureInsert: true });
+  const outcome = await applyDraftRedo(failed.supabase, {
+    located: { workspaceId, briefId, postInputId, version: 1, brief: creativeBrief() },
+    draftId,
+    variant: 1,
+    piece: "image",
+    handleId: handleId,
+    storedHandles: [handleId],
+    hasImage: true,
+    userId,
+    pictureTier: "best",
+    generateImpl: async () => resultOf("Image ready.", [PNG]),
+  });
+  expect(outcome.saved).toBe(false);
+  expect(outcome.error).toBe("Couldn't save that. Try again.");
+  expect(failed.uploads).toHaveLength(1);
+  expect(failed.removed).toEqual(failed.uploads);
+  expect(failed.removed[0]).not.toContain("picture.png");
 });

@@ -2,7 +2,8 @@
 
 import { useState, useTransition } from "react";
 import Link from "next/link";
-import { makePostAction } from "@/app/shape/actions";
+import { makePostAction, redoPostAction } from "@/app/shape/actions";
+import { COST_UNAVAILABLE_MESSAGE } from "@/lib/brief-view";
 import {
   CHANGE_BRIEF,
   COPY_CAPTION,
@@ -14,6 +15,10 @@ import {
   NOTHING_POSTED,
   OPEN_PICTURE,
   PARTIAL_MESSAGE,
+  REDO_CAPTION_HINT,
+  REDO_CAPTION_TITLE,
+  REDO_IMAGE_HINT,
+  REDO_IMAGE_TITLE,
   type DraftView,
 } from "@/lib/post-view";
 
@@ -36,6 +41,7 @@ export function DraftScreen({
   const [copied, setCopied] = useState("");
   const [copyError, setCopyError] = useState("");
   const [error, setError] = useState("");
+  const [pendingPiece, setPendingPiece] = useState<"image" | "caption" | "finish" | null>(null);
   const variant = view.variants[Math.min(variantIndex, view.variants.length - 1)] ?? view.variants[0];
   const captionIndex = variant ? Math.min(tabIndex, Math.max(variant.captions.length - 1, 0)) : 0;
   const caption = variant?.captions[captionIndex];
@@ -80,17 +86,32 @@ export function DraftScreen({
 
   function finish() {
     setError("");
+    setPendingPiece("finish");
     start(async () => {
       const result = await makePostAction(workspaceId);
+      setPendingPiece(null);
+      if (result?.error) setError(result.error);
+    });
+  }
+
+  function redo(piece: "image" | "caption") {
+    if (!variant) return;
+    setError("");
+    setPendingPiece(piece);
+    start(async () => {
+      const result = await redoPostAction(workspaceId, piece, variant.variant, caption?.handleId ?? "");
+      setPendingPiece(null);
       if (result?.error) setError(result.error);
     });
   }
 
   if (pending) {
+    const title = pendingPiece === "image" ? REDO_IMAGE_TITLE : pendingPiece === "caption" ? REDO_CAPTION_TITLE : GENERATING_TITLE;
+    const hint = pendingPiece === "image" ? REDO_IMAGE_HINT : pendingPiece === "caption" ? REDO_CAPTION_HINT : GENERATING_HINT;
     return (
       <main className="mx-auto flex w-full max-w-[720px] flex-col items-center gap-3 px-[max(1rem,3vw)] pt-16 pb-16 text-center">
-        <h1>{GENERATING_TITLE}</h1>
-        <p className="text-muted">{GENERATING_HINT}</p>
+        <h1>{title}</h1>
+        <p className="text-muted">{hint}</p>
       </main>
     );
   }
@@ -158,6 +179,14 @@ export function DraftScreen({
               {caption.ratio} for {caption.platform}
             </p>
           ) : null}
+          {variant?.hasImage && view.imageRedoLabel ? (
+            <button type="button" className={`${button} mt-3`} onClick={() => redo("image")}>
+              {view.imageRedoLabel}
+            </button>
+          ) : null}
+          {variant?.hasImage && !view.imageRedoLabel ? (
+            <p className="mt-3 text-sm text-muted">{COST_UNAVAILABLE_MESSAGE}</p>
+          ) : null}
           {variant?.imageUrl ? (
             <a href={variant.imageUrl} target="_blank" rel="noreferrer" className={`${button} mt-3`}>
               {OPEN_PICTURE}
@@ -208,6 +237,11 @@ export function DraftScreen({
             className="mt-1 min-h-16 w-full rounded-[10px] border border-line bg-bg px-3 py-[11px] text-base text-ink"
           />
           <div className="mt-4 flex flex-wrap gap-2">
+            {caption && view.captionRedoLabel ? (
+              <button type="button" className={button} onClick={() => redo("caption")}>
+                {view.captionRedoLabel}
+              </button>
+            ) : null}
             <button type="button" className={button} onClick={() => void copy()} disabled={!text.trim()}>
               {COPY_CAPTION}
             </button>
@@ -215,6 +249,7 @@ export function DraftScreen({
               {CHANGE_BRIEF}
             </Link>
           </div>
+          {caption && !view.captionRedoLabel ? <p className="mt-2 text-sm text-muted">{COST_UNAVAILABLE_MESSAGE}</p> : null}
           {copied ? (
             <p role="status" className="mt-2 text-sm text-oak">
               {copied}

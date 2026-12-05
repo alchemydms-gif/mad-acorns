@@ -1,10 +1,14 @@
 // Stores the draft made from the current brief, and reads it back for the review screen.
 // Pictures go in a private bucket. The page gets a short-lived signed link, same as other pictures.
+// A redo adds a caption take or a new picture file. Earlier rows and files stay.
+// The review screen shows the latest of each piece.
 // This module calls makePost for the model work. It does not call OpenRouter itself.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { SpendCapError } from "@/lib/ai/gateway";
 import type { GenerateRequest, GenerateResult } from "@/lib/ai/gateway";
+import { getModel } from "@/lib/ai/models";
+import { CAPTION_COST_ROW, IMAGE_COST_ROW } from "@/lib/brief-edit";
 import { briefErrorMessage, loadShapeScreen } from "@/lib/brief-shape";
 import type { CreativeBrief } from "@/lib/brief-schema";
 import { POST_CAP_MESSAGE } from "@/lib/brief-view";
@@ -12,11 +16,13 @@ import { aspectRatio, captionNorm } from "@/lib/platform-norms";
 import { openPostInput } from "@/lib/post-inputs";
 import {
   makePost,
+  redoCaptionPiece,
+  redoImagePiece,
   type MadeCaption,
   type MadeImage,
   type StoredPiece,
 } from "@/lib/make-post";
-import { readPictureTier } from "@/lib/picture-tier";
+import { readPictureTier, type PictureTier } from "@/lib/picture-tier";
 import {
   draftProgress,
   NO_BRIEF_MESSAGE,
@@ -25,6 +31,8 @@ import {
   POST_LOAD_MESSAGE,
   POST_MIGRATION_MESSAGE,
   POST_SAVE_MESSAGE,
+  REDO_MISSING_MESSAGE,
+  redoControlLabel,
   versionLabel,
   type DraftProgress,
   type DraftVariantView,
@@ -70,6 +78,29 @@ type CaptionRow = {
   alt_text: string;
 };
 
+type CaptionTakeRow = CaptionRow & {
+  id: string;
+  created_at: string;
+};
+
+type PictureRow = {
+  id: string;
+  post_draft_id: string;
+  image_path: string;
+  created_at: string;
+};
+
+type ShownCaption = {
+  id: string;
+  createdAt: string;
+  handleId: string;
+  handleName: string;
+  platform: string;
+  caption: string;
+  hashtags: string[];
+  altText: string;
+};
+
 type GenerateFn = (request: GenerateRequest) => Promise<GenerateResult>;
 
 function errorText(error: unknown): string {
@@ -81,7 +112,9 @@ function errorText(error: unknown): string {
 }
 
 function missingDraftStore(error: unknown): boolean {
-  return /post_drafts|post_draft_captions|post-draft-images/i.test(errorText(error));
+  return /post_drafts|post_draft_captions|post_draft_caption_takes|post_draft_pictures|post-draft-images/i.test(
+    errorText(error),
+  );
 }
 
 export function makeErrorMessage(error: unknown): string {
@@ -100,6 +133,37 @@ function asUuid(value: unknown): string {
 export function draftImagePath(workspaceId: string, draftId: string, extension: MadeImage["extension"]): string {
   if (!UUID.test(workspaceId) || !UUID.test(draftId)) throw new PostDraftError(POST_SAVE_MESSAGE);
   return `${workspaceId}/${draftId}/picture.${extension}`;
+}
+
+export function draftRedoImagePath(
+  workspaceId: string,
+  draftId: string,
+  pictureId: string,
+  extension: MadeImage["extension"],
+): string {
+  if (!UUID.test(workspaceId) || !UUID.test(draftId) || !UUID.test(pictureId)) throw new PostDraftError(POST_SAVE_MESSAGE);
+  return `${workspaceId}/${draftId}/${pictureId}.${extension}`;
+}
+
+type Timed = { id: string; createdAt: string };
+
+export function newerPiece<T extends Timed>(rows: readonly T[]): T | null {
+  let best: T | null = null;
+  for (const row of rows) {
+    if (!best || row.createdAt > best.createdAt || (row.createdAt === best.createdAt && row.id > best.id)) best = row;
+  }
+  return best;
+}
+
+export function shownCaption<T>(original: T | null, takes: readonly (T & Timed)[]): T | null {
+  return newerPiece(takes) ?? original;
+}
+
+export function shownImagePath(
+  original: string | null,
+  pictures: readonly { id: string; createdAt: string; path: string }[],
+): string | null {
+  return newerPiece(pictures)?.path ?? original;
 }
 
 export function isDraftImageUrl(value: string): boolean {
@@ -201,6 +265,60 @@ async function captionRows(supabase: SupabaseClient, located: Located, draftIds:
         caption: item.caption,
         hashtags: item.hashtags,
         alt_text: typeof item.alt_text === "string" ? item.alt_text : "",
+      },
+    ];
+  });
+}
+
+async function takeRows(supabase: SupabaseClient, located: Located, draftIds: string[]): Promise<CaptionTakeRow[]> {
+  if (draftIds.length === 0) return [];
+  const listed = await supabase
+    .from("post_draft_caption_takes")
+    .select("id, post_draft_id, handle_id, handle_name, platform, caption, hashtags, alt_text, created_at")
+    .eq("workspace_id", located.workspaceId)
+    .in("post_draft_id", draftIds);
+  if (listed.error) throw saveError(listed.error);
+  if (!Array.isArray(listed.data)) return [];
+  return listed.data.flatMap((item) => {
+    const id = asUuid(item.id);
+    const postDraftId = asUuid(item.post_draft_id);
+    const handleId = asUuid(item.handle_id);
+    if (!id || !postDraftId || !handleId || typeof item.caption !== "string") return [];
+    return [
+      {
+        id,
+        post_draft_id: postDraftId,
+        handle_id: handleId,
+        handle_name: typeof item.handle_name === "string" ? item.handle_name : "",
+        platform: typeof item.platform === "string" ? item.platform : "",
+        caption: item.caption,
+        hashtags: item.hashtags,
+        alt_text: typeof item.alt_text === "string" ? item.alt_text : "",
+        created_at: typeof item.created_at === "string" ? item.created_at : "",
+      },
+    ];
+  });
+}
+
+async function pictureRows(supabase: SupabaseClient, located: Located, draftIds: string[]): Promise<PictureRow[]> {
+  if (draftIds.length === 0) return [];
+  const listed = await supabase
+    .from("post_draft_pictures")
+    .select("id, post_draft_id, image_path, created_at")
+    .eq("workspace_id", located.workspaceId)
+    .in("post_draft_id", draftIds);
+  if (listed.error) throw saveError(listed.error);
+  if (!Array.isArray(listed.data)) return [];
+  return listed.data.flatMap((item) => {
+    const id = asUuid(item.id);
+    const postDraftId = asUuid(item.post_draft_id);
+    if (!id || !postDraftId || typeof item.image_path !== "string") return [];
+    return [
+      {
+        id,
+        post_draft_id: postDraftId,
+        image_path: item.image_path,
+        created_at: typeof item.created_at === "string" ? item.created_at : "",
       },
     ];
   });
@@ -402,33 +520,46 @@ export async function loadDraftView(supabase: SupabaseClient, workspaceId: strin
   if (!located) return null;
   const rows = await draftRows(supabase, located);
   if (rows.length === 0) return null;
-  const captions = await captionRows(
-    supabase,
-    located,
-    rows.map((row) => row.id),
-  );
+  const draftIds = rows.map((row) => row.id);
+  const captions = await captionRows(supabase, located, draftIds);
+  const takes = await takeRows(supabase, located, draftIds);
+  const pictures = await pictureRows(supabase, located, draftIds);
+  const ceilings = await loadRedoCeilings(supabase);
   const variants: DraftVariantView[] = [];
   let pictureNote = "";
   for (const row of rows) {
     const mine = captions.filter((caption) => caption.post_draft_id === row.id);
-    const ordered = located.brief.handles
-      .map((handle) => mine.find((caption) => caption.handle_id === handle.id))
-      .filter((caption): caption is CaptionRow => Boolean(caption));
-    const imageUrl = await signedImage(supabase, row.image_path);
-    if (row.image_path && !imageUrl) pictureNote = PICTURE_LINK_MESSAGE;
+    const ordered = located.brief.handles.flatMap((handle) => {
+      const original = mine.find((caption) => caption.handle_id === handle.id) ?? null;
+      const shown = shownCaption(
+        original ? captionFields(original) : null,
+        takes
+          .filter((take) => take.post_draft_id === row.id && take.handle_id === handle.id)
+          .map(captionFields),
+      );
+      return shown ? [shown] : [];
+    });
+    const imagePath = shownImagePath(
+      row.image_path,
+      pictures
+        .filter((picture) => picture.post_draft_id === row.id)
+        .map((picture) => ({ id: picture.id, createdAt: picture.created_at, path: picture.image_path })),
+    );
+    const imageUrl = await signedImage(supabase, imagePath);
+    if (imagePath && !imageUrl) pictureNote = PICTURE_LINK_MESSAGE;
     variants.push({
       variant: row.variant,
       label: versionLabel(row.variant),
       status: row.status,
-      hasImage: Boolean(row.image_path),
+      hasImage: Boolean(imagePath),
       imageUrl,
       captions: ordered.map((caption) => ({
-        handleId: caption.handle_id,
-        handleName: caption.handle_name,
+        handleId: caption.handleId,
+        handleName: caption.handleName,
         platform: caption.platform,
         caption: caption.caption,
-        hashtags: tagsOf(caption.hashtags),
-        altText: caption.alt_text,
+        hashtags: caption.hashtags,
+        altText: caption.altText,
         limit: captionNorm(caption.platform).captionCharacters,
         ratio: aspectRatio(caption.platform, located.brief.postType),
       })),
@@ -441,8 +572,42 @@ export async function loadDraftView(supabase: SupabaseClient, workspaceId: strin
     notice,
     canFinish: progress !== "ready",
     pictureNote,
+    captionRedoLabel: redoControlLabel("caption", ceilings.captionUsd),
+    imageRedoLabel: redoControlLabel("image", ceilings.imageUsd),
     variants,
   };
+}
+
+function captionFields(row: CaptionRow & { id?: string; created_at?: string }): ShownCaption {
+  return {
+    id: row.id ?? row.handle_id,
+    createdAt: row.created_at ?? "",
+    handleId: row.handle_id,
+    handleName: row.handle_name,
+    platform: row.platform,
+    caption: row.caption,
+    hashtags: tagsOf(row.hashtags),
+    altText: row.alt_text,
+  };
+}
+
+export async function loadRedoCeilings(
+  supabase: SupabaseClient,
+): Promise<{ captionUsd: number | null; imageUsd: number | null }> {
+  const pictureTier = await readPictureTier(supabase);
+  let captionUsd: number | null = null;
+  let imageUsd: number | null = null;
+  try {
+    captionUsd = (await getModel(supabase, CAPTION_COST_ROW.assetType, CAPTION_COST_ROW.qualityTier)).maxCostUsd;
+  } catch {
+    captionUsd = null;
+  }
+  try {
+    imageUsd = (await getModel(supabase, IMAGE_COST_ROW.assetType, pictureTier)).maxCostUsd;
+  } catch {
+    imageUsd = null;
+  }
+  return { captionUsd, imageUsd };
 }
 
 export async function makeCurrentPost(
@@ -484,6 +649,141 @@ export async function makeCurrentPost(
   }
   if (saved || result.complete) await writeNotice(supabase, located, result.error ?? "");
   return { error: result.error, hasDraft: saved || result.complete };
+}
+
+function clipField(value: string, max: number): string {
+  return Array.from(value).slice(0, max).join("");
+}
+
+async function saveCaptionTake(supabase: SupabaseClient, located: Located, draftId: string, caption: MadeCaption): Promise<void> {
+  const inserted = await supabase
+    .from("post_draft_caption_takes")
+    .insert({
+      workspace_id: located.workspaceId,
+      post_draft_id: draftId,
+      handle_id: caption.handleId,
+      handle_name: clipField(caption.handleName, 80),
+      platform: clipField(caption.platform, 40),
+      caption: caption.caption,
+      hashtags: caption.hashtags,
+      alt_text: caption.altText,
+    })
+    .select("id");
+  if (inserted.error || !Array.isArray(inserted.data) || inserted.data.length !== 1) throw saveError(inserted.error);
+}
+
+async function saveRedoImage(supabase: SupabaseClient, located: Located, draftId: string, image: MadeImage): Promise<void> {
+  const pictureId = crypto.randomUUID();
+  const path = draftRedoImagePath(located.workspaceId, draftId, pictureId, image.extension);
+  const uploaded = await supabase.storage.from(DRAFT_IMAGE_BUCKET).upload(path, image.bytes, {
+    contentType: image.contentType,
+    upsert: false,
+  });
+  if (uploaded.error) throw saveError(uploaded.error);
+  const inserted = await supabase
+    .from("post_draft_pictures")
+    .insert({
+      id: pictureId,
+      workspace_id: located.workspaceId,
+      post_draft_id: draftId,
+      image_path: path,
+      image_content_type: image.contentType,
+    })
+    .select("id");
+  if (inserted.error || !Array.isArray(inserted.data) || inserted.data.length !== 1) {
+    await supabase.storage.from(DRAFT_IMAGE_BUCKET).remove([path]);
+    throw saveError(inserted.error);
+  }
+}
+
+export async function applyDraftRedo(
+  supabase: SupabaseClient,
+  input: {
+    located: Located;
+    draftId: string;
+    variant: number;
+    piece: "image" | "caption";
+    handleId: string;
+    storedHandles: readonly string[];
+    hasImage: boolean;
+    userId: string;
+    pictureTier: PictureTier;
+    generateImpl?: GenerateFn;
+  },
+): Promise<{ error: string | null; saved: boolean }> {
+  const located = input.located;
+  if (input.piece === "caption") {
+    const handle = located.brief.handles.find((item) => item.id === input.handleId);
+    if (!handle || !input.storedHandles.includes(input.handleId)) return { error: REDO_MISSING_MESSAGE, saved: false };
+    let saved = false;
+    const result = await redoCaptionPiece({
+      brief: located.brief,
+      workspaceId: located.workspaceId,
+      userId: input.userId,
+      variant: input.variant,
+      handleId: input.handleId,
+      generateImpl: input.generateImpl,
+      onCaption: async (caption) => {
+        await saveCaptionTake(supabase, located, input.draftId, caption);
+        saved = true;
+      },
+    });
+    if (!saved) return { error: result.error, saved: false };
+    await writeNotice(supabase, located, result.error ?? "");
+    return { error: result.error, saved: true };
+  }
+
+  if (!input.hasImage) return { error: REDO_MISSING_MESSAGE, saved: false };
+  let saved = false;
+  const result = await redoImagePiece({
+    brief: located.brief,
+    workspaceId: located.workspaceId,
+    userId: input.userId,
+    variant: input.variant,
+    pictureTier: input.pictureTier,
+    generateImpl: input.generateImpl,
+    onImage: async (image) => {
+      await saveRedoImage(supabase, located, input.draftId, image);
+      saved = true;
+    },
+  });
+  if (!saved) return { error: result.error, saved: false };
+  await writeNotice(supabase, located, result.error ?? "");
+  return { error: result.error, saved: true };
+}
+
+export async function redoCurrentPiece(
+  supabase: SupabaseClient,
+  input: {
+    workspaceId: string;
+    userId: string;
+    piece: "image" | "caption";
+    variant: number;
+    handleId: string;
+    generateImpl?: GenerateFn;
+  },
+): Promise<{ error: string | null; saved: boolean }> {
+  const located = await locate(supabase, input.workspaceId);
+  if (!located) throw new PostDraftError(NO_BRIEF_MESSAGE);
+  if (!Number.isInteger(input.variant) || input.variant < 1 || input.variant > 5) {
+    return { error: REDO_MISSING_MESSAGE, saved: false };
+  }
+  const rows = await draftRows(supabase, located);
+  const row = rows.find((item) => item.variant === input.variant);
+  if (!row) return { error: REDO_MISSING_MESSAGE, saved: false };
+  const captions = await captionRows(supabase, located, [row.id]);
+  return applyDraftRedo(supabase, {
+    located,
+    draftId: row.id,
+    variant: row.variant,
+    piece: input.piece,
+    handleId: input.handleId,
+    storedHandles: captions.map((caption) => caption.handle_id),
+    hasImage: Boolean(row.image_path),
+    userId: input.userId,
+    pictureTier: await readPictureTier(supabase),
+    generateImpl: input.generateImpl,
+  });
 }
 
 export function draftLoadMessage(error: unknown): string {

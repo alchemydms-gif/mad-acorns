@@ -10,6 +10,8 @@ import {
   imageFileFromDataUrl,
   makePost,
   parseCaptionReply,
+  redoCaptionPiece,
+  redoImagePiece,
 } from "@/lib/make-post";
 import { POST_CAP_MESSAGE } from "@/lib/brief-view";
 import {
@@ -278,6 +280,22 @@ const textRow: ModelRow = {
   request_api: "chat",
 };
 
+const standardImageRow: ModelRow = {
+  asset_type: "image",
+  quality_tier: "standard",
+  model_id: "microsoft/mai-image-2.7",
+  max_cost_usd: "0.070000",
+  max_output_tokens: 1,
+  max_prompt_usd_per_million: "0",
+  max_completion_usd_per_million: "0",
+  max_image_usd: "0.070000",
+  enabled: true,
+  request_api: "images",
+  image_quality: null,
+  image_aspect_ratio: "1:1",
+  fallback_quality_tier: "best",
+};
+
 const imageRow: ModelRow = {
   asset_type: "image",
   quality_tier: "best",
@@ -335,7 +353,7 @@ function ledger(options: {
           },
           maybeSingle() {
             const match =
-              [textRow, imageRow].find(
+              [textRow, imageRow, standardImageRow].find(
                 (row) => row.asset_type === filters.asset_type && row.quality_tier === filters.quality_tier,
               ) ?? null;
             return Promise.resolve({ data: match, error: null });
@@ -475,6 +493,92 @@ test("each paid call writes a generations cost row, including a picture that fai
     expect(afterFailure).toEqual(["caption"]);
     expect(failed.inserted).toHaveLength(1);
     expect(failed.inserted[0]).toMatchObject({ cost_usd: 0.02 });
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
+});
+
+test("a redo blocked by the monthly cap logs nothing and keeps the other piece", async () => {
+  const spies = ["log", "info", "warn", "error", "debug"].map((method) =>
+    vi.spyOn(console, method as "error").mockImplementation(() => undefined),
+  );
+  try {
+    const capped = ledger({
+      spend: [{ monthly_spend_cap_usd: "0.150000", spend_usd: "0.150000" }],
+      responses: [{ body: imageBody }, { body: textBody }],
+    });
+    const stored: string[] = [];
+    const image = await redoImagePiece({
+      brief: brief(),
+      workspaceId,
+      userId,
+      variant: 1,
+      pictureTier: "best",
+      generateImpl: (request) => generate(request, { supabase: capped.supabase, fetchImpl: capped.fetchImpl, apiKey: KEY }),
+      onImage: async () => {
+        stored.push("image");
+      },
+    });
+    expect(image).toEqual({ error: POST_CAP_MESSAGE, complete: false });
+    const caption = await redoCaptionPiece({
+      brief: brief(),
+      workspaceId,
+      userId,
+      variant: 1,
+      handleId,
+      generateImpl: (request) => generate(request, { supabase: capped.supabase, fetchImpl: capped.fetchImpl, apiKey: KEY }),
+      onCaption: async () => {
+        stored.push("caption");
+      },
+    });
+    expect(caption).toEqual({ error: POST_CAP_MESSAGE, complete: false });
+    expect(stored).toEqual([]);
+    expect(capped.requests).toHaveLength(0);
+    expect(capped.inserted).toHaveLength(0);
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
+});
+
+test("a picture redo still uses the moderation fallback and does not ask for a caption", async () => {
+  const spies = ["log", "info", "warn", "error", "debug"].map((method) =>
+    vi.spyOn(console, method as "error").mockImplementation(() => undefined),
+  );
+  try {
+    const moderated = ledger({
+      spend: [{ monthly_spend_cap_usd: "5.000000", spend_usd: "0" }],
+      responses: [
+        {
+          status: 403,
+          body: { error: { code: 403, message: "Content policy violation" } },
+        },
+        { body: imageBody },
+      ],
+    });
+    const stored: string[] = [];
+    const image = await redoImagePiece({
+      brief: brief(),
+      workspaceId,
+      userId,
+      variant: 1,
+      pictureTier: "best",
+      generateImpl: (request) =>
+        generate(request, { supabase: moderated.supabase, fetchImpl: moderated.fetchImpl, apiKey: KEY }),
+      onImage: async () => {
+        stored.push("image");
+      },
+    });
+    expect(image.complete).toBe(true);
+    expect(stored).toEqual(["image"]);
+    expect(moderated.requests.map((request) => new URL(request.url).pathname)).toEqual(["/api/v1/images", "/api/v1/images"]);
+    expect(moderated.requests[0]?.body).toMatchObject({ model: "openai/gpt-image-2.6-sunburst" });
+    expect(moderated.requests[1]?.body).toMatchObject({ model: "microsoft/mai-image-2.7" });
+    expect(moderated.inserted).toHaveLength(1);
+    expect(moderated.inserted[0]).toMatchObject({
+      model_id: "microsoft/mai-image-2.7",
+      fallback_from_model_id: "openai/gpt-image-2.6-sunburst",
+      image_count: 1,
+    });
   } finally {
     for (const spy of spies) spy.mockRestore();
   }

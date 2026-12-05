@@ -13,6 +13,8 @@ const view: DraftView = {
   notice: "This would go over the monthly budget. Ask Dave to raise the cap.",
   canFinish: true,
   pictureNote: "",
+  captionRedoLabel: "Redo caption · up to $0.18",
+  imageRedoLabel: "Redo image · up to $0.15",
   variants: [
     {
       variant: 1,
@@ -36,7 +38,7 @@ const view: DraftView = {
   ],
 };
 
-test("the draft screen shows the caption and the picture, and does not offer a redo", () => {
+test("the draft screen shows each redo with its ceiling before the click", () => {
   const html = renderToStaticMarkup(<DraftScreen workspaceId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" view={view} />);
   expect(html).toContain("Review the draft");
   expect(html).toContain("This year everyone&#x27;s getting hot sauce.");
@@ -51,6 +53,19 @@ test("the draft screen shows the caption and the picture, and does not offer a r
   expect(html).toContain("Copy caption");
   expect(html).toContain("Change the brief");
   expect(html).toContain("Nothing is posted.");
-  expect(html).not.toContain("Redo");
+  expect(html).toContain("Redo image · up to $0.15");
+  expect(html).toContain("Redo caption · up to $0.18");
   expect(html).not.toContain("Approve");
+});
+
+test("a redo control stays hidden until that row's ceiling is known", () => {
+  const html = renderToStaticMarkup(
+    <DraftScreen
+      workspaceId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+      view={{ ...view, captionRedoLabel: null, imageRedoLabel: null }}
+    />,
+  );
+  expect(html).not.toContain("Redo image");
+  expect(html).not.toContain("Redo caption");
+  expect(html).toContain("isn&#x27;t available right now.");
 });
