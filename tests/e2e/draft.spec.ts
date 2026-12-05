@@ -54,13 +54,43 @@ test("make the post shows the caption and the picture, and the cap blocks with a
   await expect(page.getByRole("img", { name: "A jar of red sauce on a wooden table." })).toBeVisible();
   await expect(page.getByText("4:5 for Instagram")).toBeVisible();
   await expect(page.getByText("Nothing is posted.")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Redo image" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Redo caption" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Redo image · up to $0.15" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Redo caption · up to $0.18" })).toBeVisible();
   await expect(page.getByText("OpenRouter")).toHaveCount(0);
   await page.screenshot({ path: `${artifacts}/draft-review.png`, fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: `${artifacts}/draft-review-mobile.png`, fullPage: true });
   await page.setViewportSize({ width: 1280, height: 800 });
+
+  await setPostFixture(page, "redo");
+  await page.getByRole("button", { name: "Redo caption · up to $0.18" }).click();
+  await expect(page.getByRole("heading", { name: "Review the draft" })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Caption", exact: true })).toHaveValue(
+    "A second take, still about the hot sauce.",
+  );
+  await expect(page.getByText("#secondtake")).toBeVisible();
+  await expect(page.getByText("#hotsauce")).toHaveCount(0);
+  await expect(page.getByRole("img", { name: "The same jar, seen again." })).toBeVisible();
+  await page.screenshot({ path: `${artifacts}/draft-redo-caption.png`, fullPage: true });
+
+  await setPostFixture(page, "ok");
+  await page.getByRole("button", { name: "Redo image · up to $0.15" }).click();
+  await expect(page.getByRole("heading", { name: "Review the draft" })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Caption", exact: true })).toHaveValue(
+    "A second take, still about the hot sauce.",
+  );
+  await expect(page.getByRole("img", { name: "The same jar, seen again." })).toBeVisible();
+  await page.screenshot({ path: `${artifacts}/draft-redo-image.png`, fullPage: true });
+
+  await setPostFixture(page, "cap");
+  await page.getByRole("button", { name: "Redo caption · up to $0.18" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "This would go over the monthly budget." })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Caption", exact: true })).toHaveValue(
+    "A second take, still about the hot sauce.",
+  );
+  await expect(page.getByRole("img", { name: "The same jar, seen again." })).toBeVisible();
+  await page.screenshot({ path: `${artifacts}/draft-redo-cap.png`, fullPage: true });
+
   await page.getByRole("link", { name: "Change the brief" }).click();
   await expect(page.getByRole("heading", { name: "Check the brief" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Review the draft" })).toBeVisible();

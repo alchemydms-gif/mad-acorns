@@ -1,9 +1,9 @@
-// Makes a post from a saved brief.
-// One caption per handle, on the top text row. One picture per version, on the top image row.
+// Makes a post from a saved brief, and can redo one piece of it.
+// One caption per handle, on the top text row. One picture per version, on the admin-selected image row.
 // Those are the rows the brief's cost line already prices. Model ids stay in model_configs.
 // Every call goes through generate(), which checks the monthly cap and writes the generations row.
 // A caption that is not usable JSON is asked once more. That second call is logged too.
-// Pieces already stored are not asked again. Redo is a later step.
+// Making the post skips pieces already stored. Redo asks for one piece and leaves the rest.
 
 import { Buffer } from "node:buffer";
 import {
@@ -32,6 +32,7 @@ import {
   POST_CAP_OFF_MESSAGE,
   POST_SAVE_MESSAGE,
   POST_TOO_BIG_MESSAGE,
+  REDO_MISSING_MESSAGE,
 } from "@/lib/post-view";
 
 const NO_KEPT_POSTS: KeptPostExamples = [];
@@ -322,6 +323,71 @@ function remembered(warning: string, result: GenerateResult): string {
   return warning;
 }
 
+type ProducedCaption = { parts: CaptionParts; warning: string } | { error: string };
+type ProducedImage = { file: ImageFile; warning: string } | { error: string };
+
+async function produceCaption(input: {
+  call: GenerateFn;
+  brief: CreativeBrief;
+  handleIndex: number;
+  workspaceId: string;
+  userId: string;
+  warning: string;
+}): Promise<ProducedCaption> {
+  let warning = input.warning;
+  let parts: CaptionParts | null = null;
+  try {
+    const first = await input.call(
+      buildCaptionRequest({
+        brief: input.brief,
+        handleIndex: input.handleIndex,
+        workspaceId: input.workspaceId,
+        userId: input.userId,
+        retry: false,
+      }),
+    );
+    warning = remembered(warning, first);
+    parts = parseCaptionReply(first.reply);
+    if (!parts) {
+      const second = await input.call(
+        buildCaptionRequest({
+          brief: input.brief,
+          handleIndex: input.handleIndex,
+          workspaceId: input.workspaceId,
+          userId: input.userId,
+          retry: true,
+        }),
+      );
+      warning = remembered(warning, second);
+      parts = parseCaptionReply(second.reply);
+    }
+  } catch (error) {
+    return { error: modelProblem(error, "caption") };
+  }
+  if (!parts) return { error: CAPTION_BAD_MESSAGE };
+  return { parts, warning };
+}
+
+async function produceImage(input: {
+  call: GenerateFn;
+  request: GenerateRequest;
+  fetchImpl: typeof fetch;
+  warning: string;
+}): Promise<ProducedImage> {
+  let file: ImageFile | null = null;
+  let warning = input.warning;
+  try {
+    const result = await input.call(input.request);
+    warning = remembered(warning, result);
+    const src = result.images?.[0] ?? "";
+    file = src ? await imageFileFromSrc(src, input.fetchImpl) : null;
+  } catch (error) {
+    return { error: modelProblem(error, "image") };
+  }
+  if (!file) return { error: PICTURE_FORMAT_MESSAGE };
+  return { file, warning };
+}
+
 export async function makePost(input: {
   brief: CreativeBrief;
   workspaceId: string;
@@ -351,48 +417,113 @@ export async function makePost(input: {
       const handle = brief.handles[handleIndex];
       if (!handle) continue;
       if (stored?.handleIds.includes(handle.id)) continue;
-      let parts: CaptionParts | null = null;
+      const produced = await produceCaption({
+        call,
+        brief,
+        handleIndex,
+        workspaceId: input.workspaceId,
+        userId: input.userId,
+        warning,
+      });
+      if ("error" in produced) return { error: produced.error, complete: false };
+      warning = produced.warning;
       try {
-        const first = await call(
-          buildCaptionRequest({ brief, handleIndex, workspaceId: input.workspaceId, userId: input.userId, retry: false }),
-        );
-        warning = remembered(warning, first);
-        parts = parseCaptionReply(first.reply);
-        if (!parts) {
-          const second = await call(
-            buildCaptionRequest({ brief, handleIndex, workspaceId: input.workspaceId, userId: input.userId, retry: true }),
-          );
-          warning = remembered(warning, second);
-          parts = parseCaptionReply(second.reply);
-        }
-      } catch (error) {
-        return { error: modelProblem(error, "caption"), complete: false };
-      }
-      if (!parts) return { error: CAPTION_BAD_MESSAGE, complete: false };
-      try {
-        await input.onCaption({ variant, handleId: handle.id, handleName: handle.name, platform: handle.platform, ...parts });
+        await input.onCaption({
+          variant,
+          handleId: handle.id,
+          handleName: handle.name,
+          platform: handle.platform,
+          ...produced.parts,
+        });
       } catch (error) {
         return { error: modelProblem(error, "caption"), complete: false };
       }
     }
 
     if (stored?.hasImage) continue;
-    let file: ImageFile | null = null;
+    const image = await produceImage({
+      call,
+      request: buildImageRequest(pictureRequest),
+      fetchImpl,
+      warning,
+    });
+    if ("error" in image) return { error: image.error, complete: false };
+    warning = image.warning;
     try {
-      const result = await call(buildImageRequest(pictureRequest));
-      warning = remembered(warning, result);
-      const src = result.images?.[0] ?? "";
-      file = src ? await imageFileFromSrc(src, fetchImpl) : null;
-    } catch (error) {
-      return { error: modelProblem(error, "image"), complete: false };
-    }
-    if (!file) return { error: PICTURE_FORMAT_MESSAGE, complete: false };
-    try {
-      await input.onImage({ variant, ...file });
+      await input.onImage({ variant, ...image.file });
     } catch (error) {
       return { error: modelProblem(error, "image"), complete: false };
     }
   }
 
   return { error: warning || null, complete: true };
+}
+
+export async function redoCaptionPiece(input: {
+  brief: CreativeBrief;
+  workspaceId: string;
+  userId: string;
+  variant: number;
+  handleId: string;
+  generateImpl?: GenerateFn;
+  onCaption: (caption: MadeCaption) => Promise<void>;
+}): Promise<MakeResult> {
+  const handleIndex = input.brief.handles.findIndex((handle) => handle.id === input.handleId);
+  const handle = input.brief.handles[handleIndex];
+  if (!handle) return { error: REDO_MISSING_MESSAGE, complete: false };
+  const call = input.generateImpl ?? ((request: GenerateRequest) => generate(request));
+  const produced = await produceCaption({
+    call,
+    brief: input.brief,
+    handleIndex,
+    workspaceId: input.workspaceId,
+    userId: input.userId,
+    warning: "",
+  });
+  if ("error" in produced) return { error: produced.error, complete: false };
+  try {
+    await input.onCaption({
+      variant: input.variant,
+      handleId: handle.id,
+      handleName: handle.name,
+      platform: handle.platform,
+      ...produced.parts,
+    });
+  } catch (error) {
+    return { error: modelProblem(error, "caption"), complete: false };
+  }
+  return { error: produced.warning || null, complete: true };
+}
+
+export async function redoImagePiece(input: {
+  brief: CreativeBrief;
+  workspaceId: string;
+  userId: string;
+  variant: number;
+  pictureTier?: PictureTier;
+  generateImpl?: GenerateFn;
+  fetchImpl?: typeof fetch;
+  onImage: (image: MadeImage) => Promise<void>;
+}): Promise<MakeResult> {
+  const call = input.generateImpl ?? ((request: GenerateRequest) => generate(request));
+  const request = buildImageRequest({
+    brief: input.brief,
+    workspaceId: input.workspaceId,
+    userId: input.userId,
+    pictureTier: input.pictureTier,
+  });
+  if (!request.prompt) return { error: NO_IMAGE_PROMPT_MESSAGE, complete: false };
+  const image = await produceImage({
+    call,
+    request,
+    fetchImpl: input.fetchImpl ?? fetch,
+    warning: "",
+  });
+  if ("error" in image) return { error: image.error, complete: false };
+  try {
+    await input.onImage({ variant: input.variant, ...image.file });
+  } catch (error) {
+    return { error: modelProblem(error, "image"), complete: false };
+  }
+  return { error: image.warning || null, complete: true };
 }

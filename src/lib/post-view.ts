@@ -1,6 +1,7 @@
 // Wording for making a post and reviewing the draft. Safe to import from the browser.
 
 import { POST_CAP_MESSAGE } from "@/lib/brief-view";
+import { formatUsd } from "@/lib/workspace-choice";
 
 export { POST_CAP_MESSAGE };
 
@@ -37,6 +38,11 @@ export const PARTIAL_MESSAGE = "Part of this post is still missing.";
 export const NO_DRAFT_MESSAGE = "This brief doesn't have a draft yet.";
 export const MAKE_ONE = "Make the post";
 export const MAKE_MANY = "Make the posts";
+export const REDO_MISSING_MESSAGE = "That piece isn't ready to redo yet.";
+export const REDO_IMAGE_TITLE = "Making a new image…";
+export const REDO_CAPTION_TITLE = "Writing a new caption…";
+export const REDO_IMAGE_HINT = "The captions stay as they are.";
+export const REDO_CAPTION_HINT = "The picture and the other captions stay as they are.";
 
 const VERSION_LETTERS = "ABCDE";
 
@@ -67,8 +73,17 @@ export type DraftView = {
   notice: string;
   canFinish: boolean;
   pictureNote: string;
+  captionRedoLabel: string | null;
+  imageRedoLabel: string | null;
   variants: DraftVariantView[];
 };
+
+// The price on the button is that model row's ceiling, before the click.
+export function redoControlLabel(piece: "image" | "caption", usd: number | null): string | null {
+  if (usd === null || !Number.isFinite(usd) || usd < 0) return null;
+  const name = piece === "image" ? "Redo image" : "Redo caption";
+  return `${name} · up to ${formatUsd(usd)}`;
+}
 
 export function versionLabel(variant: number): string {
   const letter = VERSION_LETTERS[variant - 1];

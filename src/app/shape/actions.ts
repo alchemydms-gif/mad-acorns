@@ -8,7 +8,8 @@ import { GatewayError, SpendCapError } from "@/lib/ai/gateway";
 import type { GenerateRequest, GenerateResult } from "@/lib/ai/gateway";
 import { applyShapeIntent, briefErrorMessage, saveBriefEdit } from "@/lib/brief-shape";
 import { SAVE_MESSAGE, type ShapeActionResult } from "@/lib/brief-view";
-import { makeCurrentPost, makeErrorMessage } from "@/lib/post-drafts";
+import { makeCurrentPost, makeErrorMessage, redoCurrentPiece } from "@/lib/post-drafts";
+import { REDO_MISSING_MESSAGE } from "@/lib/post-view";
 import { createClient } from "@/lib/supabase/server";
 import { parseWorkspaceId } from "@/lib/workspace-choice";
 import { listMyWorkspaces } from "@/lib/workspaces";
@@ -73,11 +74,11 @@ function fixtureGenerate(mode: FixtureMode) {
   };
 }
 
-type PostFixtureMode = "off" | "ok" | "cap" | "provider" | "bad";
+type PostFixtureMode = "off" | "ok" | "cap" | "provider" | "bad" | "redo";
 
 function postFixtureMode(cookie: string | undefined): PostFixtureMode {
   if (process.env.MAD_ACORNS_POST_FIXTURE !== "1" || process.env.NODE_ENV === "production") return "off";
-  if (cookie === "cap" || cookie === "provider" || cookie === "bad") return cookie;
+  if (cookie === "cap" || cookie === "provider" || cookie === "bad" || cookie === "redo") return cookie;
   return "ok";
 }
 
@@ -101,6 +102,15 @@ function postFixtureGenerate(mode: PostFixtureMode): ((request: GenerateRequest)
     if (mode === "provider") throw new GatewayError("The provider returned an error.", 502);
     if (request.assetType === "image") return postFixtureReply("Image ready.", [TINY_PNG]);
     if (mode === "bad") return postFixtureReply("{");
+    if (mode === "redo") {
+      return postFixtureReply(
+        JSON.stringify({
+          caption: "A second take, still about the hot sauce.",
+          hashtags: ["#secondtake"],
+          altText: "The same jar, seen again.",
+        }),
+      );
+    }
     return postFixtureReply(
       JSON.stringify({
         caption: "Wear gloves when you bottle the hot sauce.",
@@ -216,4 +226,35 @@ export async function makePostAction(workspaceId: string): Promise<ShapeActionRe
     redirect("/draft");
   }
   return { error: outcome.error ?? SAVE_MESSAGE };
+}
+
+export async function redoPostAction(
+  workspaceId: string,
+  piece: string,
+  variant: number,
+  handleId: string,
+): Promise<ShapeActionResult> {
+  const access = await memberClient(workspaceId);
+  if (!access) redirect("/sign-in");
+  if (piece !== "image" && piece !== "caption") return { error: REDO_MISSING_MESSAGE };
+  const fixture = postFixtureMode((await cookies()).get(POST_FIXTURE_COOKIE)?.value);
+  let outcome: { error: string | null; saved: boolean };
+  try {
+    outcome = await redoCurrentPiece(access.supabase, {
+      workspaceId: access.workspaceId,
+      userId: access.userId,
+      piece,
+      variant: Number(variant),
+      handleId: typeof handleId === "string" ? handleId : "",
+      generateImpl: postFixtureGenerate(fixture),
+    });
+  } catch (error) {
+    return { error: makeErrorMessage(error) };
+  }
+  if (outcome.saved) {
+    revalidatePath("/draft");
+    revalidatePath("/shape");
+    redirect("/draft");
+  }
+  return { error: outcome.error ?? REDO_MISSING_MESSAGE };
 }
