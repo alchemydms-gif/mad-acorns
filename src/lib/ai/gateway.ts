@@ -11,8 +11,13 @@
 // A paid call retries the generations insert. If that still fails, the cost is
 // written to the server log as generation_cost_unlogged and the caller is told.
 // An image moderation refusal tries the row's fallback tier once, using that
-// row's own settings and ceiling. A refused call is logged only when the
-// response reports a cost above zero. Otherwise it is a server log line.
+// row's own settings and ceiling. A refusal is HTTP 200, 400, 403, or 422
+// whose code or message says the provider blocked the prompt. A refused call
+// is logged only when the response reports a cost above zero. Otherwise it is
+// a server log line. Every refusal, and every other provider error, also
+// writes generation_provider_outcome with the HTTP status, error code, and
+// error message. That line does not include the API key or the picture, and
+// it keeps at most 80 characters of the prompt.
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { getModel, type AssetType, type ModelChoice, type QualityTier } from "./models";
@@ -496,9 +501,12 @@ function resultWarning(charged: number | null, ceiling: number, logged: boolean)
   return parts.length > 0 ? parts.join(" ") : undefined;
 }
 
-// Codes and metadata OpenRouter documents for a content-policy block, plus the
-// provider codes those image models are known to put in metadata.raw / provider_code.
-// A 5xx, a budget 403, and a plain bad request are not matches.
+// OpenRouter documents content-policy blocks as HTTP 403, and says a provider
+// error can also arrive in a 200 body. Azure content filters are often HTTP 400.
+// The live MAI sentence did not match the old wording list, and that list was
+// only checked for HTTP 403 and 200. 400 and 422 count now. 5xx, auth, budget,
+// and a plain bad request never count.
+const MODERATION_STATUSES = new Set([200, 400, 403, 422]);
 const MODERATION_CODES = new Set([
   "content_policy_violation",
   "image_content_policy_violation",
@@ -506,9 +514,30 @@ const MODERATION_CODES = new Set([
   "content_safety_violation",
   "content_filter",
   "refusal",
+  "responsibleaipolicyviolation",
+  "responsible_ai_policy_violation",
 ]);
-const POLICY_MESSAGE =
-  /content policy|safety system|rejected by the safety|moderation[_ -]?blocked|content[_ -]?safety|request moderated|content moderated|flagged by (?:our |a )?content/i;
+const POLICY_MESSAGE = new RegExp(
+  [
+    "\\bcontent policy",
+    "\\bsafety system",
+    "rejected by the safety",
+    "\\bmoderation[_ -]?blocked",
+    "\\bcontent[_ -]?safety",
+    "\\brequest moderated",
+    "\\bcontent moderated",
+    "flagged by (?:our |a )?content",
+    "\\bcontent moderation",
+    "blocked\\b[\\s\\S]{0,80}?\\b(?:through|by|for)\\b[\\s\\S]{0,40}?\\bmoderation\\b",
+    "\\bmoderated\\b",
+    "\\bcontent[_ -]filter",
+    "\\bresponsible[_ -]?ai",
+    "responsibleaipolicyviolation",
+  ].join("|"),
+  "i",
+);
+const MESSAGE_TEXT_KEYS = new Set(["message", "detail", "error_description", "status", "details", "error"]);
+const MESSAGE_NEST_KEYS = new Set(["error", "innererror", "metadata", "raw", "details", "message"]);
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -551,8 +580,9 @@ function metadataSignals(metadata: unknown, depth: number): boolean {
   return false;
 }
 
-// Looks only at error, metadata, status, and finish_reason fields. It does not
-// scan prompt text or image bytes for the word "moderation".
+// Structured codes and flags only. Wording is checked separately. Neither path
+// searches prompt text or image bytes for these words. A non-empty flagged_input
+// is itself a flag; its text is not compared to the wording list.
 function recordSignals(value: unknown, depth: number): boolean {
   const record = asRecord(value);
   if (!record || depth > 5) return false;
@@ -569,6 +599,7 @@ function recordSignals(value: unknown, depth: number): boolean {
   if (details && (reasonList(details["Moderation Reasons"]) || reasonList(details.reasons))) return true;
   if (metadataSignals(record.metadata, depth + 1)) return true;
   if (recordSignals(record.error, depth + 1)) return true;
+  if (recordSignals(record.innererror, depth + 1)) return true;
   const message = asRecord(record.message);
   if (message && typeof message.refusal === "string" && message.refusal.trim()) return true;
   const choices = record.choices;
@@ -578,6 +609,68 @@ function recordSignals(value: unknown, depth: number): boolean {
       const row = asRecord(item);
       if (row && recordSignals(row.error, depth + 1)) return true;
     }
+  }
+  return false;
+}
+
+const SKIPPED_MESSAGE_KEYS = new Set([
+  "flagged_input",
+  "prompt",
+  "input",
+  "b64_json",
+  "url",
+  "image",
+  "image_url",
+  "choices",
+  "authorization",
+]);
+
+function moderationText(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 4000) return false;
+  if (trimmed.length > 300 && !/\s/.test(trimmed)) return false;
+  return POLICY_MESSAGE.test(trimmed);
+}
+
+function rawTextSignals(raw: string, depth: number): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (trimmed.length > 20_000) return moderationText(trimmed.slice(0, 4000));
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (Array.isArray(parsed)) return parsed.some((item) => messageSignals(item, depth + 1));
+      return messageSignals(parsed, depth + 1);
+    } catch {
+      return moderationText(trimmed);
+    }
+  }
+  return moderationText(trimmed);
+}
+
+// Provider sentences, including ones nested under metadata.raw. Prompt fields
+// and image payloads are skipped so a prompt that merely contains these words
+// does not count.
+function messageSignals(value: unknown, depth: number): boolean {
+  if (depth > 6) return false;
+  const record = asRecord(value);
+  if (!record) return false;
+  for (const [key, item] of Object.entries(record)) {
+    const lower = key.toLowerCase();
+    if (lower === "data" && Array.isArray(item)) {
+      for (const entry of item) {
+        const row = asRecord(entry);
+        if (row && messageSignals(row.error, depth + 1)) return true;
+      }
+      continue;
+    }
+    if (SKIPPED_MESSAGE_KEYS.has(lower)) continue;
+    if (lower === "raw" && typeof item === "string") {
+      if (rawTextSignals(item, depth)) return true;
+      continue;
+    }
+    if (typeof item === "string" && MESSAGE_TEXT_KEYS.has(lower) && moderationText(item)) return true;
+    if (MESSAGE_NEST_KEYS.has(lower) && messageSignals(item, depth + 1)) return true;
   }
   return false;
 }
@@ -600,14 +693,109 @@ function budgetBlock(payload: unknown): boolean {
 }
 
 function isModerationRefusal(status: number, payload: unknown): boolean {
-  if (status >= 500 || status === 401 || status === 402 || status === 404 || status === 408 || status === 429) {
-    return false;
-  }
+  if (!MODERATION_STATUSES.has(status)) return false;
   if (budgetBlock(payload)) return false;
   if (status === 200 && imagePayloadHasPicture(payload)) return false;
   if (recordSignals(payload, 0)) return true;
-  if (status !== 403 && status !== 200) return false;
-  return POLICY_MESSAGE.test(providerMessage(payload, status));
+  return messageSignals(payload, 0);
+}
+
+const PROVIDER_OUTCOME = "generation_provider_outcome";
+const PROMPT_PREVIEW_CHARS = 80;
+const LOG_TEXT_CHARS = 240;
+const OMITTED_LOG_KEYS = new Set([
+  "authorization",
+  "api_key",
+  "apikey",
+  "b64_json",
+  "image",
+  "images",
+  "image_url",
+  "flagged_input",
+]);
+
+function redactBlobs(value: string): string {
+  return value
+    .replace(/data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=\s]+/gi, "[omitted]")
+    .replace(/[A-Za-z0-9+/]{200,}={0,2}/g, "[omitted]");
+}
+
+function loggedString(value: string, apiKey: string, limit: number): string {
+  const clean = redactBlobs(scrub(value, apiKey)).replace(/\s+/g, " ").trim();
+  if (clean.length <= limit) return clean;
+  return `${clean.slice(0, limit)}...`;
+}
+
+function sanitizeForLog(value: unknown, apiKey: string, depth: number): unknown {
+  if (depth > 6) return "[truncated]";
+  if (typeof value === "string") {
+    if (value.length > 200 && !/\s/.test(value.slice(0, 200))) return "[omitted]";
+    return loggedString(value, apiKey, LOG_TEXT_CHARS);
+  }
+  if (typeof value === "number" || typeof value === "boolean" || value === null) return value;
+  if (Array.isArray(value)) return value.slice(0, 10).map((item) => sanitizeForLog(item, apiKey, depth + 1));
+  const record = asRecord(value);
+  if (!record) return null;
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(record)) {
+    const lower = key.toLowerCase();
+    if (OMITTED_LOG_KEYS.has(lower)) {
+      out[key] = "[omitted]";
+      continue;
+    }
+    if (lower === "prompt" || lower === "input") {
+      out[key] = typeof item === "string" ? loggedString(item, apiKey, PROMPT_PREVIEW_CHARS) : "[omitted]";
+      continue;
+    }
+    out[key] = sanitizeForLog(item, apiKey, depth + 1);
+  }
+  return out;
+}
+
+function errorCodeOf(payload: unknown, apiKey: string): string | number | null {
+  const code = asRecord(asRecord(payload)?.error)?.code;
+  if (typeof code === "number" && Number.isFinite(code)) return code;
+  if (typeof code === "string" && code.trim()) return loggedString(code, apiKey, 120);
+  return null;
+}
+
+function errorForLog(payload: unknown, apiKey: string): { bodyKeys: string[]; error: unknown } | null {
+  const record = asRecord(payload);
+  if (!record) return null;
+  const bodyKeys = Object.keys(record).slice(0, 30);
+  if ("error" in record) return { bodyKeys, error: sanitizeForLog(record.error, apiKey, 0) };
+  const picked: Record<string, unknown> = {};
+  for (const key of ["message", "code", "metadata", "status", "details", "type"]) {
+    if (key in record) picked[key] = record[key];
+  }
+  return { bodyKeys, error: Object.keys(picked).length > 0 ? sanitizeForLog(picked, apiKey, 0) : null };
+}
+
+function logProviderOutcome(
+  details: {
+    moderation: boolean;
+    httpStatus: number | null;
+    modelId: string;
+    prompt: string;
+    payload: unknown;
+    message: string;
+  },
+  apiKey: string,
+): void {
+  const shaped = details.payload === null || details.payload === undefined ? null : errorForLog(details.payload, apiKey);
+  const line = {
+    event: PROVIDER_OUTCOME,
+    moderation: details.moderation,
+    httpStatus: details.httpStatus,
+    modelId: details.modelId,
+    errorCode: details.payload === null || details.payload === undefined ? null : errorCodeOf(details.payload, apiKey),
+    message: loggedString(details.message, apiKey, LOG_TEXT_CHARS),
+    ...(shaped ? { bodyKeys: shaped.bodyKeys, error: shaped.error } : {}),
+    prompt: loggedString(details.prompt, apiKey, PROMPT_PREVIEW_CHARS),
+  };
+  const encoded = `${PROVIDER_OUTCOME} ${JSON.stringify(line)}`;
+  if (details.moderation) console.warn(encoded);
+  else console.error(encoded);
 }
 
 function reportedUsage(payload: unknown): Usage | null {
@@ -711,6 +899,17 @@ async function attemptModel(model: ModelChoice, ctx: CallContext): Promise<Model
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Could not reach OpenRouter.";
+    logProviderOutcome(
+      {
+        moderation: false,
+        httpStatus: null,
+        modelId: model.modelId,
+        prompt: ctx.prompt,
+        payload: null,
+        message,
+      },
+      ctx.apiKey,
+    );
     throw new GatewayError(scrub(message, ctx.apiKey));
   }
 
@@ -718,16 +917,42 @@ async function attemptModel(model: ModelChoice, ctx: CallContext): Promise<Model
   try {
     payload = await response.json();
   } catch {
-    throw new GatewayError(scrub(`OpenRouter returned ${response.status} with an unreadable body.`, ctx.apiKey));
+    const message = `OpenRouter returned ${response.status} with an unreadable body.`;
+    logProviderOutcome(
+      {
+        moderation: false,
+        httpStatus: response.status,
+        modelId: model.modelId,
+        prompt: ctx.prompt,
+        payload: null,
+        message,
+      },
+      ctx.apiKey,
+    );
+    throw new GatewayError(scrub(message, ctx.apiKey));
   }
 
-  const refused = imageApi && isModerationRefusal(response.status, payload);
+  const moderation = isModerationRefusal(response.status, payload);
+  const refused = imageApi && moderation;
+  if (moderation || !response.ok) {
+    logProviderOutcome(
+      {
+        moderation,
+        httpStatus: response.status,
+        modelId: model.modelId,
+        prompt: ctx.prompt,
+        payload,
+        message: providerMessage(payload, response.status),
+      },
+      ctx.apiKey,
+    );
+  }
   if (!response.ok && !refused) {
     throw new GatewayError(scrub(providerMessage(payload, response.status), ctx.apiKey));
   }
   const parsed = refused ? null : imageApi ? parseImageCall(payload) : parseCall(payload, ctx.assetType);
   if (!parsed) {
-    if (refused || (imageApi && isModerationRefusal(response.status, payload))) {
+    if (refused) {
       const usage = reportedUsage(payload);
       return {
         kind: "refused",
@@ -739,11 +964,22 @@ async function attemptModel(model: ModelChoice, ctx: CallContext): Promise<Model
     }
     const usage = payload && typeof payload === "object" ? (payload as { usage?: Usage }).usage : undefined;
     const sawCost = toMicros(usage?.cost) !== null;
-    throw new GatewayError(
+    const message =
       sawCost && (imageApi || ctx.assetType === "image")
         ? EMPTY_IMAGE
-        : "OpenRouter returned no usable reply or cost, so nothing was logged.",
+        : "OpenRouter returned no usable reply or cost, so nothing was logged.";
+    logProviderOutcome(
+      {
+        moderation: false,
+        httpStatus: response.status,
+        modelId: model.modelId,
+        prompt: ctx.prompt,
+        payload,
+        message,
+      },
+      ctx.apiKey,
     );
+    throw new GatewayError(message);
   }
 
   return { kind: "ok", parsed, ceilingMicros: ceiling };
