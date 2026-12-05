@@ -430,7 +430,7 @@ test("a signed-in member can read model config and nothing else is enabled twice
   const rows = await memberA.client
     .from("model_configs")
     .select(
-      "asset_type, quality_tier, model_id, max_cost_usd, max_image_usd, enabled, note, request_api, image_resolution, image_quality, image_aspect_ratio",
+      "asset_type, quality_tier, model_id, max_cost_usd, max_image_usd, enabled, note, request_api, image_resolution, image_quality, image_aspect_ratio, fallback_quality_tier",
     );
   expect(rows.error).toBeNull();
   expect(rows.data).toHaveLength(namedModels.length + refusedModels.length);
@@ -464,6 +464,8 @@ test("a signed-in member can read model config and nothing else is enabled twice
     expect(row?.image_quality).toBe(quality);
     expect(row?.image_aspect_ratio).toBe(aspectRatio);
     expect(Number(row?.max_image_usd)).toBeCloseTo(maxImage, 6);
+    const fallback = qualityTier === "standard" ? "best" : qualityTier === "best" ? "standard" : null;
+    expect(row?.fallback_quality_tier).toBe(fallback);
   }
 
   for (const row of rows.data ?? []) {
@@ -472,6 +474,7 @@ test("a signed-in member can read model config and nothing else is enabled twice
     expect(row.image_resolution).toBeNull();
     expect(row.image_quality).toBeNull();
     expect(row.image_aspect_ratio).toBeNull();
+    expect(row.fallback_quality_tier).toBeNull();
   }
 });
 

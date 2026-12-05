@@ -87,6 +87,7 @@ export async function POST(request: Request) {
       outputTokens: result.outputTokens,
       imageCount: result.imageCount,
       ...(result.images && result.images.length > 0 ? { images: result.images } : {}),
+      ...(result.fallbackNote ? { fallbackNote: result.fallbackNote } : {}),
       ...(result.warning ? { warning: result.warning } : {}),
       ...(result.costLogged === false ? { costLogged: false } : {}),
     });
