@@ -49,6 +49,8 @@ const sessions: {
   workspaceA: string;
   workspaceB: string;
   generationB: string;
+  handleA: string;
+  handleB: string;
 } = {
   admin: null,
   ownerA: null,
@@ -58,6 +60,8 @@ const sessions: {
   workspaceA: "",
   workspaceB: "",
   generationB: "",
+  handleA: "",
+  handleB: "",
 };
 
 function randomPassword() {
@@ -169,6 +173,37 @@ beforeAll(async () => {
     .single();
   if (generationB.error || !generationB.data) throw new Error(generationB.error?.message ?? "generation B");
   sessions.generationB = generationB.data.id;
+
+  const handleA = await admin
+    .from("handles")
+    .insert({
+      workspace_id: sessions.workspaceA,
+      platform: "Instagram",
+      name: "@dave.grows",
+      learned_summary: "handle-a private style",
+      kept_post_count: 9,
+      default_tones: ["Funny"],
+      words_to_avoid: ["#blessed"],
+    })
+    .select("id")
+    .single();
+  if (handleA.error || !handleA.data) throw new Error(handleA.error?.message ?? "handle A");
+  const handleB = await admin
+    .from("handles")
+    .insert({
+      workspace_id: sessions.workspaceB,
+      platform: "TikTok",
+      name: "@backyardheat",
+      learned_summary: "handle-b private style",
+      kept_post_count: 3,
+      default_tones: ["Funny", "Irreverent"],
+      words_to_avoid: ["mild"],
+    })
+    .select("id")
+    .single();
+  if (handleB.error || !handleB.data) throw new Error(handleB.error?.message ?? "handle B");
+  sessions.handleA = handleA.data.id;
+  sessions.handleB = handleB.data.id;
 }, 30_000);
 
 afterAll(async () => {
@@ -591,13 +626,16 @@ test("the anon key cannot read workspace data or model config", async () => {
   const members = await anon.from("workspace_members").select("user_id");
   const spend = await anon.from("workspace_monthly_spend").select("workspace_id, spend_usd");
   const models = await anon.from("model_configs").select("model_id, note");
+  const handles = await anon.from("handles").select("name, learned_summary");
 
-  for (const result of [workspaces, generations, members, spend, models]) {
+  for (const result of [workspaces, generations, members, spend, models, handles]) {
     expect(result.error).not.toBeNull();
     expect(JSON.stringify(result.data ?? [])).not.toContain(promptA);
     expect(JSON.stringify(result.data ?? [])).not.toContain(promptB);
     expect(JSON.stringify(result.data ?? [])).not.toContain("openrouter/auto");
     expect(JSON.stringify(result.data ?? [])).not.toContain("claude-haiku-5.5");
+    expect(JSON.stringify(result.data ?? [])).not.toContain("handle-a private style");
+    expect(JSON.stringify(result.data ?? [])).not.toContain("handle-b private style");
   }
 });
 
@@ -613,4 +651,192 @@ test("the service role can read monthly spend for the gateway", async () => {
   expect(spend.data?.workspace_id).toBe(sessions.workspaceA);
   expect(Number(spend.data?.spend_usd)).toBeCloseTo(0.25);
   expect(Number(spend.data?.monthly_spend_cap_usd)).toBeGreaterThan(0);
+});
+
+test("a member only reads handles in their own workspace", async () => {
+  const ownerA = sessions.ownerA;
+  const ownerB = sessions.ownerB;
+  if (!ownerA || !ownerB) throw new Error("handle read setup missing");
+
+  const mine = await ownerA.client.from("handles").select("id, name, learned_summary, workspace_id");
+  expect(mine.error).toBeNull();
+  expect(mine.data).toEqual([
+    {
+      id: sessions.handleA,
+      name: "@dave.grows",
+      learned_summary: "handle-a private style",
+      workspace_id: sessions.workspaceA,
+    },
+  ]);
+
+  const hidden = await ownerA.client.from("handles").select("name").eq("id", sessions.handleB);
+  expect(hidden.error).toBeNull();
+  expect(hidden.data).toEqual([]);
+
+  const other = await ownerB.client.from("handles").select("name, learned_summary");
+  expect(other.error).toBeNull();
+  expect(other.data).toEqual([{ name: "@backyardheat", learned_summary: "handle-b private style" }]);
+});
+
+test("a member can add, edit, and remove a handle in their workspace", async () => {
+  const admin = sessions.admin;
+  const memberA = sessions.memberA;
+  if (!admin || !memberA) throw new Error("member setup missing");
+
+  const created = await memberA.client
+    .from("handles")
+    .insert({ workspace_id: sessions.workspaceA, platform: "Threads", name: "@member.writes" })
+    .select("id, learned_summary, kept_post_count, default_tones, audience, words_to_avoid, examples")
+    .single();
+  expect(created.error).toBeNull();
+  const id = created.data?.id;
+  expect(id).toBeTruthy();
+  expect(created.data).toMatchObject({
+    learned_summary: "",
+    kept_post_count: 0,
+    default_tones: [],
+    audience: "",
+    words_to_avoid: [],
+    examples: "",
+  });
+
+  try {
+    const edited = await memberA.client
+      .from("handles")
+      .update({
+        learned_summary: "Short and jokey.",
+        kept_post_count: 2,
+        default_tones: ["Funny", "Irreverent"],
+        audience: "Gardeners",
+        words_to_avoid: ["#blessed"],
+        examples: "Past post one",
+        name: "Dave (personal page)",
+        platform: "Facebook",
+      })
+      .eq("id", id)
+      .select(
+        "name, platform, learned_summary, kept_post_count, default_tones, audience, words_to_avoid, examples, workspace_id",
+      )
+      .single();
+    expect(edited.error).toBeNull();
+    expect(edited.data).toEqual({
+      name: "Dave (personal page)",
+      platform: "Facebook",
+      learned_summary: "Short and jokey.",
+      kept_post_count: 2,
+      default_tones: ["Funny", "Irreverent"],
+      audience: "Gardeners",
+      words_to_avoid: ["#blessed"],
+      examples: "Past post one",
+      workspace_id: sessions.workspaceA,
+    });
+
+    const removed = await memberA.client.from("handles").delete().eq("id", id).select("id");
+    expect(removed.error).toBeNull();
+    expect(removed.data).toEqual([{ id }]);
+  } finally {
+    await admin.from("handles").delete().eq("id", id);
+  }
+});
+
+test("a member cannot read or change another workspace's handles", async () => {
+  const admin = sessions.admin;
+  const ownerA = sessions.ownerA;
+  if (!admin || !ownerA) throw new Error("handle write setup missing");
+
+  const inserted = await ownerA.client
+    .from("handles")
+    .insert({ workspace_id: sessions.workspaceB, platform: "Instagram", name: "@smuggled" })
+    .select("id");
+  const edited = await ownerA.client
+    .from("handles")
+    .update({ learned_summary: "stolen style", name: "stolen" })
+    .eq("id", sessions.handleB)
+    .select("id");
+  const removed = await ownerA.client.from("handles").delete().eq("id", sessions.handleB).select("id");
+
+  expect(inserted.error?.code).toBe("42501");
+  expect(inserted.data ?? []).toEqual([]);
+  expect(edited.error).toBeNull();
+  expect(edited.data ?? []).toEqual([]);
+  expect(removed.error).toBeNull();
+  expect(removed.data ?? []).toEqual([]);
+
+  const after = await admin.from("handles").select("name, learned_summary, workspace_id").eq("id", sessions.handleB).single();
+  expect(after.data).toEqual({
+    name: "@backyardheat",
+    learned_summary: "handle-b private style",
+    workspace_id: sessions.workspaceB,
+  });
+  const smuggled = await admin.from("handles").select("id").eq("name", "@smuggled");
+  expect(smuggled.data ?? []).toEqual([]);
+});
+
+test("an app admin who is not a member cannot read or write handles", async () => {
+  const admin = sessions.admin;
+  const appAdmin = sessions.appAdmin;
+  if (!admin || !appAdmin) throw new Error("app admin missing");
+
+  const seen = await appAdmin.client.from("handles").select("name, learned_summary");
+  expect(seen.error).toBeNull();
+  expect(seen.data ?? []).toEqual([]);
+
+  const inserted = await appAdmin.client
+    .from("handles")
+    .insert({ workspace_id: sessions.workspaceA, platform: "Instagram", name: "@admin.snoops" })
+    .select("id");
+  expect(inserted.error?.code).toBe("42501");
+  expect(inserted.data ?? []).toEqual([]);
+
+  const leftover = await admin.from("handles").select("id").eq("name", "@admin.snoops");
+  expect(leftover.data ?? []).toEqual([]);
+});
+
+test("a handle stays in the workspace it was added to", async () => {
+  const admin = sessions.admin;
+  if (!admin) throw new Error("admin client missing");
+  const moved = await admin.from("handles").update({ workspace_id: sessions.workspaceB }).eq("id", sessions.handleA);
+  expect(moved.error?.message ?? "").toContain("stays in the workspace");
+  const row = await admin.from("handles").select("workspace_id, name").eq("id", sessions.handleA).single();
+  expect(row.data).toEqual({ workspace_id: sessions.workspaceA, name: "@dave.grows" });
+});
+
+test("the database rejects a platform or tone the Handles screen does not offer", async () => {
+  const admin = sessions.admin;
+  const memberA = sessions.memberA;
+  if (!admin || !memberA) throw new Error("member setup missing");
+
+  const platform = await memberA.client
+    .from("handles")
+    .insert({ workspace_id: sessions.workspaceA, platform: "MySpace", name: "@nope" })
+    .select("id");
+  const tone = await memberA.client
+    .from("handles")
+    .insert({
+      workspace_id: sessions.workspaceA,
+      platform: "Instagram",
+      name: "@nope-tone",
+      default_tones: ["Silly"],
+    })
+    .select("id");
+  const blank = await memberA.client
+    .from("handles")
+    .insert({ workspace_id: sessions.workspaceA, platform: "Instagram", name: "   " })
+    .select("id");
+  const repeated = await memberA.client
+    .from("handles")
+    .insert({
+      workspace_id: sessions.workspaceA,
+      platform: "X",
+      name: "@repeat-tone",
+      default_tones: ["Calm", "Calm"],
+    })
+    .select("id");
+
+  for (const result of [platform, tone, blank, repeated]) {
+    expect(result.error?.code).toBe("23514");
+    expect(result.data ?? []).toEqual([]);
+  }
+  const leftover = await admin.from("handles").select("id").in("name", ["@nope", "@nope-tone", "@repeat-tone"]);
+  expect(leftover.data ?? []).toEqual([]);
 });
