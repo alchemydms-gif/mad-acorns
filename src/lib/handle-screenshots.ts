@@ -39,14 +39,40 @@ export function parseScreenshotContentType(value: string): ScreenshotContentType
   return contentType as ScreenshotContentType;
 }
 
-export function parseScreenshotBytes(bytes: Uint8Array): Uint8Array {
-  if (!(bytes instanceof Uint8Array) || bytes.byteLength < 1) {
+export const SCREENSHOT_URL_SECONDS = 15 * 60;
+
+export function parseScreenshotByteLength(byteLength: number): number {
+  if (!Number.isInteger(byteLength) || byteLength < 1) {
     throw new HandleDataError("Choose an image first.");
   }
-  if (bytes.byteLength > SCREENSHOT_MAX_BYTES) {
+  if (byteLength > SCREENSHOT_MAX_BYTES) {
     throw new HandleDataError("Each screenshot must be 5 MB or smaller.");
   }
+  return byteLength;
+}
+
+export function parseScreenshotBytes(bytes: Uint8Array): Uint8Array {
+  if (!(bytes instanceof Uint8Array)) {
+    throw new HandleDataError("Choose an image first.");
+  }
+  parseScreenshotByteLength(bytes.byteLength);
   return bytes;
+}
+
+/** A short-lived Storage signed URL. Public object links are refused. */
+export function isPrivateSignedUrl(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return false;
+  const path = url.pathname;
+  if (path.includes("/object/public/")) return false;
+  if (!path.includes(`/object/sign/${HANDLE_EXAMPLE_BUCKET}/`)) return false;
+  const token = url.searchParams.get("token");
+  return typeof token === "string" && token.length > 0;
 }
 
 function extensionFor(contentType: ScreenshotContentType): string {
@@ -174,6 +200,20 @@ export async function readHandleScreenshot(
     throw new HandleDataError(`Screenshot lookup failed: ${downloaded.error?.message ?? "missing file"}`);
   }
   return { screenshot, bytes: new Uint8Array(await downloaded.data.arrayBuffer()) };
+}
+
+export async function signedUrlForHandleScreenshot(
+  supabase: SupabaseClient,
+  screenshot: HandleExampleScreenshot,
+): Promise<string> {
+  const signed = await supabase.storage
+    .from(HANDLE_EXAMPLE_BUCKET)
+    .createSignedUrl(screenshot.path, SCREENSHOT_URL_SECONDS);
+  const url = signed.data?.signedUrl;
+  if (signed.error || !url || !isPrivateSignedUrl(url)) {
+    throw new HandleDataError("Screenshot link was not private.");
+  }
+  return url;
 }
 
 export async function removeHandleScreenshot(supabase: SupabaseClient, screenshotId: string): Promise<void> {

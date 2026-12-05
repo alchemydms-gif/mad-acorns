@@ -48,6 +48,7 @@ async function HomeScreen({ loadFailed }: { loadFailed: boolean }) {
         workspace={current}
         workspaceCount={loaded.workspaces.length}
         isAdmin={await viewerIsAdmin(supabase)}
+        current="home"
       />
       <main className="mx-auto w-full max-w-[1180px] px-[max(1rem,3vw)] pt-8 pb-16">
         <Board rooms={loaded.workspaces} initialWorkspaceId={current.id} />
