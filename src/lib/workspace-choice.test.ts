@@ -14,14 +14,17 @@ import {
 const garden = "11111111-1111-4111-8111-111111111111";
 const kitchen = "22222222-2222-4222-8222-222222222222";
 
-test("a Handles visit survives the cookie hop, and other addresses do not", () => {
+test("a Handles or Admin visit survives the cookie hop, and other addresses do not", () => {
   const enter = { destination: "enter" as const, workspaceId: garden, setCookie: true };
   expect(continueDestination(enter, "/handles")).toBe("/handles");
+  expect(continueDestination(enter, "/admin")).toBe("/admin");
+  expect(continueDestination(enter, "/admin/extra")).toBe("/");
   expect(continueDestination(enter, null)).toBe("/");
   expect(continueDestination(enter, "/settings")).toBe("/");
   expect(continueDestination(enter, "https://example.com")).toBe("/");
   expect(continueDestination({ destination: "pick" }, "/handles")).toBe("/workspaces");
-  expect(continueDestination({ destination: "empty" }, "/handles")).toBe("/");
+  expect(continueDestination({ destination: "pick" }, "/admin")).toBe("/workspaces");
+  expect(continueDestination({ destination: "empty" }, "/admin")).toBe("/");
 });
 
 test("one workspace skips the picker and is the one we remember", () => {
