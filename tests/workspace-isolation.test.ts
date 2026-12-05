@@ -1228,3 +1228,83 @@ test("another workspace cannot read what's on your mind, its photos, or its link
     await admin.from("post_inputs").delete().eq("id", inputId);
   }
 });
+
+test("another workspace cannot read pitched ideas", async () => {
+  const admin = sessions.admin;
+  const memberA = sessions.memberA;
+  const ownerB = sessions.ownerB;
+  const appAdmin = sessions.appAdmin;
+  if (!admin || !memberA || !ownerB || !appAdmin) throw new Error("idea setup missing");
+
+  const created = await admin
+    .from("post_inputs")
+    .insert({ workspace_id: sessions.workspaceA, note: "workspace-a private thought", status: "open" })
+    .select("id")
+    .single();
+  if (created.error || !created.data) throw new Error(created.error?.message ?? "post input");
+  const inputId = created.data.id as string;
+  const title = "workspace-a private idea";
+
+  try {
+    const set = await memberA.client
+      .from("post_idea_sets")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        post_input_id: inputId,
+        mode: "shared",
+        steer: "",
+        notices: "",
+        image_count: 0,
+        link_count: 0,
+      })
+      .select("id")
+      .single();
+    expect(set.error).toBeNull();
+    const setId = set.data?.id as string;
+    const idea = await memberA.client
+      .from("post_ideas")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        post_input_id: inputId,
+        set_id: setId,
+        position: 1,
+        title,
+        hook: "A private hook.",
+        reason: "Because it is theirs.",
+        source: "From your note",
+      })
+      .select("id, title")
+      .single();
+    expect(idea.error).toBeNull();
+    expect(idea.data?.title).toBe(title);
+
+    const hidden = await ownerB.client.from("post_ideas").select("title");
+    expect(hidden.data ?? []).toEqual([]);
+    expect(JSON.stringify(hidden.data ?? [])).not.toContain(title);
+    const hiddenSets = await ownerB.client.from("post_idea_sets").select("id");
+    expect(hiddenSets.data ?? []).toEqual([]);
+    const adminRows = await appAdmin.client.from("post_ideas").select("title");
+    expect(adminRows.data ?? []).toEqual([]);
+
+    const stolen = await ownerB.client
+      .from("post_ideas")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        post_input_id: inputId,
+        set_id: setId,
+        position: 2,
+        title: "stolen idea",
+        hook: "Nope.",
+        reason: "Nope.",
+        source: "From your note",
+      })
+      .select("id");
+    expect(stolen.error?.code).toBe("42501");
+    const edited = await ownerB.client.from("post_ideas").update({ title: "stolen" }).eq("id", idea.data?.id).select("id");
+    expect(edited.data ?? []).toEqual([]);
+    const still = await memberA.client.from("post_ideas").select("title").eq("id", idea.data?.id).single();
+    expect(still.data?.title).toBe(title);
+  } finally {
+    await admin.from("post_inputs").delete().eq("id", inputId);
+  }
+});

@@ -1666,3 +1666,33 @@ test("a spend cap or a price ceiling is not a provider error and is not logged",
     spies.forEach((spy) => spy.mockRestore());
   }
 });
+
+const photo =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+test("a photo is reserved before the call and is left out of the generation log", async () => {
+  const blocked = setup({ spend: { monthly_spend_cap_usd: "0.000200", spend_usd: "0" } });
+  await expect(
+    generate({ ...request, prompt: "Hi", images: [{ mediaType: "image/png", base64: photo }] }, blocked.deps),
+  ).rejects.toBeInstanceOf(SpendCapError);
+  expect(blocked.requests).toHaveLength(0);
+  expect(blocked.inserted).toHaveLength(0);
+
+  const tight = setup({
+    model: { ...draft, max_cost_usd: "0.000150" },
+    spend: { monthly_spend_cap_usd: "1", spend_usd: "0" },
+  });
+  await expect(
+    generate({ ...request, prompt: "Hi", images: [{ mediaType: "image/png", base64: photo }] }, tight.deps),
+  ).rejects.toBeInstanceOf(CostCeilingError);
+  expect(tight.requests).toHaveLength(0);
+
+  const { deps, requests, inserted } = setup({ spend: { monthly_spend_cap_usd: "1", spend_usd: "0" } });
+  await generate({ ...request, prompt: "Hi", images: [{ mediaType: "image/png", base64: photo }] }, deps);
+  const body = JSON.parse(String(requests[0]?.init?.body));
+  const content = body.messages[0].content;
+  expect(content[0]).toEqual({ type: "text", text: "Hi" });
+  expect(content[1].image_url.url).toContain(photo);
+  expect(inserted[0]?.prompt).toBe("Hi");
+  expect(JSON.stringify(inserted)).not.toContain(photo);
+});

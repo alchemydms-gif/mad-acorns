@@ -26,9 +26,9 @@ test("fill, validate, and save what's on your mind", async ({ page }) => {
 
   await expect(page.getByRole("heading", { name: "What's on your mind?" })).toBeVisible();
   await expect(page.getByRole("link", { name: "New post" })).toHaveAttribute("aria-current", "page");
-  await expect(page.getByRole("button", { name: "Show me ideas" })).toBeDisabled();
-  await expect(page.getByRole("button", { name: "I've got nothing, inspire me" })).toBeDisabled();
-  await expect(page.getByText("Ideas come in the next update.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Show me ideas" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "I've got nothing, inspire me" })).toBeEnabled();
+  await expect(page.getByText("Ideas come in the next update.")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "History" })).toBeDisabled();
 
   await page.getByRole("link", { name: "Handles" }).click();

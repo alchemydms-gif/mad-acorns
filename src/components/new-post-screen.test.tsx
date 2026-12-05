@@ -26,7 +26,7 @@ const items: InspirationView[] = [
   },
 ];
 
-test("draws the note, inspiration, and leaves idea buttons inactive", () => {
+test("draws the note, inspiration, and offers both idea buttons", () => {
   const html = renderToStaticMarkup(
     <NewPostScreen workspaceId={workspaceId} note="Made hot sauce." items={items} />,
   );
@@ -46,9 +46,7 @@ test("draws the note, inspiration, and leaves idea buttons inactive", () => {
   expect(html).toContain("seriouseats.com/hot-sauce-guide");
   expect(html).toContain("Show me ideas");
   expect(html).toContain("I&#x27;ve got nothing, inspire me");
-  expect(html).toContain("Later");
-  expect(html).toContain("Ideas come in the next update.");
-  expect(html).toContain('disabled=""');
+  expect(html).not.toContain("Ideas come in the next update.");
   expect(html).not.toContain("Recent posts");
   expect(html).not.toContain("Which accounts");
 });
