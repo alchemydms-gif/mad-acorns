@@ -1,0 +1,138 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync } from "node:fs";
+import { expect, test, type Page } from "@playwright/test";
+
+const artifacts = "/opt/cursor/artifacts";
+
+test.use({ video: "on" });
+
+test("make the post shows the caption and the picture, and the cap blocks with a plain message", async ({ page }) => {
+  test.setTimeout(120_000);
+  mkdirSync(artifacts, { recursive: true });
+  const stamp = Date.now();
+  const email = `playwright-draft-${stamp}@example.com`;
+  const workspace = `Playwright draft ${stamp}`;
+  invite(email, ["--workspace", workspace]);
+  await raiseCap(workspace);
+
+  await signIn(page, email);
+  await page.getByRole("link", { name: "Handles" }).click();
+  const add = page.getByRole("form", { name: "Add a handle" });
+  await add.getByLabel("Platform").selectOption("Instagram");
+  await add.getByLabel("Handle or page name").fill("@dave.grows");
+  await add.getByRole("button", { name: "Add handle" }).click();
+  await expect(page.getByRole("heading", { level: 2, name: "@dave.grows" })).toBeVisible();
+
+  await page.getByRole("button", { name: "New post", exact: true }).click();
+  await page.getByRole("button", { name: "I've got nothing, inspire me" }).click();
+  await page.getByRole("button", { name: "Use this" }).first().click();
+  await page.getByRole("button", { name: "@dave.grows" }).click();
+  await page.getByRole("button", { name: "Skip to the brief" }).click();
+  await expect(page.getByRole("heading", { name: "Check the brief" })).toBeVisible();
+  await expect(page.getByText("Up to $0.33 per version")).toBeVisible();
+  const make = page.getByRole("button", { name: "Make the post" });
+  await expect(make).toBeEnabled();
+
+  await setPostFixture(page, "cap");
+  await make.click();
+  await expect(page.getByRole("alert").filter({ hasText: "This would go over the monthly budget." })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Check the brief" })).toBeVisible();
+  await expect(page.getByText("OpenRouter")).toHaveCount(0);
+  await expect(page.getByText("claude")).toHaveCount(0);
+  await page.screenshot({ path: `${artifacts}/draft-cap.png`, fullPage: true });
+
+  await setPostFixture(page, "ok");
+  await page.getByRole("button", { name: "Make the post" }).click();
+  await expect(page.getByRole("heading", { name: "Review the draft" })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Caption", exact: true })).toHaveValue(
+    "Wear gloves when you bottle the hot sauce.",
+  );
+  await expect(page.getByText("#hotsauce")).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Alt text", exact: true })).toHaveValue(
+    "A jar of red sauce on a wooden table.",
+  );
+  await expect(page.getByRole("img", { name: "A jar of red sauce on a wooden table." })).toBeVisible();
+  await expect(page.getByText("4:5 for Instagram")).toBeVisible();
+  await expect(page.getByText("Nothing is posted.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Redo image" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Redo caption" })).toHaveCount(0);
+  await expect(page.getByText("OpenRouter")).toHaveCount(0);
+  await page.screenshot({ path: `${artifacts}/draft-review.png`, fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: `${artifacts}/draft-review-mobile.png`, fullPage: true });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.getByRole("link", { name: "Change the brief" }).click();
+  await expect(page.getByRole("heading", { name: "Check the brief" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Review the draft" })).toBeVisible();
+
+  const video = page.video();
+  await page.close();
+  if (video) await video.saveAs(`${artifacts}/draft-review.webm`);
+});
+
+function raiseCap(name: string) {
+  const literal = `'${name.replaceAll("'", "''")}'`;
+  const sql = `update public.workspaces set monthly_spend_cap_usd = 5 where name = ${literal} returning id`;
+  const out = execFileSync("npx", ["supabase", "db", "query", "--output-format", "json", sql], {
+    encoding: "utf8",
+    env: process.env,
+  });
+  const parsed = JSON.parse(out.slice(out.indexOf("{"))) as { rows?: { id?: string }[] };
+  if (!parsed.rows || parsed.rows.length !== 1) throw new Error("Could not raise the cap.");
+}
+
+async function setPostFixture(page: Page, value: string) {
+  const urls = ["http://localhost:3000", "http://127.0.0.1:3000"];
+  await page.context().addCookies(urls.map((url) => ({ name: "mad_acorns_post_fixture", value, url })));
+}
+
+function invite(email: string, args: string[]) {
+  execFileSync(process.execPath, ["scripts/invite.mjs", email, ...args], {
+    encoding: "utf8",
+    env: process.env,
+  });
+}
+
+async function signIn(page: Page, email: string) {
+  await page.goto("/sign-in");
+  const requestedAt = Date.now();
+  await page.getByLabel("Email").fill(email);
+  await page.getByRole("button", { name: "Email me a sign-in link" }).click();
+  await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
+  await page.goto(await magicLink(email, requestedAt));
+  await expect(page.getByRole("heading", { name: "What's on your mind?" })).toBeVisible();
+}
+
+async function magicLink(email: string, requestedAt: number) {
+  const inbox = process.env.MAILPIT_URL;
+  if (!inbox) throw new Error("Set MAILPIT_URL from `npx supabase status --env`.");
+  const deadline = Date.now() + 20_000;
+  let last = "";
+  while (Date.now() < deadline) {
+    const response = await fetch(`${inbox}/api/v1/messages`);
+    if (response.ok) {
+      const payload = (await response.json()) as {
+        messages?: { ID: string; Created: string; To?: { Address: string }[] }[];
+      };
+      const messages = payload.messages ?? [];
+      const mine = messages
+        .filter(
+          (message) =>
+            Date.parse(message.Created) >= requestedAt - 5_000 &&
+            message.To?.some((to) => to.Address.toLowerCase() === email),
+        )
+        .sort((a, b) => Date.parse(b.Created) - Date.parse(a.Created))[0];
+      if (mine) {
+        const detail = await fetch(`${inbox}/api/v1/message/${mine.ID}`);
+        const body = (await detail.json()) as { Text?: string; HTML?: string };
+        const found = (body.Text || body.HTML || "").match(/https?:\/\/[^\s"'<>]+/);
+        if (found) return found[0].replace(/&amp;/g, "&");
+      }
+      last = `inbox ${messages.length}`;
+    } else {
+      last = `${response.status}`;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  throw new Error(`No magic link for ${email} (${last}).`);
+}

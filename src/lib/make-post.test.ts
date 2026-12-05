@@ -1,0 +1,465 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { expect, test, vi } from "vitest";
+import { SpendCapError, generate, type GenerateRequest, type GenerateResult } from "@/lib/ai/gateway";
+import { parseCreativeBrief, type CreativeBrief } from "@/lib/brief-schema";
+import {
+  buildCaptionRequest,
+  buildImageRequest,
+  imageFileFromDataUrl,
+  makePost,
+  parseCaptionReply,
+} from "@/lib/make-post";
+import { POST_CAP_MESSAGE } from "@/lib/brief-view";
+import {
+  CAPTION_BAD_MESSAGE,
+  IMAGE_PROVIDER_MESSAGE,
+  POST_CAP_OFF_MESSAGE,
+} from "@/lib/post-view";
+
+const workspaceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const userId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const handleId = "22222222-2222-4222-8222-222222222222";
+const secondHandle = "33333333-3333-4333-8333-333333333333";
+const KEY = "unit-test-openrouter-key";
+const PNG =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+function brief(patch: { variations?: number; handles?: CreativeBrief["handles"] } = {}): CreativeBrief {
+  const parsed = parseCreativeBrief({
+    idea: {
+      id: "11111111-1111-4111-8111-111111111111",
+      title: "Homemade gift",
+      hook: "This year everyone's getting hot sauce.",
+      why: "Timely.",
+      source: "From the season",
+      remix: "",
+    },
+    inspiration: { note: "", items: [] },
+    handles: patch.handles ?? [
+      {
+        id: handleId,
+        name: "@dave.grows",
+        platform: "Instagram",
+        learnedStyle: "Short and jokey.",
+        wordsToAvoid: ["#blessed"],
+      },
+    ],
+    tones: ["Funny"],
+    postType: "Single image",
+    look: "Phone-camera style",
+    goal: "",
+    takeaway: "Wear gloves.",
+    mustInclude: "Habaneros from the garden.",
+    callToAction: "",
+    timing: "",
+    angle: "A homemade gift feels personal.",
+    keyMessage: "Homemade hot sauce beats a store gift.",
+    visualConcept: "A jar of red sauce on a wooden table.",
+    imagePrompt: "A glass jar of red sauce on a wooden table.",
+    variations: patch.variations ?? 1,
+  });
+  if (!parsed) throw new Error("fixture brief");
+  return parsed;
+}
+
+function reply(text: string, images?: string[]): GenerateResult {
+  return {
+    generationId: "gen",
+    modelId: "fixture/post",
+    reply: text,
+    inputTokens: 3,
+    outputTokens: 5,
+    imageCount: images ? 1 : null,
+    costUsd: 0.01,
+    ...(images ? { images } : {}),
+  };
+}
+
+const captionJson = JSON.stringify({
+  caption: "Wear gloves when you bottle the hot sauce.",
+  hashtags: ["hotsauce", "#hotsauce"],
+  altText: "A jar of red sauce on a wooden table.",
+});
+
+test("a caption reply keeps the text, the tags, and the alt text", () => {
+  const parsed = parseCaptionReply("```json\n" + captionJson + "\n```");
+  expect(parsed).toEqual({
+    caption: "Wear gloves when you bottle the hot sauce.",
+    hashtags: ["#hotsauce"],
+    altText: "A jar of red sauce on a wooden table.",
+  });
+  expect(parseCaptionReply("nope")).toBeNull();
+  expect(parseCaptionReply("Wear gloves today, friends.")?.caption).toBe("Wear gloves today, friends.");
+  const file = imageFileFromDataUrl(PNG);
+  expect(file?.contentType).toBe("image/png");
+  expect(file?.bytes[0]).toBe(0x89);
+});
+
+test("caption and picture requests use the priced rows and the stored prompts", () => {
+  const source = readFileSync(join(import.meta.dirname, "make-post.ts"), "utf8");
+  expect(source).not.toMatch(/claude|gpt-image|flux|mai-image/i);
+  expect(source).toContain("CAPTION_COST_ROW");
+  expect(source).toContain("IMAGE_COST_ROW");
+  const actions = readFileSync(join(import.meta.dirname, "../app/shape/actions.ts"), "utf8");
+  expect(actions).toContain('MAD_ACORNS_POST_FIXTURE !== "1"');
+  expect(actions).toContain('NODE_ENV === "production"');
+
+  const one = brief();
+  const caption = buildCaptionRequest({ brief: one, handleIndex: 0, workspaceId, userId, retry: false });
+  expect(caption).toMatchObject({ assetType: "text", qualityTier: "best" });
+  expect(caption.prompt).toContain("at most 2200 characters");
+  expect(caption.prompt).toContain("Words to avoid: #blessed");
+  expect(caption.prompt).toContain('{"caption":""');
+  const image = buildImageRequest({ brief: one, workspaceId, userId });
+  expect(image).toMatchObject({ assetType: "image", qualityTier: "best" });
+  expect(image.prompt).toContain("Aspect ratio: Instagram 4:5");
+  expect(image.prompt).toContain("glass jar of red sauce");
+});
+
+test("makes one caption per handle and one picture per version, and skips pieces already stored", async () => {
+  const calls: GenerateRequest[] = [];
+  const second = brief({
+    variations: 2,
+    handles: [
+      brief().handles[0],
+      {
+        id: secondHandle,
+        name: "@dave.writes",
+        platform: "X",
+        learnedStyle: "Short.",
+        wordsToAvoid: [],
+      },
+    ],
+  });
+  const captions: string[] = [];
+  const images: number[] = [];
+  await makePost({
+    brief: second,
+    workspaceId,
+    userId,
+    generateImpl: async (request) => {
+      calls.push(request);
+      if (request.assetType === "image") return reply("Image ready.", [PNG]);
+      return reply(captionJson);
+    },
+    onCaption: async (caption) => {
+      captions.push(`${caption.variant}:${caption.platform}`);
+    },
+    onImage: async (image) => {
+      images.push(image.variant);
+    },
+  });
+  expect(calls.map((call) => `${call.assetType}/${call.qualityTier}`)).toEqual([
+    "text/best",
+    "text/best",
+    "image/best",
+    "text/best",
+    "text/best",
+    "image/best",
+  ]);
+  expect(captions).toEqual(["1:Instagram", "1:X", "2:Instagram", "2:X"]);
+  expect(images).toEqual([1, 2]);
+  expect(calls[0]?.prompt).toContain("at most 2200 characters");
+  expect(calls[1]?.prompt).toContain("at most 280 characters");
+
+  const again: GenerateRequest[] = [];
+  const made = await makePost({
+    brief: second,
+    workspaceId,
+    userId,
+    existing: [{ variant: 1, handleIds: [handleId], hasImage: true }],
+    generateImpl: async (request) => {
+      again.push(request);
+      if (request.assetType === "image") return reply("Image ready.", [PNG]);
+      return reply(captionJson);
+    },
+    onCaption: async () => undefined,
+    onImage: async () => undefined,
+  });
+  expect(made).toEqual({ error: null, complete: true });
+  expect(again.map((call) => call.assetType)).toEqual(["text", "text", "text", "image"]);
+  expect(again.filter((call) => call.assetType === "text" && call.prompt.includes("Instagram"))).toHaveLength(1);
+});
+
+test("a spend cap stops the call and a bad caption is not stored", async () => {
+  const stored: string[] = [];
+  const blocked = await makePost({
+    brief: brief(),
+    workspaceId,
+    userId,
+    generateImpl: async () => {
+      throw new SpendCapError("This call could cost up to $0.18 and $0.00 is left this month.");
+    },
+    onCaption: async () => {
+      stored.push("caption");
+    },
+    onImage: async () => {
+      stored.push("image");
+    },
+  });
+  expect(blocked).toEqual({ error: POST_CAP_MESSAGE, complete: false });
+  expect(stored).toEqual([]);
+
+  const off = await makePost({
+    brief: brief(),
+    workspaceId,
+    userId,
+    generateImpl: async () => {
+      throw new SpendCapError("This workspace's monthly cap is $0, so generation is turned off.");
+    },
+    onCaption: async () => undefined,
+    onImage: async () => undefined,
+  });
+  expect(off.error).toBe(POST_CAP_OFF_MESSAGE);
+
+  let calls = 0;
+  const bad = await makePost({
+    brief: brief(),
+    workspaceId,
+    userId,
+    generateImpl: async () => {
+      calls += 1;
+      return reply("{");
+    },
+    onCaption: async () => {
+      stored.push("caption");
+    },
+    onImage: async () => undefined,
+  });
+  expect(calls).toBe(2);
+  expect(bad.error).toBe(CAPTION_BAD_MESSAGE);
+  expect(stored).toEqual([]);
+});
+
+type ModelRow = {
+  asset_type: string;
+  quality_tier: string;
+  model_id: string;
+  max_cost_usd: string;
+  max_output_tokens: number;
+  max_prompt_usd_per_million: string;
+  max_completion_usd_per_million: string;
+  max_image_usd: string;
+  enabled: boolean;
+  request_api?: string;
+  image_quality?: string | null;
+  image_aspect_ratio?: string | null;
+  fallback_quality_tier?: string | null;
+};
+
+const textRow: ModelRow = {
+  asset_type: "text",
+  quality_tier: "best",
+  model_id: "anthropic/claude-opus-5.5",
+  max_cost_usd: "0.182400",
+  max_output_tokens: 4096,
+  max_prompt_usd_per_million: "5.000000",
+  max_completion_usd_per_million: "25.000000",
+  max_image_usd: "0",
+  enabled: true,
+  request_api: "chat",
+};
+
+const imageRow: ModelRow = {
+  asset_type: "image",
+  quality_tier: "best",
+  model_id: "openai/gpt-image-2.6-sunburst",
+  max_cost_usd: "0.150000",
+  max_output_tokens: 1,
+  max_prompt_usd_per_million: "0",
+  max_completion_usd_per_million: "0",
+  max_image_usd: "0.150000",
+  enabled: true,
+  request_api: "images",
+  image_quality: "high",
+  image_aspect_ratio: null,
+  fallback_quality_tier: "standard",
+};
+
+function chain(result: { data: unknown; error: { message: string } | null }) {
+  const filter = {
+    eq() {
+      return filter;
+    },
+    maybeSingle() {
+      return Promise.resolve(result);
+    },
+    single() {
+      return Promise.resolve(result);
+    },
+  };
+  return filter;
+}
+
+function ledger(options: {
+  spend: { monthly_spend_cap_usd: string; spend_usd: string }[];
+  responses: { status?: number; body: unknown }[];
+}) {
+  const inserted: Record<string, unknown>[] = [];
+  const requests: { url: string; body: unknown }[] = [];
+  let responseIndex = 0;
+  let spendIndex = 0;
+  const fetchImpl = (async (url: string, init?: RequestInit) => {
+    const scripted = options.responses[responseIndex];
+    responseIndex += 1;
+    requests.push({ url: String(url), body: JSON.parse(String(init?.body ?? "{}")) });
+    if (!scripted) return Response.json({ error: { message: "unexpected extra call" } }, { status: 500 });
+    return Response.json(scripted.body, { status: scripted.status ?? 200 });
+  }) as typeof fetch;
+  const supabase = {
+    from(table: string) {
+      if (table === "model_configs") {
+        const filters: Record<string, string> = {};
+        const filter = {
+          eq(column: string, value: string) {
+            filters[column] = value;
+            return filter;
+          },
+          maybeSingle() {
+            const match =
+              [textRow, imageRow].find(
+                (row) => row.asset_type === filters.asset_type && row.quality_tier === filters.quality_tier,
+              ) ?? null;
+            return Promise.resolve({ data: match, error: null });
+          },
+        };
+        return { select: () => filter };
+      }
+      if (table === "workspace_monthly_spend") {
+        return {
+          select: () => ({
+            eq() {
+              return {
+                maybeSingle() {
+                  const row = options.spend[Math.min(spendIndex, options.spend.length - 1)] ?? null;
+                  spendIndex += 1;
+                  return Promise.resolve({ data: row, error: null });
+                },
+              };
+            },
+          }),
+        };
+      }
+      if (table === "generations") {
+        return {
+          insert(row: Record<string, unknown>) {
+            inserted.push(row);
+            return { select: () => chain({ data: { id: `gen-${inserted.length}` }, error: null }) };
+          },
+        };
+      }
+      throw new Error(`unexpected table ${table}`);
+    },
+  } as unknown as SupabaseClient;
+  return { inserted, requests, fetchImpl, supabase };
+}
+
+const textBody = {
+  choices: [{ message: { content: captionJson } }],
+  usage: { prompt_tokens: 20, completion_tokens: 30, cost: 0.02 },
+};
+
+const imageBody = {
+  data: [
+    {
+      b64_json: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      media_type: "image/png",
+    },
+  ],
+  usage: { prompt_tokens: 12, completion_tokens: 0, cost: 0.04 },
+};
+
+test("each paid call writes a generations cost row, including a picture that fails after the caption", async () => {
+  const spies = ["log", "info", "warn", "error", "debug"].map((method) =>
+    vi.spyOn(console, method as "error").mockImplementation(() => undefined),
+  );
+  try {
+    const ok = ledger({
+      spend: [{ monthly_spend_cap_usd: "5.000000", spend_usd: "0" }],
+      responses: [{ body: textBody }, { body: imageBody }],
+    });
+    const images: number[] = [];
+    const made = await makePost({
+      brief: brief(),
+      workspaceId,
+      userId,
+      generateImpl: (request) => generate(request, { supabase: ok.supabase, fetchImpl: ok.fetchImpl, apiKey: KEY }),
+      onCaption: async (caption) => {
+        expect(caption.caption).toBe("Wear gloves when you bottle the hot sauce.");
+        expect(caption.altText).toContain("jar of red sauce");
+      },
+      onImage: async (image) => {
+        images.push(image.bytes.byteLength);
+        expect(image.contentType).toBe("image/png");
+      },
+    });
+    expect(made).toEqual({ error: null, complete: true });
+    expect(images).toHaveLength(1);
+    expect(ok.requests.map((request) => new URL(request.url).pathname)).toEqual([
+      "/api/v1/chat/completions",
+      "/api/v1/images",
+    ]);
+    expect(ok.requests[1]?.body).toMatchObject({ model: "openai/gpt-image-2.6-sunburst" });
+    expect(ok.inserted).toHaveLength(2);
+    expect(ok.inserted[0]).toMatchObject({ model_id: "anthropic/claude-opus-5.5", cost_usd: 0.02, image_count: null });
+    expect(ok.inserted[1]).toMatchObject({ model_id: "openai/gpt-image-2.6-sunburst", cost_usd: 0.04, image_count: 1 });
+    expect(JSON.stringify(ok.inserted)).not.toContain(KEY);
+    expect(JSON.stringify(ok.inserted[1]?.prompt)).not.toContain("iVBORw0KGgo");
+
+    const blocked = ledger({
+      spend: [
+        { monthly_spend_cap_usd: "5.000000", spend_usd: "0" },
+        { monthly_spend_cap_usd: "0.150000", spend_usd: "0.150000" },
+      ],
+      responses: [{ body: textBody }],
+    });
+    const kept: string[] = [];
+    const partial = await makePost({
+      brief: brief(),
+      workspaceId,
+      userId,
+      generateImpl: (request) =>
+        generate(request, { supabase: blocked.supabase, fetchImpl: blocked.fetchImpl, apiKey: KEY }),
+      onCaption: async (caption) => {
+        kept.push(caption.caption);
+      },
+      onImage: async () => {
+        kept.push("image");
+      },
+    });
+    expect(partial.error).toBe(POST_CAP_MESSAGE);
+    expect(partial.complete).toBe(false);
+    expect(kept).toEqual(["Wear gloves when you bottle the hot sauce."]);
+    expect(blocked.requests).toHaveLength(1);
+    expect(blocked.inserted).toHaveLength(1);
+    expect(blocked.inserted[0]).toMatchObject({ cost_usd: 0.02 });
+
+    const failed = ledger({
+      spend: [{ monthly_spend_cap_usd: "5.000000", spend_usd: "0" }],
+      responses: [{ body: textBody }, { status: 500, body: { error: { message: "OpenRouter exploded" } } }],
+    });
+    const afterFailure: string[] = [];
+    const broken = await makePost({
+      brief: brief(),
+      workspaceId,
+      userId,
+      generateImpl: (request) =>
+        generate(request, { supabase: failed.supabase, fetchImpl: failed.fetchImpl, apiKey: KEY }),
+      onCaption: async () => {
+        afterFailure.push("caption");
+      },
+      onImage: async () => {
+        afterFailure.push("image");
+      },
+    });
+    expect(broken.error).toBe(IMAGE_PROVIDER_MESSAGE);
+    expect(broken.error).not.toMatch(/OpenRouter|claude|gpt-image|exploded/i);
+    expect(afterFailure).toEqual(["caption"]);
+    expect(failed.inserted).toHaveLength(1);
+    expect(failed.inserted[0]).toMatchObject({ cost_usd: 0.02 });
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
+});

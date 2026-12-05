@@ -3,7 +3,6 @@
 import { ANGLE_MAX, KEY_MESSAGE_MAX, SHAPE_STEPS, VISUAL_CONCEPT_MAX, type ShapeStep } from "@/lib/brief-schema";
 
 export const VERSION_COST_NOTE = "Each version costs about $0.05";
-export const MAKE_LATER_MESSAGE = "Making the post comes in a later update.";
 export const PICK_HANDLE_MESSAGE = "Pick at least one handle.";
 export const POST_CAP_MESSAGE = "This would go over the monthly budget. Ask Dave to raise the cap.";
 export const BRIEF_SAVED_MESSAGE = "Saved.";

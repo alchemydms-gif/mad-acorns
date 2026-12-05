@@ -1538,3 +1538,173 @@ test("another workspace cannot read a shaped brief", async () => {
     await admin.from("post_inputs").delete().eq("id", inputId);
   }
 });
+
+test("another workspace cannot read a generated draft or its picture", async () => {
+  const admin = sessions.admin;
+  const memberA = sessions.memberA;
+  const ownerB = sessions.ownerB;
+  const appAdmin = sessions.appAdmin;
+  if (!admin || !memberA || !ownerB || !appAdmin) throw new Error("draft setup missing");
+
+  const bucket = "post-draft-images";
+  const caption = "workspace-a private caption";
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  const created = await admin
+    .from("post_inputs")
+    .insert({ workspace_id: sessions.workspaceA, note: "workspace-a private thought", status: "open" })
+    .select("id")
+    .single();
+  if (created.error || !created.data) throw new Error(created.error?.message ?? "post input");
+  const inputId = created.data.id as string;
+  let picturePath = "";
+
+  try {
+    const info = await admin.storage.getBucket(bucket);
+    expect(info.data?.public).toBe(false);
+    expect(Number(info.data?.file_size_limit)).toBe(4 * 1024 * 1024);
+
+    const set = await memberA.client
+      .from("post_idea_sets")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        post_input_id: inputId,
+        mode: "shared",
+        steer: "",
+        notices: "",
+        image_count: 0,
+        link_count: 0,
+      })
+      .select("id")
+      .single();
+    expect(set.error).toBeNull();
+    const idea = await memberA.client
+      .from("post_ideas")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        post_input_id: inputId,
+        set_id: set.data?.id,
+        position: 1,
+        title: "workspace-a private idea",
+        hook: "A private hook.",
+        reason: "Because it is theirs.",
+        source: "From your note",
+        picked: true,
+      })
+      .select("id")
+      .single();
+    expect(idea.error).toBeNull();
+    const brief = await memberA.client
+      .from("post_briefs")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        post_input_id: inputId,
+        post_idea_id: idea.data?.id,
+        step: "saved",
+        version: 1,
+        answers: {},
+      })
+      .select("id")
+      .single();
+    expect(brief.error).toBeNull();
+    const version = await memberA.client
+      .from("post_brief_versions")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        post_brief_id: brief.data?.id,
+        post_input_id: inputId,
+        post_idea_id: idea.data?.id,
+        version: 1,
+        body: { hook: "A private hook." },
+      })
+      .select("id")
+      .single();
+    expect(version.error).toBeNull();
+
+    const draft = await memberA.client
+      .from("post_drafts")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        post_brief_id: brief.data?.id,
+        post_input_id: inputId,
+        brief_version: 1,
+        variant: 1,
+        status: "partial",
+        notice: "",
+      })
+      .select("id")
+      .single();
+    expect(draft.error).toBeNull();
+    const draftId = String(draft.data?.id ?? "");
+    picturePath = `${sessions.workspaceA}/${draftId}/picture.png`;
+    const savedCaption = await memberA.client
+      .from("post_draft_captions")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        post_draft_id: draftId,
+        handle_id: "22222222-2222-4222-8222-222222222222",
+        handle_name: "@dave.grows",
+        platform: "Instagram",
+        caption,
+        hashtags: ["#hotsauce"],
+        alt_text: "A private jar.",
+      })
+      .select("id")
+      .single();
+    expect(savedCaption.error).toBeNull();
+    const uploaded = await memberA.client.storage.from(bucket).upload(picturePath, png, {
+      contentType: "image/png",
+      upsert: false,
+    });
+    expect(uploaded.error).toBeNull();
+    const marked = await memberA.client
+      .from("post_drafts")
+      .update({ image_path: picturePath, image_content_type: "image/png", status: "ready" })
+      .eq("id", draftId)
+      .select("image_path")
+      .single();
+    expect(marked.error).toBeNull();
+    expect(marked.data?.image_path).toBe(picturePath);
+
+    const mine = await memberA.client.from("post_draft_captions").select("caption").eq("post_draft_id", draftId);
+    expect(mine.data?.map((row) => row.caption)).toEqual([caption]);
+    const hiddenDrafts = await ownerB.client.from("post_drafts").select("id, notice, image_path");
+    expect(hiddenDrafts.data ?? []).toEqual([]);
+    const hiddenCaptions = await ownerB.client.from("post_draft_captions").select("caption, alt_text");
+    expect(hiddenCaptions.data ?? []).toEqual([]);
+    expect(JSON.stringify(hiddenCaptions.data ?? [])).not.toContain(caption);
+    const adminRows = await appAdmin.client.from("post_draft_captions").select("caption");
+    expect(adminRows.data ?? []).toEqual([]);
+    const anonRows = await userClient().from("post_drafts").select("id");
+    expect(anonRows.data ?? []).toEqual([]);
+
+    const stolen = await ownerB.client
+      .from("post_drafts")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        post_brief_id: brief.data?.id,
+        post_input_id: inputId,
+        brief_version: 1,
+        variant: 2,
+      })
+      .select("id");
+    expect(stolen.error?.code).toBe("42501");
+    const edited = await ownerB.client.from("post_drafts").update({ notice: "stolen" }).eq("id", draftId).select("id");
+    expect(edited.data ?? []).toEqual([]);
+    const still = await memberA.client.from("post_drafts").select("notice").eq("id", draftId).single();
+    expect(still.data?.notice).toBe("");
+
+    const signed = await memberA.client.storage.from(bucket).createSignedUrl(picturePath, 60);
+    expect(signed.data?.signedUrl ?? "").toContain("/object/sign/post-draft-images/");
+    expect(signed.data?.signedUrl ?? "").toContain("token=");
+    const hiddenFile = await ownerB.client.storage.from(bucket).download(picturePath);
+    expect(hiddenFile.data).toBeNull();
+    const sneaky = await ownerB.client.storage.from(bucket).upload(picturePath, png, { contentType: "image/png" });
+    expect(sneaky.error).not.toBeNull();
+  } finally {
+    if (picturePath) await admin.storage.from(bucket).remove([picturePath]);
+    await admin.from("post_inputs").delete().eq("id", inputId);
+  }
+});

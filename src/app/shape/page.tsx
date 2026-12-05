@@ -8,6 +8,8 @@ import { AppShell } from "@/components/app-shell";
 import { BriefScreen } from "@/components/brief-screen";
 import { ShapeScreen } from "@/components/shape-screen";
 import { briefErrorMessage, loadPostEstimate, loadShapeScreen, loadTypicalPerVersion } from "@/lib/brief-shape";
+import { loadDraftProgress, makeErrorMessage } from "@/lib/post-drafts";
+import type { DraftProgress } from "@/lib/post-view";
 import { LOAD_MESSAGE, NO_IDEA_MESSAGE } from "@/lib/brief-view";
 import { createClient } from "@/lib/supabase/server";
 import { parseWorkspaceId, routeAfterSignIn, WORKSPACE_COOKIE } from "@/lib/workspace-choice";
@@ -93,6 +95,17 @@ async function ShapeGate() {
     const handleCount = screen.brief.handles.length;
     const estimate = await loadPostEstimate(supabase, screen.brief.variations, handleCount);
     const typicalPerVersionUsd = await loadTypicalPerVersion(supabase, current.id, handleCount);
+    let draftState: DraftProgress = "none";
+    try {
+      draftState = await loadDraftProgress(supabase, current.id, screen.version, screen.brief.variations);
+    } catch (error) {
+      return (
+        <>
+          {shell}
+          <LoadError message={makeErrorMessage(error)} />
+        </>
+      );
+    }
     return (
       <>
         {shell}
@@ -108,6 +121,7 @@ async function ShapeGate() {
           handles={screen.handles}
           estimate={estimate}
           typicalPerVersionUsd={typicalPerVersionUsd}
+          draftState={draftState}
         />
       </>
     );
@@ -137,6 +151,8 @@ async function ShapeGate() {
     </>
   );
 }
+
+export const maxDuration = 60;
 
 export default function ShapePage() {
   return (

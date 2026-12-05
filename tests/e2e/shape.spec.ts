@@ -101,7 +101,7 @@ test("use this walks the five screens and saves a brief", async ({ page }) => {
   await expect(page.getByText("The maximum does not include a small rewrite")).toBeVisible();
   await expect(page.getByLabel("Angle")).toHaveValue("A homemade gift feels personal, and hot sauce is funny.");
   await expect(page.getByRole("button", { name: "Make the posts" })).toBeDisabled();
-  await expect(page.getByText("Later").first()).toBeVisible();
+  await expect(page.getByText("Making the post comes in a later update.")).toHaveCount(0);
   await expect(page.getByText("This would go over the monthly budget.")).toBeVisible();
   await page.screenshot({ path: `${artifacts}/brief-checked.png`, fullPage: true });
 

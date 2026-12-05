@@ -1,0 +1,394 @@
+// Makes a post from a saved brief.
+// One caption per handle, on the top text row. One picture per version, on the top image row.
+// Those are the rows the brief's cost line already prices. Model ids stay in model_configs.
+// Every call goes through generate(), which checks the monthly cap and writes the generations row.
+// A caption that is not usable JSON is asked once more. That second call is logged too.
+// Pieces already stored are not asked again. Redo is a later step.
+
+import { Buffer } from "node:buffer";
+import {
+  CostCeilingError,
+  GatewayError,
+  SpendCapError,
+  generate,
+  type GenerateRequest,
+  type GenerateResult,
+} from "@/lib/ai/gateway";
+import { CAPTION_COST_ROW, IMAGE_COST_ROW } from "@/lib/brief-edit";
+import { VARIATIONS_MAX, VARIATIONS_MIN, type CreativeBrief } from "@/lib/brief-schema";
+import { PICK_HANDLE_MESSAGE, POST_CAP_MESSAGE } from "@/lib/brief-view";
+import { composeImagePrompt } from "@/lib/platform-norms";
+import { compileCaptionPrompt, type KeptPostExamples } from "@/lib/prompt-compiler";
+import {
+  CAPTION_BAD_MESSAGE,
+  CAPTION_MODERATION_MESSAGE,
+  CAPTION_PROVIDER_MESSAGE,
+  COST_UNLOGGED_MESSAGE,
+  IMAGE_PROVIDER_MESSAGE,
+  NO_IMAGE_PROMPT_MESSAGE,
+  PICTURE_FORMAT_MESSAGE,
+  PICTURE_MODERATION_MESSAGE,
+  POST_CAP_OFF_MESSAGE,
+  POST_SAVE_MESSAGE,
+  POST_TOO_BIG_MESSAGE,
+} from "@/lib/post-view";
+
+const NO_KEPT_POSTS: KeptPostExamples = [];
+const PROMPT_MAX = 16_000;
+const CAPTION_MAX = 4_000;
+const ALT_MAX = 500;
+const TAG_MAX = 30;
+const TAG_CHARS = 40;
+const PLAIN_MIN = 8;
+const IMAGE_MAX_BYTES = 4 * 1024 * 1024;
+const MODERATION =
+  /declined this prompt|content policy|content moderation|safety system|responsible[ _-]?ai|moderation[ _-]?blocked/i;
+
+const INSTRUCTION = [
+  "Return JSON only, no markdown.",
+  '{"caption":"","hashtags":[],"altText":""}',
+  "caption is the post text without a trailing hashtag line, within the length below.",
+  "hashtags is the list of tags, each starting with #, within the count below.",
+  "altText is one short sentence describing the picture for someone who cannot see it.",
+  "Follow this brief:",
+].join("\n");
+
+export type MadeCaption = {
+  variant: number;
+  handleId: string;
+  handleName: string;
+  platform: string;
+  caption: string;
+  hashtags: string[];
+  altText: string;
+};
+
+export type ImageContentType = "image/png" | "image/jpeg" | "image/webp";
+export type ImageExtension = "png" | "jpg" | "webp";
+
+export type MadeImage = {
+  variant: number;
+  bytes: Uint8Array;
+  contentType: ImageContentType;
+  extension: ImageExtension;
+};
+
+export type StoredPiece = {
+  variant: number;
+  handleIds: readonly string[];
+  hasImage: boolean;
+};
+
+export type MakeResult = {
+  error: string | null;
+  complete: boolean;
+};
+
+type GenerateFn = (request: GenerateRequest) => Promise<GenerateResult>;
+
+type CaptionParts = {
+  caption: string;
+  hashtags: string[];
+  altText: string;
+};
+
+function clip(value: string, max: number): string {
+  return Array.from(value).slice(0, max).join("");
+}
+
+function fitPrompt(value: string): string {
+  return Array.from(value).slice(0, PROMPT_MAX).join("");
+}
+
+export function versionsOf(variations: number): number {
+  if (Number.isInteger(variations) && variations >= VARIATIONS_MIN && variations <= VARIATIONS_MAX) {
+    return variations;
+  }
+  return VARIATIONS_MIN;
+}
+
+export function buildCaptionRequest(input: {
+  brief: CreativeBrief;
+  handleIndex: number;
+  workspaceId: string;
+  userId: string;
+  retry: boolean;
+}): GenerateRequest {
+  const handle = input.brief.handles[input.handleIndex];
+  const compiled = handle ? compileCaptionPrompt(input.brief, handle, NO_KEPT_POSTS) : "";
+  const body = `${INSTRUCTION}\n${compiled}`;
+  const prefix = input.retry ? "Your previous reply was not valid JSON. Return only the JSON object.\n" : "";
+  return {
+    workspaceId: input.workspaceId,
+    userId: input.userId,
+    assetType: CAPTION_COST_ROW.assetType,
+    qualityTier: CAPTION_COST_ROW.qualityTier,
+    prompt: fitPrompt(prefix + body),
+  };
+}
+
+export function buildImageRequest(input: {
+  brief: CreativeBrief;
+  workspaceId: string;
+  userId: string;
+}): GenerateRequest {
+  return {
+    workspaceId: input.workspaceId,
+    userId: input.userId,
+    assetType: IMAGE_COST_ROW.assetType,
+    qualityTier: IMAGE_COST_ROW.qualityTier,
+    prompt: composeImagePrompt(input.brief.imagePrompt, input.brief.handles, input.brief.postType),
+  };
+}
+
+function jsonObject(reply: string): unknown | null {
+  const trimmed = reply.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  const start = trimmed.indexOf("{");
+  const end = trimmed.lastIndexOf("}");
+  if (start < 0 || end <= start) return null;
+  try {
+    return JSON.parse(trimmed.slice(start, end + 1)) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+function oneTag(value: string): string | null {
+  const compact = value.replace(/\s+/g, "").trim();
+  if (!compact) return null;
+  const withMark = compact.startsWith("#") ? compact : `#${compact}`;
+  if (!/^#[\p{L}\p{N}_]+$/u.test(withMark)) return null;
+  if (withMark.length < 2 || withMark.length > TAG_CHARS) return null;
+  return withMark;
+}
+
+function hashtagList(value: unknown): string[] {
+  const raw = Array.isArray(value)
+    ? value
+    : typeof value === "string"
+      ? value.split(/[\s,]+/)
+      : [];
+  const tags: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const tag = oneTag(item);
+    if (!tag) continue;
+    const key = tag.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    tags.push(tag);
+    if (tags.length >= TAG_MAX) break;
+  }
+  return tags;
+}
+
+function stripTrailingTags(caption: string, tags: string[]): string {
+  if (tags.length === 0) return caption;
+  const lines = caption.split("\n");
+  while (lines.length > 0 && lines[lines.length - 1]?.trim() === "") lines.pop();
+  const last = lines[lines.length - 1]?.trim() ?? "";
+  const words = last.split(/\s+/).filter(Boolean);
+  if (words.length === 0 || !words.every((word) => word.startsWith("#"))) return caption.trim();
+  lines.pop();
+  const stripped = lines.join("\n").trim();
+  return stripped || caption.trim();
+}
+
+function partsFrom(caption: string, hashtags: string[], altText: string): CaptionParts | null {
+  const text = stripTrailingTags(clip(caption.replace(/\r\n/g, "\n").trim(), CAPTION_MAX), hashtags);
+  if (!text) return null;
+  return {
+    caption: text,
+    hashtags,
+    altText: clip(altText.replace(/\s+/g, " ").trim(), ALT_MAX),
+  };
+}
+
+function plainCaption(reply: string): CaptionParts | null {
+  const text = reply.replace(/\r\n/g, "\n").trim();
+  if (text.length < PLAIN_MIN || text.startsWith("{") || text.startsWith("[")) return null;
+  if (!/\p{L}/u.test(text)) return null;
+  const tags = hashtagList(Array.from(text.matchAll(/#[\p{L}\p{N}_]{1,40}/gu), (match) => match[0]));
+  return partsFrom(text, tags, "");
+}
+
+export function parseCaptionReply(reply: string): CaptionParts | null {
+  const parsed = jsonObject(reply);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return plainCaption(reply);
+  const record = parsed as { caption?: unknown; hashtags?: unknown; altText?: unknown };
+  if (typeof record.caption !== "string") return plainCaption(reply);
+  return partsFrom(record.caption, hashtagList(record.hashtags), typeof record.altText === "string" ? record.altText : "");
+}
+
+type ImageFile = {
+  bytes: Uint8Array;
+  contentType: ImageContentType;
+  extension: ImageExtension;
+};
+
+function fileOf(bytes: Uint8Array, contentType: ImageContentType): ImageFile | null {
+  if (bytes.byteLength < 1 || bytes.byteLength > IMAGE_MAX_BYTES) return null;
+  const extension = contentType === "image/png" ? "png" : contentType === "image/webp" ? "webp" : "jpg";
+  return { bytes, contentType, extension };
+}
+
+function sniff(bytes: Uint8Array): ImageContentType | null {
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return "image/png";
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return "image/webp";
+  }
+  return null;
+}
+
+export function imageFileFromDataUrl(src: string): ImageFile | null {
+  const match = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/i.exec(src.replace(/\s/g, ""));
+  if (!match) return null;
+  const named = match[1]?.toLowerCase();
+  const contentType: ImageContentType =
+    named === "png" ? "image/png" : named === "webp" ? "image/webp" : "image/jpeg";
+  const bytes = new Uint8Array(Buffer.from(match[2] ?? "", "base64"));
+  const sniffed = sniff(bytes);
+  if (sniffed && sniffed !== contentType) return fileOf(bytes, sniffed);
+  return fileOf(bytes, contentType);
+}
+
+async function imageFileFromUrl(src: string, fetchImpl: typeof fetch): Promise<ImageFile | null> {
+  let url: URL;
+  try {
+    url = new URL(src);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:") return null;
+  let response: Response;
+  try {
+    response = await fetchImpl(url, { redirect: "follow", signal: AbortSignal.timeout(20_000), cache: "no-store" });
+  } catch {
+    return null;
+  }
+  if (!response.ok) return null;
+  const length = Number(response.headers.get("content-length") ?? "");
+  if (Number.isFinite(length) && length > IMAGE_MAX_BYTES) return null;
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const header = (response.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+  const named: ImageContentType | null =
+    header === "image/png" || header === "image/jpeg" || header === "image/webp" ? header : null;
+  const contentType = sniff(bytes) ?? named;
+  if (!contentType) return null;
+  return fileOf(bytes, contentType);
+}
+
+async function imageFileFromSrc(src: string, fetchImpl: typeof fetch): Promise<ImageFile | null> {
+  if (src.startsWith("data:")) return imageFileFromDataUrl(src);
+  if (src.startsWith("https://")) return imageFileFromUrl(src, fetchImpl);
+  return null;
+}
+
+export function modelProblem(error: unknown, piece: "caption" | "image"): string {
+  if (error instanceof SpendCapError) {
+    return /monthly cap is \$0/.test(error.message) ? POST_CAP_OFF_MESSAGE : POST_CAP_MESSAGE;
+  }
+  if (error instanceof CostCeilingError) return POST_TOO_BIG_MESSAGE;
+  if (error instanceof GatewayError && MODERATION.test(error.message)) {
+    return piece === "caption" ? CAPTION_MODERATION_MESSAGE : PICTURE_MODERATION_MESSAGE;
+  }
+  if (error instanceof GatewayError) return piece === "caption" ? CAPTION_PROVIDER_MESSAGE : IMAGE_PROVIDER_MESSAGE;
+  if (error instanceof Error && error.message.trim()) return error.message;
+  return POST_SAVE_MESSAGE;
+}
+
+function pieceFor(existing: readonly StoredPiece[], variant: number): StoredPiece | undefined {
+  return existing.find((item) => item.variant === variant);
+}
+
+function remembered(warning: string, result: GenerateResult): string {
+  if (result.costLogged === false) return COST_UNLOGGED_MESSAGE;
+  return warning;
+}
+
+export async function makePost(input: {
+  brief: CreativeBrief;
+  workspaceId: string;
+  userId: string;
+  existing?: readonly StoredPiece[];
+  generateImpl?: GenerateFn;
+  fetchImpl?: typeof fetch;
+  onCaption: (caption: MadeCaption) => Promise<void>;
+  onImage: (image: MadeImage) => Promise<void>;
+}): Promise<MakeResult> {
+  const brief = input.brief;
+  const existing = input.existing ?? [];
+  const call = input.generateImpl ?? ((request: GenerateRequest) => generate(request));
+  const fetchImpl = input.fetchImpl ?? fetch;
+  if (brief.handles.length === 0) return { error: PICK_HANDLE_MESSAGE, complete: false };
+  const picture = buildImageRequest({ brief, workspaceId: input.workspaceId, userId: input.userId }).prompt;
+  if (!picture) return { error: NO_IMAGE_PROMPT_MESSAGE, complete: false };
+
+  const versions = versionsOf(brief.variations);
+  let warning = "";
+
+  for (let variant = 1; variant <= versions; variant += 1) {
+    const stored = pieceFor(existing, variant);
+    for (let handleIndex = 0; handleIndex < brief.handles.length; handleIndex += 1) {
+      const handle = brief.handles[handleIndex];
+      if (!handle) continue;
+      if (stored?.handleIds.includes(handle.id)) continue;
+      let parts: CaptionParts | null = null;
+      try {
+        const first = await call(
+          buildCaptionRequest({ brief, handleIndex, workspaceId: input.workspaceId, userId: input.userId, retry: false }),
+        );
+        warning = remembered(warning, first);
+        parts = parseCaptionReply(first.reply);
+        if (!parts) {
+          const second = await call(
+            buildCaptionRequest({ brief, handleIndex, workspaceId: input.workspaceId, userId: input.userId, retry: true }),
+          );
+          warning = remembered(warning, second);
+          parts = parseCaptionReply(second.reply);
+        }
+      } catch (error) {
+        return { error: modelProblem(error, "caption"), complete: false };
+      }
+      if (!parts) return { error: CAPTION_BAD_MESSAGE, complete: false };
+      try {
+        await input.onCaption({ variant, handleId: handle.id, handleName: handle.name, platform: handle.platform, ...parts });
+      } catch (error) {
+        return { error: modelProblem(error, "caption"), complete: false };
+      }
+    }
+
+    if (stored?.hasImage) continue;
+    let file: ImageFile | null = null;
+    try {
+      const result = await call(buildImageRequest({ brief, workspaceId: input.workspaceId, userId: input.userId }));
+      warning = remembered(warning, result);
+      const src = result.images?.[0] ?? "";
+      file = src ? await imageFileFromSrc(src, fetchImpl) : null;
+    } catch (error) {
+      return { error: modelProblem(error, "image"), complete: false };
+    }
+    if (!file) return { error: PICTURE_FORMAT_MESSAGE, complete: false };
+    try {
+      await input.onImage({ variant, ...file });
+    } catch (error) {
+      return { error: modelProblem(error, "image"), complete: false };
+    }
+  }
+
+  return { error: warning || null, complete: true };
+}
