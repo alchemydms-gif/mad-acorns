@@ -20,7 +20,7 @@ export function AppShell({
   workspace: WorkspaceCard;
   workspaceCount: number;
   isAdmin: boolean;
-  current?: "home" | "handles";
+  current?: "home" | "handles" | "admin";
 }) {
   const meter = spendMeterPercent(workspace.spendUsd, workspace.capUsd);
   const switcher = (
@@ -80,12 +80,16 @@ export function AppShell({
           Settings
         </button>
         {isAdmin ? (
-          <button type="button" disabled title="Coming in a later update" className={`${navItem} text-muted`}>
+          <Link
+            href="/admin"
+            aria-current={current === "admin" ? "page" : undefined}
+            className={`${navItem} no-underline ${current === "admin" ? "bg-panel text-ink" : "text-muted"}`}
+          >
             Admin{" "}
             <span className="ml-1.5 rounded-full bg-acorn-bg px-2 py-0.5 text-xs font-semibold text-acorn">
               Dave only
             </span>
-          </button>
+          </Link>
         ) : null}
       </nav>
       <div className="flex items-center gap-2 text-sm whitespace-nowrap text-muted" title="Spent this month">
