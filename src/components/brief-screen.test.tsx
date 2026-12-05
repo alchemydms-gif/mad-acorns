@@ -7,7 +7,7 @@ vi.mock("next/navigation", () => ({
 
 import { BriefScreen } from "@/components/brief-screen";
 import { PLAIN_STYLE, emptyAnswers, type CreativeBrief } from "@/lib/brief-schema";
-import { IMAGE_REWRITE_NOTE, MAKE_LATER_MESSAGE, PICK_HANDLE_MESSAGE, POST_CAP_MESSAGE } from "@/lib/brief-view";
+import { IMAGE_REWRITE_NOTE, PICK_HANDLE_MESSAGE, POST_CAP_MESSAGE } from "@/lib/brief-view";
 
 const workspaceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const handleId = "22222222-2222-4222-8222-222222222222";
@@ -61,11 +61,12 @@ function htmlFor(handles = brief.handles, capUsd = 0, typicalPerVersionUsd: numb
       handles={[{ id: handleId, name: "@dave.grows", platform: "Instagram", defaultTones: ["Funny"] }]}
       estimate={{ perVersionUsd: 0.3324, totalUsd: 0.6648 }}
       typicalPerVersionUsd={typicalPerVersionUsd}
+      draftState="none"
     />,
   );
 }
 
-test("the brief screen shows every field, the live cost, and a later make button", () => {
+test("the brief screen shows every field, the live cost, and a make button", () => {
   const html = htmlFor();
   expect(html).toContain("Check the brief");
   expect(html).toContain("This year everyone&#x27;s getting hot sauce.");
@@ -99,8 +100,8 @@ test("the brief screen shows every field, the live cost, and a later make button
   expect(html).toContain(IMAGE_REWRITE_NOTE);
   expect(html).toContain("Dave&#x27;s key");
   expect(html).toContain("Make the posts");
-  expect(html).toContain("Later");
-  expect(html).toContain(MAKE_LATER_MESSAGE);
+  expect(html).not.toContain("Later");
+  expect(html).not.toContain("Making the post comes in a later update.");
   expect(html).toContain(POST_CAP_MESSAGE);
   expect(html).toContain("disabled=\"\"");
   expect(html).not.toContain("about $0.05");
@@ -110,6 +111,8 @@ test("no handles asks for one, and room under the cap does not warn", () => {
   expect(htmlFor([])).toContain(PICK_HANDLE_MESSAGE);
   const under = htmlFor(brief.handles, 20);
   expect(under).not.toContain(POST_CAP_MESSAGE);
+  expect(under).not.toContain("disabled=\"\"");
+  expect(under).toContain("Make the posts");
   expect(under).toContain("$20.00 left");
   expect(htmlFor(brief.handles, 0, 0.04)).toContain("Typically about $0.04 per version");
   const second = "33333333-3333-4333-8333-333333333333";

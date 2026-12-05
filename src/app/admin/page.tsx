@@ -4,6 +4,8 @@ import { connection } from "next/server";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { Board } from "@/app/board";
+import { PictureTierSetting } from "@/components/picture-tier-setting";
+import { pictureTierAvailable, readPictureTier } from "@/lib/picture-tier";
 import { startFreshPostAction } from "@/app/new-post/actions";
 import { signOut } from "@/app/sign-in/actions";
 import { AppShell } from "@/components/app-shell";
@@ -89,6 +91,7 @@ async function AdminGate() {
           <h1>Admin</h1>
           <p className="mt-2 text-muted">Only you see this.</p>
         </div>
+        <PictureTierSetting tier={await readPictureTier(supabase)} available={await pictureTierAvailable(supabase)} />
         <Board rooms={loaded.workspaces} initialWorkspaceId={current.id} />
       </main>
     </>

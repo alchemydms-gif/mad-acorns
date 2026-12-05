@@ -1,0 +1,94 @@
+// Wording for making a post and reviewing the draft. Safe to import from the browser.
+
+import { POST_CAP_MESSAGE } from "@/lib/brief-view";
+
+export { POST_CAP_MESSAGE };
+
+export const POST_CAP_OFF_MESSAGE = "This workspace's monthly cap is $0, so the post can't be made.";
+export const POST_MIGRATION_MESSAGE =
+  "Making the post isn't available yet. The latest database update still needs to be run.";
+export const POST_SAVE_MESSAGE = "Couldn't save that. Try again.";
+export const POST_LOAD_MESSAGE = "We couldn't load the draft.";
+export const NO_BRIEF_MESSAGE = "Check the brief first.";
+export const NO_IMAGE_PROMPT_MESSAGE = "The picture prompt isn't written yet.";
+export const CAPTION_PROVIDER_MESSAGE = "The caption didn't come back. Try again in a moment.";
+export const IMAGE_PROVIDER_MESSAGE = "The picture didn't come back. Try again in a moment.";
+export const CAPTION_BAD_MESSAGE = "The model didn't return a caption we could use. Try again.";
+export const CAPTION_MODERATION_MESSAGE = "The model declined the caption. Change the brief, then try again.";
+export const PICTURE_MODERATION_MESSAGE =
+  "The model declined the picture. Change the visual concept or the look, then try again.";
+export const POST_TOO_BIG_MESSAGE = "That's too long for one caption. Shorten the brief, then try again.";
+export const PICTURE_FORMAT_MESSAGE = "The picture came back in a format we can't store. Try again.";
+export const COST_UNLOGGED_MESSAGE =
+  "The post was made, but a cost could not be written down. It may not count toward this month's cap yet.";
+export const GENERATING_TITLE = "Writing captions and making the image…";
+export const GENERATING_HINT = "Usually 20 to 40 seconds.";
+export const NOTHING_POSTED = "Nothing is posted. Copy the caption and save the picture yourself.";
+export const COPY_CAPTION = "Copy caption";
+export const COPY_DONE = "Caption copied.";
+export const COPY_FAILED = "Copy didn't work in this browser. Select the caption and copy it yourself.";
+export const CHANGE_BRIEF = "Change the brief";
+export const FINISH_POST = "Finish the post";
+export const REVIEW_DRAFT = "Review the draft";
+export const REVIEW_PARTIAL = "Review what's ready";
+export const OPEN_PICTURE = "Open picture";
+export const PICTURE_LINK_MESSAGE = "The picture link needs a reload. Refresh this page.";
+export const PARTIAL_MESSAGE = "Part of this post is still missing.";
+export const NO_DRAFT_MESSAGE = "This brief doesn't have a draft yet.";
+export const MAKE_ONE = "Make the post";
+export const MAKE_MANY = "Make the posts";
+
+const VERSION_LETTERS = "ABCDE";
+
+export type DraftProgress = "none" | "partial" | "ready";
+
+export type DraftCaptionView = {
+  handleId: string;
+  handleName: string;
+  platform: string;
+  caption: string;
+  hashtags: string[];
+  altText: string;
+  limit: number;
+  ratio: string;
+};
+
+export type DraftVariantView = {
+  variant: number;
+  label: string;
+  status: "partial" | "ready";
+  hasImage: boolean;
+  imageUrl: string | null;
+  captions: DraftCaptionView[];
+};
+
+export type DraftView = {
+  hook: string;
+  notice: string;
+  canFinish: boolean;
+  pictureNote: string;
+  variants: DraftVariantView[];
+};
+
+export function versionLabel(variant: number): string {
+  const letter = VERSION_LETTERS[variant - 1];
+  return letter ? `Version ${letter}` : `Version ${variant}`;
+}
+
+export function makeButtonLabel(variations: number): string {
+  return variations > 1 ? MAKE_MANY : MAKE_ONE;
+}
+
+// none: nothing stored for this brief version.
+// partial: a caption or a picture is still missing, including a version not started.
+// ready: every version has its captions and its picture.
+export function draftProgress(
+  variations: number,
+  variants: readonly { status: string }[],
+): DraftProgress {
+  if (variants.length === 0) return "none";
+  const expected = Number.isInteger(variations) && variations > 0 ? variations : 1;
+  if (variants.length < expected) return "partial";
+  if (variants.some((variant) => variant.status !== "ready")) return "partial";
+  return "ready";
+}

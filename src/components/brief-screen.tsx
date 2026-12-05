@@ -1,8 +1,9 @@
 "use client";
 
 import { useRef, useState, useTransition, type ReactNode } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { briefEditAction, shapeAction } from "@/app/shape/actions";
+import { briefEditAction, makePostAction, shapeAction } from "@/app/shape/actions";
 import {
   ceilingHeading,
   costSentence,
@@ -22,11 +23,21 @@ import {
 import {
   COST_UNAVAILABLE_MESSAGE,
   IMAGE_REWRITE_NOTE,
-  MAKE_LATER_MESSAGE,
   PICK_HANDLE_MESSAGE,
   POST_CAP_MESSAGE,
   type ShapeActionResult,
 } from "@/lib/brief-view";
+import {
+  FINISH_POST,
+  GENERATING_HINT,
+  GENERATING_TITLE,
+  MAKE_MANY,
+  MAKE_ONE,
+  NO_IMAGE_PROMPT_MESSAGE,
+  REVIEW_DRAFT,
+  REVIEW_PARTIAL,
+  type DraftProgress,
+} from "@/lib/post-view";
 import { DEFAULT_TONES } from "@/lib/handles";
 import { formatUsd, spendMeterPercent } from "@/lib/workspace-choice";
 
@@ -55,14 +66,6 @@ type Draft = {
 
 const NO_KEPT_POSTS: KeptPostExamples = [];
 
-function LaterTag() {
-  return (
-    <span aria-hidden="true" className="ml-1.5 rounded-full bg-acorn-bg px-2 py-0.5 text-xs font-semibold text-acorn">
-      Later
-    </span>
-  );
-}
-
 function chipClass(on: boolean) {
   return `inline-flex min-h-11 cursor-pointer items-center rounded-full border px-4 py-2 font-medium disabled:cursor-not-allowed disabled:opacity-50 ${
     on ? "border-oak bg-leaf shadow-[inset_0_0_0_1px_var(--color-oak)]" : "border-line bg-bg"
@@ -81,6 +84,7 @@ export function BriefScreen({
   handles,
   estimate,
   typicalPerVersionUsd,
+  draftState,
 }: {
   workspaceId: string;
   workspaceName: string;
@@ -93,6 +97,7 @@ export function BriefScreen({
   handles: readonly HandleChoice[];
   estimate: PostEstimate | null;
   typicalPerVersionUsd: number | null;
+  draftState: DraftProgress;
 }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -127,6 +132,7 @@ export function BriefScreen({
         handles={handles}
         estimate={estimate}
         typicalPerVersionUsd={typicalPerVersionUsd}
+        draftState={draftState}
         onDone={onDone}
       />
     </main>
@@ -143,6 +149,7 @@ function Editor({
   handles,
   estimate,
   typicalPerVersionUsd,
+  draftState,
   onDone,
 }: {
   workspaceId: string;
@@ -154,10 +161,12 @@ function Editor({
   handles: readonly HandleChoice[];
   estimate: PostEstimate | null;
   typicalPerVersionUsd: number | null;
+  draftState: DraftProgress;
   onDone: (result: ShapeActionResult) => void;
 }) {
   const router = useRouter();
   const [pending, start] = useTransition();
+  const [making, setMaking] = useState(false);
   const tail = useRef(Promise.resolve());
   const [hook, setHook] = useState(brief.idea.hook);
   const [tones, setTones] = useState(brief.tones);
@@ -321,6 +330,37 @@ function Editor({
       if (!moved.error) router.refresh();
     });
   }
+
+  function make() {
+    const next = draft();
+    onDone({});
+    setMaking(true);
+    enqueue(async () => {
+      if (dirty(next)) {
+        const saved = await briefEditAction(payload(next));
+        if (saved.error) {
+          revert();
+          onDone(saved);
+          setMaking(false);
+          return;
+        }
+      }
+      const result = await makePostAction(workspaceId);
+      if (result?.error) onDone(result);
+      setMaking(false);
+    });
+  }
+
+  if (making) {
+    return (
+      <div className="mt-16 flex flex-col items-center gap-3 text-center">
+        <h2>{GENERATING_TITLE}</h2>
+        <p className="text-sm text-muted">{GENERATING_HINT}</p>
+      </div>
+    );
+  }
+
+  const blocked = draftState !== "partial" && (handleIds.length === 0 || over || !imagePrompt);
 
   return (
     <div className="mt-6 grid items-start gap-6 min-[860px]:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
@@ -596,14 +636,30 @@ function Editor({
             <div className="h-full rounded-full bg-oak" style={{ width: `${spendMeterPercent(spendUsd, capUsd)}%` }} />
           </div>
         </div>
-        <button type="button" className={`${button} w-full border-oak bg-oak text-on-oak`} disabled aria-describedby="make-later">
-          Make {brief.variations > 1 ? "the posts" : "the post"} <LaterTag />
-        </button>
+        {draftState === "ready" ? (
+          <Link href="/draft" className={`${button} w-full border-oak bg-oak text-on-oak no-underline`}>
+            {REVIEW_DRAFT}
+          </Link>
+        ) : (
+          <button
+            type="button"
+            className={`${button} w-full border-oak bg-oak text-on-oak`}
+            disabled={blocked || pending}
+            onClick={make}
+          >
+            {draftState === "partial" ? FINISH_POST : brief.variations > 1 ? MAKE_MANY : MAKE_ONE}
+          </button>
+        )}
+        {draftState === "partial" ? (
+          <Link href="/draft" className={`${ghost} mt-2 w-full no-underline`}>
+            {REVIEW_PARTIAL}
+          </Link>
+        ) : null}
         {handleIds.length === 0 ? <p className="mt-2 text-sm text-danger">{PICK_HANDLE_MESSAGE}</p> : null}
-        {handleIds.length > 0 && over ? <p className="mt-2 text-sm text-danger">{POST_CAP_MESSAGE}</p> : null}
-        <p id="make-later" className="mt-2 text-sm text-muted">
-          {MAKE_LATER_MESSAGE}
-        </p>
+        {handleIds.length > 0 && over && draftState !== "partial" ? (
+          <p className="mt-2 text-sm text-danger">{POST_CAP_MESSAGE}</p>
+        ) : null}
+        {handleIds.length > 0 && !imagePrompt ? <p className="mt-2 text-sm text-danger">{NO_IMAGE_PROMPT_MESSAGE}</p> : null}
         <button type="button" className={`${ghost} mt-2 w-full`} disabled={pending} onClick={() => leave("revise")}>
           Back to the questions
         </button>

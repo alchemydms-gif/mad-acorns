@@ -5,13 +5,18 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { GatewayError, SpendCapError } from "@/lib/ai/gateway";
+import type { GenerateRequest, GenerateResult } from "@/lib/ai/gateway";
 import { applyShapeIntent, briefErrorMessage, saveBriefEdit } from "@/lib/brief-shape";
 import { SAVE_MESSAGE, type ShapeActionResult } from "@/lib/brief-view";
+import { makeCurrentPost, makeErrorMessage } from "@/lib/post-drafts";
 import { createClient } from "@/lib/supabase/server";
 import { parseWorkspaceId } from "@/lib/workspace-choice";
 import { listMyWorkspaces } from "@/lib/workspaces";
 
 const FIXTURE_COOKIE = "mad_acorns_shape_fixture";
+const POST_FIXTURE_COOKIE = "mad_acorns_post_fixture";
+const TINY_PNG =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
 const CANNED = JSON.stringify({
   tones: ["Calm"],
@@ -65,6 +70,44 @@ function fixtureGenerate(mode: FixtureMode) {
   return async () => {
     const bad = fixtureFailure(mode);
     return { ...fixtureReply(), reply: bad ? "nope" : CANNED };
+  };
+}
+
+type PostFixtureMode = "off" | "ok" | "cap" | "provider" | "bad";
+
+function postFixtureMode(cookie: string | undefined): PostFixtureMode {
+  if (process.env.MAD_ACORNS_POST_FIXTURE !== "1" || process.env.NODE_ENV === "production") return "off";
+  if (cookie === "cap" || cookie === "provider" || cookie === "bad") return cookie;
+  return "ok";
+}
+
+function postFixtureReply(reply: string, images?: string[]): GenerateResult {
+  return {
+    generationId: "fixture",
+    modelId: "fixture/post",
+    reply,
+    inputTokens: 1,
+    outputTokens: 1,
+    imageCount: images ? 1 : null,
+    costUsd: 0,
+    ...(images ? { images } : {}),
+  };
+}
+
+function postFixtureGenerate(mode: PostFixtureMode): ((request: GenerateRequest) => Promise<GenerateResult>) | undefined {
+  if (mode === "off") return undefined;
+  return async (request) => {
+    if (mode === "cap") throw new SpendCapError("This call could cost up to $0.18 and $0.00 is left this month.");
+    if (mode === "provider") throw new GatewayError("The provider returned an error.", 502);
+    if (request.assetType === "image") return postFixtureReply("Image ready.", [TINY_PNG]);
+    if (mode === "bad") return postFixtureReply("{");
+    return postFixtureReply(
+      JSON.stringify({
+        caption: "Wear gloves when you bottle the hot sauce.",
+        hashtags: ["#hotsauce"],
+        altText: "A jar of red sauce on a wooden table.",
+      }),
+    );
   };
 }
 
@@ -151,4 +194,26 @@ export async function shapeAction(formData: FormData): Promise<ShapeActionResult
   } catch (error) {
     return { error: briefErrorMessage(error, SAVE_MESSAGE) };
   }
+}
+
+export async function makePostAction(workspaceId: string): Promise<ShapeActionResult> {
+  const access = await memberClient(workspaceId);
+  if (!access) redirect("/sign-in");
+  const fixture = postFixtureMode((await cookies()).get(POST_FIXTURE_COOKIE)?.value);
+  let outcome: { error: string | null; hasDraft: boolean };
+  try {
+    outcome = await makeCurrentPost(access.supabase, {
+      workspaceId: access.workspaceId,
+      userId: access.userId,
+      generateImpl: postFixtureGenerate(fixture),
+    });
+  } catch (error) {
+    return { error: makeErrorMessage(error) };
+  }
+  if (outcome.hasDraft) {
+    revalidatePath("/draft");
+    revalidatePath("/shape");
+    redirect("/draft");
+  }
+  return { error: outcome.error ?? SAVE_MESSAGE };
 }

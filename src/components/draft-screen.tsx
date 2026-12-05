@@ -1,0 +1,240 @@
+"use client";
+
+import { useState, useTransition } from "react";
+import Link from "next/link";
+import { makePostAction } from "@/app/shape/actions";
+import {
+  CHANGE_BRIEF,
+  COPY_CAPTION,
+  COPY_DONE,
+  COPY_FAILED,
+  FINISH_POST,
+  GENERATING_HINT,
+  GENERATING_TITLE,
+  NOTHING_POSTED,
+  OPEN_PICTURE,
+  PARTIAL_MESSAGE,
+  type DraftView,
+} from "@/lib/post-view";
+
+const button =
+  "inline-flex min-h-11 cursor-pointer items-center justify-center rounded-[10px] border border-line bg-bg px-[18px] py-2.5 font-semibold text-ink no-underline disabled:cursor-not-allowed disabled:opacity-50";
+const primary = `${button} border-oak bg-oak text-on-oak`;
+
+export function DraftScreen({
+  workspaceId,
+  view,
+}: {
+  workspaceId: string;
+  view: DraftView;
+}) {
+  const [pending, start] = useTransition();
+  const [variantIndex, setVariantIndex] = useState(0);
+  const [tabIndex, setTabIndex] = useState(0);
+  const [texts, setTexts] = useState(() => view.variants.map((variant) => variant.captions.map((caption) => caption.caption)));
+  const [alts, setAlts] = useState(() => view.variants.map((variant) => variant.captions.map((caption) => caption.altText)));
+  const [copied, setCopied] = useState("");
+  const [copyError, setCopyError] = useState("");
+  const [error, setError] = useState("");
+  const variant = view.variants[Math.min(variantIndex, view.variants.length - 1)] ?? view.variants[0];
+  const captionIndex = variant ? Math.min(tabIndex, Math.max(variant.captions.length - 1, 0)) : 0;
+  const caption = variant?.captions[captionIndex];
+  const text = texts[variantIndex]?.[captionIndex] ?? caption?.caption ?? "";
+  const alt = alts[variantIndex]?.[captionIndex] ?? caption?.altText ?? "";
+  const limit = caption?.limit ?? 0;
+  const over = limit > 0 && Array.from(text).length > limit;
+
+  function chooseVariant(index: number) {
+    setVariantIndex(index);
+    setTabIndex(0);
+    setCopied("");
+    setCopyError("");
+  }
+
+  function chooseTab(index: number) {
+    setTabIndex(index);
+    setCopied("");
+    setCopyError("");
+  }
+
+  function editText(value: string) {
+    setTexts((current) => current.map((row, index) => (index === variantIndex ? row.map((item, itemIndex) => (itemIndex === captionIndex ? value : item)) : row)));
+  }
+
+  function editAlt(value: string) {
+    setAlts((current) => current.map((row, index) => (index === variantIndex ? row.map((item, itemIndex) => (itemIndex === captionIndex ? value : item)) : row)));
+  }
+
+  async function copy() {
+    const tags = caption?.hashtags.join(" ") ?? "";
+    const body = tags ? `${text.trim()}\n\n${tags}` : text.trim();
+    try {
+      await navigator.clipboard.writeText(body);
+      setCopied(COPY_DONE);
+      setCopyError("");
+    } catch {
+      setCopied("");
+      setCopyError(COPY_FAILED);
+    }
+  }
+
+  function finish() {
+    setError("");
+    start(async () => {
+      const result = await makePostAction(workspaceId);
+      if (result?.error) setError(result.error);
+    });
+  }
+
+  if (pending) {
+    return (
+      <main className="mx-auto flex w-full max-w-[720px] flex-col items-center gap-3 px-[max(1rem,3vw)] pt-16 pb-16 text-center">
+        <h1>{GENERATING_TITLE}</h1>
+        <p className="text-muted">{GENERATING_HINT}</p>
+      </main>
+    );
+  }
+
+  return (
+    <main className="mx-auto w-full max-w-[1180px] px-[max(1rem,3vw)] pt-8 pb-16">
+      <h1>Review the draft</h1>
+      {view.hook ? <p className="mt-2 text-muted">{view.hook}</p> : null}
+      {error || view.notice ? (
+        <p role="alert" className="mt-4 text-sm text-danger">
+          {error || view.notice}
+        </p>
+      ) : null}
+      {view.pictureNote ? <p className="mt-4 text-sm text-muted">{view.pictureNote}</p> : null}
+      {view.variants.length > 1 ? (
+        <div className="mt-5 flex flex-wrap gap-2" role="group" aria-label="Version">
+          {view.variants.map((item, index) => (
+            <button
+              key={item.variant}
+              type="button"
+              className={`inline-flex min-h-11 items-center rounded-full border px-4 py-2 font-medium ${
+                index === variantIndex ? "border-oak bg-leaf" : "border-line bg-bg"
+              }`}
+              aria-pressed={index === variantIndex}
+              onClick={() => chooseVariant(index)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {variant && variant.captions.length > 1 ? (
+        <div className="mt-5 flex gap-1 overflow-x-auto border-b border-line" role="tablist" aria-label="Handles">
+          {variant.captions.map((item, index) => (
+            <button
+              key={item.handleId}
+              type="button"
+              role="tab"
+              aria-selected={index === captionIndex}
+              className={`min-h-11 shrink-0 border-b-[3px] px-3.5 py-2.5 font-semibold ${
+                index === captionIndex ? "border-oak text-ink" : "border-transparent text-muted"
+              }`}
+              onClick={() => chooseTab(index)}
+            >
+              {item.handleName} <span className="font-normal text-muted">{item.platform}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+      <div className="mt-4 grid items-start gap-6 min-[861px]:grid-cols-2">
+        <div>
+          {variant?.imageUrl ? (
+            <div className="overflow-hidden rounded-[14px] bg-panel" style={{ aspectRatio: caption ? caption.ratio.replace(":", " / ") : "1 / 1" }}>
+              {/* Signed link only. A public object URL is never rendered. */}
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={variant.imageUrl} alt={alt || "Generated picture"} className="h-full max-h-[620px] w-full object-contain" />
+            </div>
+          ) : (
+            <div className="grid min-h-40 place-items-center rounded-[14px] bg-panel p-6 text-center text-sm text-muted">
+              {variant?.hasImage ? view.pictureNote || "The picture is saved. Reload to see it." : "The picture is not ready yet."}
+            </div>
+          )}
+          {caption ? (
+            <p className="mt-2 text-sm text-muted">
+              {caption.ratio} for {caption.platform}
+            </p>
+          ) : null}
+          {variant?.imageUrl ? (
+            <a href={variant.imageUrl} target="_blank" rel="noreferrer" className={`${button} mt-3`}>
+              {OPEN_PICTURE}
+            </a>
+          ) : null}
+        </div>
+        <div>
+          <label className="text-sm font-semibold" htmlFor="cap">
+            Caption
+          </label>
+          <textarea
+            id="cap"
+            value={text}
+            onChange={(event) => editText(event.target.value)}
+            className="mt-1 min-h-56 w-full rounded-[10px] border border-line bg-bg px-3 py-[11px] text-base text-ink"
+          />
+          {caption ? (
+            <p className={`mt-1 text-sm ${over ? "text-danger" : "text-muted"}`}>
+              {Array.from(text).length.toLocaleString()} / {limit.toLocaleString()} characters
+            </p>
+          ) : (
+            <p className="mt-1 text-sm text-muted">{PARTIAL_MESSAGE}</p>
+          )}
+          {caption ? (
+            <p className="mt-1 text-sm text-muted">
+              Tagged to {caption.handleName} on {caption.platform}, written in the voice of that handle.
+            </p>
+          ) : null}
+          {caption && caption.hashtags.length > 0 ? (
+            <div className="mt-4">
+              <span className="text-sm font-semibold">Hashtags</span>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {caption.hashtags.map((tag) => (
+                  <span key={tag} className="rounded-full bg-panel px-3 py-1 text-sm">
+                    {tag}
+                  </span>
+                ))}
+              </div>
+            </div>
+          ) : null}
+          <label className="mt-4 block text-sm font-semibold" htmlFor="alt">
+            Alt text
+          </label>
+          <textarea
+            id="alt"
+            value={alt}
+            onChange={(event) => editAlt(event.target.value)}
+            className="mt-1 min-h-16 w-full rounded-[10px] border border-line bg-bg px-3 py-[11px] text-base text-ink"
+          />
+          <div className="mt-4 flex flex-wrap gap-2">
+            <button type="button" className={button} onClick={() => void copy()} disabled={!text.trim()}>
+              {COPY_CAPTION}
+            </button>
+            <Link href="/shape" className={`${button} border-transparent text-oak`}>
+              {CHANGE_BRIEF}
+            </Link>
+          </div>
+          {copied ? (
+            <p role="status" className="mt-2 text-sm text-oak">
+              {copied}
+            </p>
+          ) : null}
+          {copyError ? (
+            <p role="alert" className="mt-2 text-sm text-danger">
+              {copyError}
+            </p>
+          ) : null}
+          <div className="mt-5 flex flex-wrap items-center gap-3">
+            {view.canFinish ? (
+              <button type="button" className={primary} onClick={finish}>
+                {FINISH_POST}
+              </button>
+            ) : null}
+            <p className="text-sm text-muted">{NOTHING_POSTED}</p>
+          </div>
+        </div>
+      </div>
+    </main>
+  );
+}
