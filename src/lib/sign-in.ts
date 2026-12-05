@@ -1,12 +1,46 @@
 const emailPattern = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
 export const signInCopy = {
-  refused: "That email isn't on the invite list. Ask the owner for an invite.",
-  sent: "Check your email for a sign-in link. Open it in this browser.",
-  invalid: "Enter the email address you were invited with.",
+  sent: "If that email is on the invite list, a sign-in link is on its way. It works once and expires in an hour.",
+  invalid: "Enter an email address.",
   failed: "We couldn't send a sign-in link. Try again in a minute.",
   link: "That sign-in link didn't work. Request a new one.",
 } as const;
+
+/**
+ * Shown for every accepted address. The wording does not say whether this
+ * address is invited, and callers must not pick a different sentence when it is not.
+ */
+export function checkYourEmailMessage(email: string): string {
+  return `If ${email} is on the invite list, a sign-in link is on its way. It works once and expires in an hour.`;
+}
+
+/**
+ * Screen after the form is submitted. Invite membership is not an input:
+ * a stranger and an invited person both land on "sent".
+ * "failed" is only for a broken site address or an invite lookup that itself errored.
+ */
+export function visibleSignInStatus(input: {
+  email: string | null;
+  siteConfigured: boolean;
+  lookupFailed: boolean;
+}): SignInStatus {
+  if (!input.email) return "invalid";
+  if (!input.siteConfigured || input.lookupFailed) return "failed";
+  return "sent";
+}
+
+/** Send a link only when the screen is the shared one and this address is invited. */
+export function shouldSendMagicLink(input: { status: SignInStatus; invited: boolean }): boolean {
+  return input.status === "sent" && input.invited;
+}
+
+/** Floor so a fast "not invited" reply is not obviously quicker than sending mail. */
+export const signInResponseFloorMs = 800;
+
+export function signInDelayMs(startedAt: number, now: number, floor = signInResponseFloorMs): number {
+  return Math.max(0, floor - (now - startedAt));
+}
 
 export type SignInStatus = keyof typeof signInCopy;
 

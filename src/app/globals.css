@@ -1,26 +1,70 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --bg: light-dark(#ffffff, #0f1411);
+  --panel: #f3f7f1;
+  --panel: light-dark(#f3f7f1, #171f1a);
+  --line: #d6e0d3;
+  --line: light-dark(#d6e0d3, #2b372f);
+  --ink: #15201a;
+  --ink: light-dark(#15201a, #e7eee9);
+  --muted: #4b5b51;
+  --muted: light-dark(#4b5b51, #a7b6ac);
+  --oak: #2d6a3e;
+  --oak: light-dark(#2d6a3e, #7fc792);
+  --on-oak: #ffffff;
+  --on-oak: light-dark(#ffffff, #0b1a10);
+  --leaf: #e2f0df;
+  --leaf: light-dark(#e2f0df, #1c3324);
+  --acorn: #9a5217;
+  --acorn: light-dark(#9a5217, #e7a160);
+  --acorn-bg: #fbefe3;
+  --acorn-bg: light-dark(#fbefe3, #2e2116);
+  --danger: #b3261e;
+  --danger: light-dark(#b3261e, #f2a59f);
+  --background: var(--bg);
+  --foreground: var(--ink);
 }
 
 @theme inline {
+  --font-sans: var(--font-inter), Inter, system-ui, sans-serif;
+  --font-display: var(--font-outfit), Outfit, Inter, sans-serif;
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-line: var(--line);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-oak: var(--oak);
+  --color-on-oak: var(--on-oak);
+  --color-leaf: var(--leaf);
+  --color-acorn: var(--acorn);
+  --color-acorn-bg: var(--acorn-bg);
+  --color-danger: var(--danger);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+}
+
+h1,
+h2,
+h3 {
+  font-family: var(--font-display);
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+}
+
+h1 {
+  font-size: clamp(28px, 4vw, 38px);
+}
+
+:focus-visible {
+  outline: 3px solid var(--oak);
+  outline-offset: 2px;
 }
