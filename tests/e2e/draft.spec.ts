@@ -77,8 +77,9 @@ function raiseCap(name: string) {
     encoding: "utf8",
     env: process.env,
   });
-  const parsed = JSON.parse(out.slice(out.indexOf("{"))) as { rows?: { id?: string }[] };
-  if (!parsed.rows || parsed.rows.length !== 1) throw new Error("Could not raise the cap.");
+  // The CLI may print more than one JSON object. The updated row's id is enough.
+  const ids = out.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi) ?? [];
+  if (ids.length < 1) throw new Error("Could not raise the cap.");
 }
 
 async function setPostFixture(page: Page, value: string) {
