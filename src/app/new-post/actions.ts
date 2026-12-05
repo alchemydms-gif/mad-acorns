@@ -1,11 +1,13 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   addPostLink,
   addPostPhoto,
+  continueLastDraft,
   emptyPostInputAction,
   LINK_ADDED_MESSAGE,
   LONG_NOTE_MESSAGE,
@@ -14,10 +16,11 @@ import {
   removePostInspiration,
   SAVED_NOTICE,
   savePostNote,
+  startBlankPost,
   type PostInputActionState,
 } from "@/lib/post-inputs";
 import { createClient } from "@/lib/supabase/server";
-import { parseWorkspaceId } from "@/lib/workspace-choice";
+import { parseWorkspaceId, routeAfterSignIn, WORKSPACE_COOKIE } from "@/lib/workspace-choice";
 import { listMyWorkspaces } from "@/lib/workspaces";
 
 async function memberClient(workspaceId: string): Promise<
@@ -42,6 +45,64 @@ function actionMessage(error: unknown): string {
 
 function noteField(error: unknown): PostInputActionState["field"] {
   return actionMessage(error) === LONG_NOTE_MESSAGE ? "note" : "file";
+}
+
+function refreshPostScreens() {
+  revalidatePath("/");
+  revalidatePath("/ideas");
+  revalidatePath("/shape");
+}
+
+function rethrowRedirect(error: unknown): void {
+  if (
+    error &&
+    typeof error === "object" &&
+    "digest" in error &&
+    String((error as { digest?: unknown }).digest).startsWith("NEXT_REDIRECT")
+  ) {
+    throw error;
+  }
+}
+
+async function workspaceForFreshStart(formData: FormData): Promise<
+  { supabase: SupabaseClient; workspaceId: string } | { supabase: SupabaseClient; workspaceId: null }
+> {
+  const requested = await memberClient(String(formData.get("workspaceId") ?? ""));
+  if (requested.workspaceId) return requested;
+  const loaded = await listMyWorkspaces(requested.supabase);
+  if (!loaded.ok) return { supabase: requested.supabase, workspaceId: null };
+  const remembered = parseWorkspaceId((await cookies()).get(WORKSPACE_COOKIE)?.value);
+  const decision = routeAfterSignIn(loaded.workspaces, remembered);
+  if (decision.destination !== "enter") return { supabase: requested.supabase, workspaceId: null };
+  return { supabase: requested.supabase, workspaceId: decision.workspaceId };
+}
+
+export async function startFreshPostAction(formData: FormData): Promise<void> {
+  const access = await workspaceForFreshStart(formData);
+  if (!access.workspaceId) redirect("/");
+  try {
+    await startBlankPost(access.supabase, access.workspaceId);
+  } catch (error) {
+    rethrowRedirect(error);
+    refreshPostScreens();
+    redirect("/?load=writing");
+  }
+  refreshPostScreens();
+  redirect("/");
+}
+
+export async function continueDraftAction(formData: FormData): Promise<void> {
+  const access = await memberClient(String(formData.get("workspaceId") ?? ""));
+  if (!access.workspaceId) redirect("/workspaces");
+  try {
+    await continueLastDraft(access.supabase, access.workspaceId);
+  } catch (error) {
+    rethrowRedirect(error);
+    refreshPostScreens();
+    redirect("/?load=writing");
+  }
+  refreshPostScreens();
+  redirect("/");
 }
 
 export async function saveNoteAction(formData: FormData): Promise<PostInputActionState> {

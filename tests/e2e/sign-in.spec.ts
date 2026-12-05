@@ -32,7 +32,7 @@ test("an invited email signs in and a stranger sees the same check-your-email me
   await page.goto(link);
   await expect(page.getByRole("heading", { name: "Which workspace?" })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "What's on your mind?" })).toBeVisible();
-  await expect(page.getByRole("link", { name: "New post" })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("button", { name: "New post", exact: true })).toHaveAttribute("aria-current", "page");
   await expect(page.locator("header").getByText(workspace, { exact: true })).toBeVisible();
 });
 

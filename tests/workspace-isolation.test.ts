@@ -1051,6 +1051,7 @@ test("another workspace cannot read what's on your mind, its photos, or its link
   const folder = `${sessions.workspaceA}/${inputId}`;
   const path = `${folder}/kept.png`;
   const storagePaths = [path];
+  let parkedId = "";
 
   try {
     const info = await admin.storage.getBucket(bucket);
@@ -1076,6 +1077,44 @@ test("another workspace cannot read what's on your mind, its photos, or its link
     expect(removed.data ?? []).toEqual([]);
     const still = await admin.from("post_inputs").select("note").eq("id", inputId).single();
     expect(still.data?.note).toBe(note);
+
+    const beside = await memberA.client
+      .from("post_inputs")
+      .insert({ workspace_id: sessions.workspaceA, note: "workspace-a parked draft", status: "draft" })
+      .select("id")
+      .single();
+    expect(beside.error).toBeNull();
+    parkedId = String(beside.data?.id ?? "");
+    const hiddenParked = await ownerB.client.from("post_inputs").select("note");
+    expect(hiddenParked.data ?? []).toEqual([]);
+    expect(JSON.stringify(hiddenParked.data ?? [])).not.toContain("parked draft");
+    const anonParked = await userClient().from("post_inputs").select("note");
+    expect(anonParked.data ?? []).toEqual([]);
+    const secondOpen = await memberA.client
+      .from("post_inputs")
+      .insert({ workspace_id: sessions.workspaceA, note: "second open", status: "open" })
+      .select("id");
+    expect(secondOpen.error?.code).toBe("23505");
+    const posted = await memberA.client.from("post_inputs").update({ status: "posted" }).eq("id", inputId).select("status");
+    expect(posted.error).not.toBeNull();
+    await admin.from("post_inputs").delete().eq("id", parkedId);
+    parkedId = "";
+
+    const parked = await memberA.client.from("post_inputs").update({ status: "draft" }).eq("id", inputId).select("status").single();
+    expect(parked.data?.status).toBe("draft");
+    const whileParked = await memberA.client
+      .from("post_inspirations")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        post_input_id: inputId,
+        kind: "link",
+        link_url: "https://secret.example/while-parked",
+        link_readable: false,
+      })
+      .select("id");
+    expect(whileParked.error?.message ?? "").toContain("open post");
+    const reopened = await memberA.client.from("post_inputs").update({ status: "open" }).eq("id", inputId).select("status").single();
+    expect(reopened.data?.status).toBe("open");
 
     const tooLong = await memberA.client
       .from("post_inputs")
@@ -1225,6 +1264,7 @@ test("another workspace cannot read what's on your mind, its photos, or its link
     expect(extraPhoto.error?.message ?? "").toContain("8 photos");
   } finally {
     await admin.storage.from(bucket).remove(storagePaths);
+    if (parkedId) await admin.from("post_inputs").delete().eq("id", parkedId);
     await admin.from("post_inputs").delete().eq("id", inputId);
   }
 });
@@ -1246,6 +1286,24 @@ test("another workspace cannot read pitched ideas", async () => {
   const title = "workspace-a private idea";
 
   try {
+    const parked = await memberA.client.from("post_inputs").update({ status: "draft" }).eq("id", inputId).select("status").single();
+    expect(parked.data?.status).toBe("draft");
+    const whileParked = await memberA.client
+      .from("post_idea_sets")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        post_input_id: inputId,
+        mode: "shared",
+        steer: "",
+        notices: "",
+        image_count: 0,
+        link_count: 0,
+      })
+      .select("id");
+    expect(whileParked.error?.message ?? "").toContain("open post");
+    const reopened = await memberA.client.from("post_inputs").update({ status: "open" }).eq("id", inputId).select("status").single();
+    expect(reopened.data?.status).toBe("open");
+
     const set = await memberA.client
       .from("post_idea_sets")
       .insert({
@@ -1356,6 +1414,23 @@ test("another workspace cannot read a shaped brief", async () => {
       .select("id")
       .single();
     expect(idea.error).toBeNull();
+    const parked = await memberA.client.from("post_inputs").update({ status: "draft" }).eq("id", inputId).select("status").single();
+    expect(parked.data?.status).toBe("draft");
+    const whileParked = await memberA.client
+      .from("post_briefs")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        post_input_id: inputId,
+        post_idea_id: idea.data?.id,
+        step: "handles",
+        version: 0,
+        answers: {},
+      })
+      .select("id");
+    expect(whileParked.error?.message ?? "").toContain("open post");
+    const reopened = await memberA.client.from("post_inputs").update({ status: "open" }).eq("id", inputId).select("status").single();
+    expect(reopened.data?.status).toBe("open");
+
     const brief = await memberA.client
       .from("post_briefs")
       .insert({

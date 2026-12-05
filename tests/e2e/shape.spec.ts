@@ -35,14 +35,14 @@ test("use this walks the five screens and saves a brief", async ({ page }) => {
   await profile.getByRole("button", { name: "Save" }).click();
   await expect(profile.getByRole("status")).toHaveText("Saved.");
 
-  await page.getByRole("link", { name: "New post" }).click();
+  await page.getByRole("button", { name: "New post", exact: true }).click();
   await page.getByRole("button", { name: "I've got nothing, inspire me" }).click();
   await expect(page.getByRole("heading", { name: "A few ideas to get you going" })).toBeVisible();
   await page.getByRole("button", { name: "Use this" }).first().click();
 
   await expect(page.getByRole("heading", { name: "Which accounts is this for?" })).toBeVisible();
   await expect(page.getByText("Shape the post · 1 of 5")).toBeVisible();
-  await expect(page.getByRole("link", { name: "New post" })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("button", { name: "New post", exact: true })).toHaveAttribute("aria-current", "page");
   await page.getByRole("button", { name: "@dave.grows" }).click();
   await page.screenshot({ path: `${artifacts}/shape-handles.png`, fullPage: true });
   await page.getByRole("button", { name: "Next", exact: true }).click();
@@ -169,7 +169,7 @@ test("the brief can be edited into a new version, and a bad edit is kept off the
   await page.getByRole("form", { name: "Handle profile" }).getByRole("button", { name: "Save" }).click();
   await expect(page.getByRole("form", { name: "Handle profile" }).getByRole("status")).toHaveText("Saved.");
 
-  await page.getByRole("link", { name: "New post" }).click();
+  await page.getByRole("button", { name: "New post", exact: true }).click();
   await page.getByRole("button", { name: "I've got nothing, inspire me" }).click();
   await page.getByRole("button", { name: "Use this" }).first().click();
   await page.getByRole("button", { name: "@dave.grows" }).click();
@@ -298,7 +298,7 @@ test("a picture-prompt rewrite explains a cap, a refusal, a provider error, and 
   await add.getByLabel("Handle or page name").fill("@dave.grows");
   await add.getByRole("button", { name: "Add handle" }).click();
   await expect(page.getByRole("heading", { level: 2, name: "@dave.grows" })).toBeVisible();
-  await page.getByRole("link", { name: "New post" }).click();
+  await page.getByRole("button", { name: "New post", exact: true }).click();
   await page.getByRole("button", { name: "I've got nothing, inspire me" }).click();
   await page.getByRole("button", { name: "Use this" }).first().click();
   await page.getByRole("button", { name: "@dave.grows" }).click();

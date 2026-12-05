@@ -1,0 +1,284 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { expect, test } from "vitest";
+import {
+  continueLastDraft,
+  loadNewPostScreen,
+  loadPostDraft,
+  startBlankPost,
+} from "./post-inputs";
+
+const workspaceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const openId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const olderId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const linkId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+const ideaSetId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+const briefId = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+
+type Row = Record<string, unknown>;
+
+function input(id: string, status: "open" | "draft", note: string, updatedAt: string) {
+  return {
+    id,
+    workspace_id: workspaceId,
+    note,
+    status,
+    created_at: updatedAt,
+    updated_at: updatedAt,
+  };
+}
+
+function link(postInputId: string) {
+  return {
+    id: linkId,
+    workspace_id: workspaceId,
+    post_input_id: postInputId,
+    kind: "link",
+    path: null,
+    size_bytes: null,
+    content_type: null,
+    file_name: null,
+    link_url: "https://seriouseats.com/hot-sauce-guide",
+    link_readable: null,
+    created_at: "2026-12-05T12:00:01.000Z",
+  };
+}
+
+function memory(tables: Record<string, Row[]>) {
+  const inserts: string[] = [];
+  let tick = 20;
+  const stamp = () => {
+    tick += 1;
+    return `2026-12-05T12:00:${String(tick).padStart(2, "0")}.000Z`;
+  };
+  const supabase = {
+    from(table: string) {
+      if (!tables[table]) tables[table] = [];
+      const rows = tables[table];
+      const filters: [string, unknown][] = [];
+      const orders: { col: string; asc: boolean }[] = [];
+      let limit: number | null = null;
+      let op: "select" | "update" | "delete" | "insert" = "select";
+      let patch: Row | null = null;
+      let inserted: Row | null = null;
+      const matches = (row: Row) => filters.every(([col, value]) => row[col] === value);
+      const ordered = (list: Row[]) => {
+        const copy = [...list];
+        copy.sort((a, b) => {
+          for (const order of orders) {
+            const left = String(a[order.col] ?? "");
+            const right = String(b[order.col] ?? "");
+            if (left < right) return order.asc ? -1 : 1;
+            if (left > right) return order.asc ? 1 : -1;
+          }
+          return 0;
+        });
+        return limit === null ? copy : copy.slice(0, limit);
+      };
+      const execute = () => {
+        if (op === "insert" && inserted) {
+          inserts.push(table);
+          const row = { id: "99999999-9999-4999-8999-999999999999", ...inserted, updated_at: stamp() };
+          rows.push(row);
+          return { data: [{ ...row }], error: null as null };
+        }
+        if (op === "update" && patch) {
+          const matched = rows.filter(matches);
+          for (const row of matched) Object.assign(row, patch, { updated_at: stamp() });
+          return { data: ordered(matched).map((row) => ({ ...row })), error: null as null };
+        }
+        if (op === "delete") {
+          const kept: Row[] = [];
+          const removed: Row[] = [];
+          for (const row of rows) {
+            if (matches(row)) removed.push({ ...row });
+            else kept.push(row);
+          }
+          rows.splice(0, rows.length, ...kept);
+          return { data: ordered(removed), error: null as null };
+        }
+        return { data: ordered(rows.filter(matches)).map((row) => ({ ...row })), error: null as null };
+      };
+      const api = {
+        select() {
+          return api;
+        },
+        insert(row: Row) {
+          op = "insert";
+          inserted = row;
+          return api;
+        },
+        update(row: Row) {
+          op = "update";
+          patch = row;
+          return api;
+        },
+        delete() {
+          op = "delete";
+          return api;
+        },
+        eq(col: string, value: unknown) {
+          filters.push([col, value]);
+          return api;
+        },
+        order(col: string, options?: { ascending?: boolean }) {
+          orders.push({ col, asc: options?.ascending !== false });
+          return api;
+        },
+        limit(count: number) {
+          limit = count;
+          return api;
+        },
+        maybeSingle: async () => {
+          const result = execute();
+          const data = result.data ?? [];
+          if (data.length > 1) return { data: null, error: { message: "multiple", code: "PGRST116" } };
+          return { data: data[0] ?? null, error: null };
+        },
+        single: async () => {
+          const result = execute();
+          const data = result.data ?? [];
+          if (data.length !== 1) return { data: null, error: { message: "single" } };
+          return { data: data[0], error: null };
+        },
+        then(resolve: (value: { data: Row[] | null; error: null }) => unknown, reject?: (reason: unknown) => unknown) {
+          return Promise.resolve(execute()).then(resolve, reject);
+        },
+      };
+      return api;
+    },
+    inserts,
+  };
+  return supabase;
+}
+
+function db(tables: Record<string, Row[]>) {
+  const store = memory(tables);
+  return { store, supabase: store as unknown as SupabaseClient };
+}
+
+function notes(tables: Record<string, Row[]>) {
+  return (tables.post_inputs ?? []).map((row) => `${row.status}:${row.note}`);
+}
+
+test("New post parks a filled capture and does not insert a row", async () => {
+  const tables = {
+    post_inputs: [input(openId, "open", "Garden peppers", "2026-12-05T12:00:01.000Z")],
+    post_inspirations: [link(openId)],
+  };
+  const { store, supabase } = db(tables);
+  await startBlankPost(supabase, workspaceId);
+  await startBlankPost(supabase, workspaceId);
+  expect(store.inserts).toEqual([]);
+  expect(tables.post_inputs).toHaveLength(1);
+  expect(notes(tables)).toEqual(["draft:Garden peppers"]);
+  expect(tables.post_inspirations).toHaveLength(1);
+  const screen = await loadNewPostScreen(supabase, workspaceId);
+  expect(screen).toMatchObject({ note: "", items: [], continueDraft: true });
+});
+
+test("an empty capture is not parked and repeated New post adds no rows", async () => {
+  const tables = { post_inputs: [input(openId, "open", "   ", "2026-12-05T12:00:01.000Z")] };
+  const { store, supabase } = db(tables);
+  await startBlankPost(supabase, workspaceId);
+  await startBlankPost(supabase, workspaceId);
+  await startBlankPost(supabase, workspaceId);
+  expect(store.inserts).toEqual([]);
+  expect(notes(tables)).toEqual(["open:   "]);
+  const screen = await loadNewPostScreen(supabase, workspaceId);
+  expect(screen.continueDraft).toBe(false);
+});
+
+test("New post with nothing saved inserts nothing and offers no draft", async () => {
+  const tables: Record<string, Row[]> = {};
+  const { store, supabase } = db(tables);
+  await startBlankPost(supabase, workspaceId);
+  expect(store.inserts).toEqual([]);
+  expect(tables.post_inputs ?? []).toHaveLength(0);
+  expect((await loadNewPostScreen(supabase, workspaceId)).continueDraft).toBe(false);
+});
+
+test("a note-free capture with a link, ideas, or a brief is kept", async () => {
+  const withLink = {
+    post_inputs: [input(openId, "open", "", "2026-12-05T12:00:01.000Z")],
+    post_inspirations: [link(openId)],
+  };
+  await startBlankPost(db(withLink).supabase, workspaceId);
+  expect(notes(withLink)).toEqual(["draft:"]);
+
+  const withIdeas = {
+    post_inputs: [input(openId, "open", "", "2026-12-05T12:00:01.000Z")],
+    post_idea_sets: [{ id: ideaSetId, post_input_id: openId }],
+  };
+  await startBlankPost(db(withIdeas).supabase, workspaceId);
+  expect(notes(withIdeas)).toEqual(["draft:"]);
+
+  const withBrief = {
+    post_inputs: [input(openId, "open", "", "2026-12-05T12:00:01.000Z")],
+    post_briefs: [{ id: briefId, post_input_id: openId }],
+  };
+  await startBlankPost(db(withBrief).supabase, workspaceId);
+  expect(notes(withBrief)).toEqual(["draft:"]);
+});
+
+test("continue restores the parked note and link, and only the newest draft", async () => {
+  const tables = {
+    post_inputs: [
+      input(olderId, "draft", "Older peppers", "2026-12-05T12:00:01.000Z"),
+      input(openId, "open", "Garden peppers", "2026-12-05T12:00:02.000Z"),
+    ],
+    post_inspirations: [link(openId)],
+  };
+  const { supabase } = db(tables);
+  await startBlankPost(supabase, workspaceId);
+  expect((await loadPostDraft(supabase, workspaceId))).toEqual({ note: "", items: [] });
+  await continueLastDraft(supabase, workspaceId);
+  const restored = await loadPostDraft(supabase, workspaceId);
+  expect(restored.note).toBe("Garden peppers");
+  expect(restored.items.map((item) => (item.kind === "link" ? item.url : item.fileName))).toEqual([
+    "https://seriouseats.com/hot-sauce-guide",
+  ]);
+  expect(notes(tables).sort()).toEqual(["draft:Older peppers", "open:Garden peppers"].sort());
+  const screen = await loadNewPostScreen(supabase, workspaceId);
+  expect(screen.continueDraft).toBe(false);
+  expect(screen.note).toBe("Garden peppers");
+});
+
+test("continue skips an empty parked row and does not replace a post in progress", async () => {
+  const skipped = {
+    post_inputs: [
+      input(olderId, "draft", "Kept", "2026-12-05T12:00:01.000Z"),
+      input(openId, "draft", "", "2026-12-05T12:00:05.000Z"),
+    ],
+  };
+  const { supabase } = db(skipped);
+  await continueLastDraft(supabase, workspaceId);
+  expect(notes(skipped).sort()).toEqual(["draft:", "open:Kept"].sort());
+
+  const busy = {
+    post_inputs: [
+      input(olderId, "draft", "Old", "2026-12-05T12:00:01.000Z"),
+      input(openId, "open", "Current", "2026-12-05T12:00:02.000Z"),
+    ],
+  };
+  await continueLastDraft(db(busy).supabase, workspaceId);
+  expect(notes(busy).sort()).toEqual(["draft:Old", "open:Current"].sort());
+});
+
+test("continue drops an empty open shell and reopens the draft", async () => {
+  const tables = {
+    post_inputs: [
+      input(olderId, "draft", "Garden peppers", "2026-12-05T12:00:01.000Z"),
+      input(openId, "open", "", "2026-12-05T12:00:03.000Z"),
+    ],
+    post_inspirations: [link(olderId)],
+  };
+  const { store, supabase } = db(tables);
+  await continueLastDraft(supabase, workspaceId);
+  expect(store.inserts).toEqual([]);
+  expect(tables.post_inputs).toHaveLength(1);
+  expect(notes(tables)).toEqual(["open:Garden peppers"]);
+  expect(tables.post_inputs[0]?.id).toBe(olderId);
+  const restored = await loadPostDraft(supabase, workspaceId);
+  expect(restored.note).toBe("Garden peppers");
+  expect(restored.items).toHaveLength(1);
+});

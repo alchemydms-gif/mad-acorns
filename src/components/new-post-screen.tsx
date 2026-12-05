@@ -2,7 +2,13 @@
 
 import { useActionState, useState, useTransition, type ChangeEvent, type FormEvent } from "react";
 import { startIdeasAction } from "@/app/ideas/actions";
-import { addLinkAction, addPhotoAction, removeInspirationAction, saveNoteAction } from "@/app/new-post/actions";
+import {
+  addLinkAction,
+  addPhotoAction,
+  continueDraftAction,
+  removeInspirationAction,
+  saveNoteAction,
+} from "@/app/new-post/actions";
 import { emptyIdeaAction } from "@/lib/idea-view";
 import {
   emptyPostInputAction,
@@ -54,11 +60,13 @@ export function NewPostScreen({
   note,
   items,
   photoError = "",
+  continueDraft = false,
 }: {
   workspaceId: string;
   note: string;
   items: readonly InspirationView[];
   photoError?: string;
+  continueDraft?: boolean;
 }) {
   const [draft, setDraft] = useState(note);
   const [seenNote, setSeenNote] = useState(note);
@@ -101,6 +109,7 @@ export function NewPostScreen({
 
   const busy = savingNote || linkPending || uploading;
   const shownFileError = fileError || photoError;
+  const showContinue = continueDraft && note.trim() === "" && draft.trim() === "" && items.length === 0;
 
   function onNoteBlur() {
     const problem = noteProblem(draft);
@@ -220,6 +229,14 @@ export function NewPostScreen({
           Half a thought is fine. Add a photo, a screenshot or a link if something inspired you. Or add nothing at
           all.
         </p>
+        {showContinue ? (
+          <form action={continueDraftAction}>
+            <input type="hidden" name="workspaceId" value={workspaceId} />
+            <button type="submit" className="inline-flex min-h-9 items-center text-sm font-semibold text-oak">
+              Continue your last draft
+            </button>
+          </form>
+        ) : null}
         <label className="sr-only" htmlFor="mind">
           What&apos;s on your mind
         </label>
