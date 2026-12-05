@@ -4,6 +4,7 @@
 // Zod is not a dependency here. This module is the typed schema.
 
 import { DEFAULT_TONES } from "@/lib/handles";
+import { SUMMARY_MAX, trimAtBoundary } from "@/lib/style-source";
 
 export const SHAPE_STEPS = ["handles", "tone", "type", "look", "details"] as const;
 export type ShapeStep = (typeof SHAPE_STEPS)[number];
@@ -178,8 +179,10 @@ export function emptyAnswers(): ShapeAnswers {
   };
 }
 
+// Same cap as the saved summary. A brief version body allows 20,000 characters
+// (post_brief_versions_body_size), which holds this on the handles a brief keeps.
 export function displayLearnedStyle(value: string): string {
-  const text = Array.from(value.replace(/\s+/g, " ").trim()).slice(0, 500).join("");
+  const text = trimAtBoundary(value.replace(/\s+/g, " ").trim(), SUMMARY_MAX);
   return text || PLAIN_STYLE;
 }
 
@@ -517,7 +520,7 @@ export function parseCreativeBrief(value: unknown): CreativeBrief | null {
       id: handleId,
       name,
       platform,
-      learnedStyle: displayLearnedStyle(briefText(handle.learnedStyle, 500)),
+      learnedStyle: displayLearnedStyle(typeof handle.learnedStyle === "string" ? handle.learnedStyle : ""),
       wordsToAvoid: avoid.filter((word): word is string => typeof word === "string").map((word) => oneLine(word, 40)).filter(Boolean).slice(0, 20),
     });
   }
