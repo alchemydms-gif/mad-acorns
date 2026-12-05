@@ -244,8 +244,10 @@ test("the brief can be edited into a new version, and a bad edit is kept off the
 
   await page.getByLabel("Goal").selectOption("Build community");
   await expect(page.getByRole("status").filter({ hasText: "Saved." })).toBeVisible();
+  const toneSaved = briefSave(page);
   await page.getByRole("button", { name: "Heartfelt" }).click();
   await expect(page.getByRole("button", { name: "Heartfelt" })).toHaveAttribute("aria-pressed", "true");
+  await toneSaved;
   await page.reload();
   await expect(page.getByLabel("Goal")).toHaveValue("Build community");
   await expect(page.getByRole("button", { name: "Heartfelt" })).toHaveAttribute("aria-pressed", "true");
@@ -261,8 +263,10 @@ test("the brief can be edited into a new version, and a bad edit is kept off the
   await expect(page.getByRole("alert").filter({ hasText: "Keep the hook to 280 characters or fewer." })).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Idea", exact: true })).toHaveValue("Wear gloves. Trust me.");
 
+  const handleSaved = briefSave(page);
   await page.getByRole("button", { name: "@dave.grows" }).click();
   await expect(page.getByText("Pick at least one handle.")).toBeVisible();
+  await handleSaved;
   await expect(page.getByRole("status").filter({ hasText: "Saved." })).toBeVisible();
   await page.reload();
   await expect(page.getByRole("button", { name: "@dave.grows" })).toHaveAttribute("aria-pressed", "false");
@@ -339,6 +343,13 @@ test("a picture-prompt rewrite explains a cap, a refusal, a provider error, and 
   await expect(page.getByText("nope")).toHaveCount(0);
   await expect(page.getByRole("region", { name: "Image prompt" })).toContainText("glass jar of red sauce");
 });
+
+function briefSave(page: Page) {
+  return page.waitForResponse((response) => {
+    const action = response.request().headers()["next-action"];
+    return response.request().method() === "POST" && response.ok() && typeof action === "string" && action.length > 0;
+  });
+}
 
 async function setFixture(page: Page, value: string) {
   const urls = ["http://localhost:3000", "http://127.0.0.1:3000"];
