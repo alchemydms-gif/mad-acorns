@@ -78,25 +78,29 @@ test("use this walks the five screens and saves a brief", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.getByRole("button", { name: "See the brief" }).click();
 
-  await expect(page.getByRole("heading", { name: "Brief saved" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Check the brief" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Anything else?" })).toHaveCount(0);
-  await expect(page.getByText("Checking the brief comes in the next update. This brief stays saved.")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Check the brief" })).toBeDisabled();
-  await expect(page.locator("dd", { hasText: "This year everyone's getting hot sauce." })).toBeVisible();
-  await expect(page.getByText("Funny", { exact: true }).first()).toBeVisible();
-  await expect(page.getByText("Single image")).toBeVisible();
-  await expect(page.getByText("Phone-camera style")).toBeVisible();
-  await expect(page.getByText("Just for fun")).toBeVisible();
-  await expect(page.getByRole("definition").filter({ hasText: /^Wear gloves\.$/ })).toBeVisible();
-  await expect(page.getByText("Habaneros from the garden.")).toBeVisible();
-  await expect(page.getByText("Ask a question")).toBeVisible();
-  await expect(page.getByText("this weekend")).toBeVisible();
-  await expect(page.getByText("kitchen.png")).toBeVisible();
-  await expect(page.getByText("2 versions")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Brief saved" })).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: "Idea", exact: true })).toHaveValue("This year everyone's getting hot sauce.");
+  await expect(page.getByRole("paragraph").filter({ hasText: /^Homemade gift$/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Funny" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: "Calm" })).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByLabel("Post type")).toHaveValue("Single image");
+  await expect(page.getByLabel("Look")).toHaveValue("Phone-camera style");
+  await expect(page.getByLabel("Goal")).toHaveValue("Just for fun");
+  await expect(page.getByLabel("Takeaway")).toHaveValue("Wear gloves.");
+  await expect(page.getByLabel("Must include")).toHaveValue("Habaneros from the garden.");
+  await expect(page.getByLabel("Call to action")).toHaveValue("Ask a question");
+  await expect(page.getByRole("paragraph").filter({ hasText: /^this weekend$/ })).toBeVisible();
+  await expect(page.getByRole("paragraph").filter({ hasText: /^kitchen\.png$/ })).toBeVisible();
+  await expect(page.getByRole("paragraph").filter({ hasText: /^2$/ })).toBeVisible();
   await expect(page.getByText("Nothing learned yet. Uses a plain, friendly style.")).toBeVisible();
-  await expect(page.getByText("Carousel")).toHaveCount(0);
-  await expect(page.getByText("Calm")).toHaveCount(0);
-  await page.screenshot({ path: `${artifacts}/shape-brief-saved.png`, fullPage: true });
+  await expect(page.getByText("about $0.66")).toBeVisible();
+  await expect(page.getByText("2 versions × (caption + 1 image), sized for 1 handle.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Make the posts" })).toBeDisabled();
+  await expect(page.getByText("Later").first()).toBeVisible();
+  await expect(page.getByText("This would go over the monthly budget.")).toBeVisible();
+  await page.screenshot({ path: `${artifacts}/brief-checked.png`, fullPage: true });
 
   await page.getByRole("button", { name: "Back to the questions" }).click();
   await expect(page.getByRole("heading", { name: "Anything else?" })).toBeVisible();
@@ -140,6 +144,96 @@ test("the cap, a refusal, a provider error, and a bad reply each get a plain mes
   await expect(page.getByRole("alert").filter({ hasText: "The model didn't return a brief we could use." })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Brief saved" })).toHaveCount(0);
   await expect(page.getByText("nope")).toHaveCount(0);
+});
+
+test("the brief can be edited into a new version, and a bad edit is kept off the page", async ({ page }) => {
+  test.setTimeout(120_000);
+  mkdirSync(artifacts, { recursive: true });
+  const stamp = Date.now();
+  const email = `playwright-brief-${stamp}@example.com`;
+  invite(email, ["--workspace", `Playwright brief ${stamp}`]);
+  await signIn(page, email);
+
+  await page.getByRole("link", { name: "Handles" }).click();
+  const add = page.getByRole("form", { name: "Add a handle" });
+  await add.getByLabel("Platform").selectOption("Instagram");
+  await add.getByLabel("Handle or page name").fill("@dave.grows");
+  await add.getByRole("button", { name: "Add handle" }).click();
+  await expect(page.getByRole("heading", { level: 2, name: "@dave.grows" })).toBeVisible();
+  await page.getByText("More (optional): who it's for, words to avoid").click();
+  await page.getByLabel("Words to avoid").fill("#blessed");
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await page.getByRole("form", { name: "Handle profile" }).getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("form", { name: "Handle profile" }).getByRole("status")).toHaveText("Saved.");
+
+  await page.getByRole("link", { name: "New post" }).click();
+  await page.getByRole("button", { name: "I've got nothing, inspire me" }).click();
+  await page.getByRole("button", { name: "Use this" }).first().click();
+  await page.getByRole("button", { name: "@dave.grows" }).click();
+  await page.getByRole("button", { name: "Skip to the brief" }).click();
+
+  await expect(page.getByRole("heading", { name: "Check the brief" })).toBeVisible();
+  await expect(page.getByText("Words to avoid: #blessed")).toBeVisible();
+  await expect(page.getByText("about $0.33")).toBeVisible();
+  await expect(page.getByText("1 version × (caption + 1 image), sized for 1 handle.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Make the post" })).toBeDisabled();
+  await page.getByText("See the prompt (read-only)").click();
+  await expect(page.getByText("never use: #blessed")).toBeVisible();
+  await page.screenshot({ path: `${artifacts}/brief-screen.png`, fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: `${artifacts}/brief-screen-mobile.png`, fullPage: true });
+  await page.setViewportSize({ width: 1280, height: 800 });
+
+  const idea = page.getByRole("textbox", { name: "Idea", exact: true });
+  await idea.fill("Wear gloves. Trust me.");
+  await idea.blur();
+  await expect(page.getByRole("status").filter({ hasText: "Saved." })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("textbox", { name: "Idea", exact: true })).toHaveValue("Wear gloves. Trust me.");
+  await page.getByText("See the prompt (read-only)").click();
+  await expect(page.getByText("Hook: Wear gloves. Trust me.")).toBeVisible();
+
+  await page.getByLabel("Goal").selectOption("Build community");
+  await expect(page.getByRole("status").filter({ hasText: "Saved." })).toBeVisible();
+  await page.getByRole("button", { name: "Heartfelt" }).click();
+  await expect(page.getByRole("button", { name: "Heartfelt" })).toHaveAttribute("aria-pressed", "true");
+  await page.reload();
+  await expect(page.getByLabel("Goal")).toHaveValue("Build community");
+  await expect(page.getByRole("button", { name: "Heartfelt" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("textbox", { name: "Idea", exact: true })).toHaveValue("Wear gloves. Trust me.");
+
+  await page.getByRole("textbox", { name: "Idea", exact: true }).fill("");
+  await page.getByRole("textbox", { name: "Idea", exact: true }).blur();
+  await expect(page.getByRole("alert").filter({ hasText: "The idea needs a hook." })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Idea", exact: true })).toHaveValue("Wear gloves. Trust me.");
+
+  await page.getByRole("textbox", { name: "Idea", exact: true }).fill("a".repeat(281));
+  await page.getByRole("textbox", { name: "Idea", exact: true }).blur();
+  await expect(page.getByRole("alert").filter({ hasText: "Keep the hook to 280 characters or fewer." })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Idea", exact: true })).toHaveValue("Wear gloves. Trust me.");
+
+  await page.getByRole("button", { name: "@dave.grows" }).click();
+  await expect(page.getByText("Pick at least one handle.")).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("button", { name: "@dave.grows" })).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByText("Pick at least one handle.")).toBeVisible();
+
+  await page.context().addCookies(
+    ["http://localhost:3000", "http://127.0.0.1:3000"].map((url) => ({
+      name: "mad_acorns_brief_fixture",
+      value: "fail",
+      url,
+    })),
+  );
+  await page.getByLabel("Takeaway").fill("This should not stick.");
+  await page.getByLabel("Takeaway").blur();
+  await expect(page.getByRole("alert").filter({ hasText: "Couldn't save that. Try again." })).toBeVisible();
+  await page.reload();
+  await expect(page.getByLabel("Takeaway")).not.toHaveValue("This should not stick.");
+
+  const video = page.video();
+  await page.close();
+  if (video) await video.saveAs(`${artifacts}/brief-screen.webm`);
 });
 
 async function setFixture(page: Page, value: string) {

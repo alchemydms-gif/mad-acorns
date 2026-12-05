@@ -2,8 +2,23 @@
 
 import { SHAPE_STEPS, type ShapeStep } from "@/lib/brief-schema";
 
-export const BRIEF_LATER_MESSAGE = "Checking the brief comes in the next update. This brief stays saved.";
 export const VERSION_COST_NOTE = "Each version costs about $0.05";
+export const MAKE_LATER_MESSAGE = "Making the post comes in a later update.";
+export const PICK_HANDLE_MESSAGE = "Pick at least one handle.";
+export const POST_CAP_MESSAGE = "This would go over the monthly budget. Ask Dave to raise the cap.";
+export const BRIEF_SAVED_MESSAGE = "Saved.";
+export const COST_UNAVAILABLE_MESSAGE = "The cost estimate isn't available right now.";
+export const HOOK_REQUIRED_MESSAGE = "The idea needs a hook.";
+export const HOOK_LONG_MESSAGE = "Keep the hook to 280 characters or fewer.";
+export const POST_TYPE_MESSAGE = "Pick a post type from the list.";
+export const LOOK_MESSAGE = "Pick a look from the list.";
+export const GOAL_MESSAGE = "Pick a goal from the list.";
+export const TEXT_LONG_MESSAGE = "Keep that to 280 characters or fewer.";
+export const CTA_LONG_MESSAGE = "Keep the call to action to 80 characters or fewer.";
+export const HANDLE_MESSAGE = "That handle isn't in this workspace.";
+export const TONE_LONG_MESSAGE = "Keep that word to 40 characters or fewer.";
+export const TONES_LONG_MESSAGE = "You can pick up to 8 tones.";
+export const LATER_TYPE_MESSAGE = "Short video comes later.";
 export const NO_IDEA_MESSAGE = "Pick an idea first.";
 export const SAVE_MESSAGE = "Couldn't save that. Try again.";
 export const LOAD_MESSAGE = "We couldn't load this step.";

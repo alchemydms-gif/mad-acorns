@@ -12,12 +12,11 @@ import {
   SHAPE_STEPS,
   addCustomTone,
   toggleTone,
-  type CreativeBrief,
   type ShapeAnswers,
   type ShapeStep,
 } from "@/lib/brief-schema";
 import { DEFAULT_TONES } from "@/lib/handles";
-import { BRIEF_LATER_MESSAGE, QUESTIONS, VERSION_COST_NOTE, stepLabel, type ShapeActionResult } from "@/lib/brief-view";
+import { QUESTIONS, VERSION_COST_NOTE, stepLabel, type ShapeActionResult } from "@/lib/brief-view";
 import { photoFileProblem } from "@/lib/post-inputs";
 
 const control = "w-full rounded-[10px] border border-line bg-bg px-3 py-[11px] text-base text-ink";
@@ -53,16 +52,14 @@ export function ShapeScreen({
   idea,
   handles,
   answers,
-  brief,
 }: {
   workspaceId: string;
   updatedAt: string;
-  step: ShapeStep | "saved";
+  step: ShapeStep;
   version: number;
   idea: { title: string; hook: string };
   handles: readonly { id: string; name: string; platform: string; defaultTones: readonly string[] }[];
   answers: ShapeAnswers;
-  brief: CreativeBrief | null;
 }) {
   const router = useRouter();
   const [error, setError] = useState("");
@@ -96,7 +93,6 @@ export function ShapeScreen({
         idea={idea}
         handles={handles}
         initialAnswers={answers}
-        brief={brief}
         onResult={onResult}
       />
     </main>
@@ -109,15 +105,13 @@ function Wizard({
   idea,
   handles,
   initialAnswers,
-  brief,
   onResult,
 }: {
   workspaceId: string;
-  step: ShapeStep | "saved";
+  step: ShapeStep;
   idea: { title: string; hook: string };
   handles: readonly { id: string; name: string; platform: string; defaultTones: readonly string[] }[];
   initialAnswers: ShapeAnswers;
-  brief: CreativeBrief | null;
   onResult: (result: ShapeActionResult) => void;
 }) {
   const [answers, setAnswers] = useState(initialAnswers);
@@ -144,16 +138,6 @@ function Wizard({
       setBusy("");
       onResult(result);
     });
-  }
-
-  if (step === "saved") {
-    return (
-      <Saved
-        brief={brief}
-        pending={pending}
-        onRevise={() => run("revise", () => shapeAction(form("revise")))}
-      />
-    );
   }
 
   const question = QUESTIONS[step];
@@ -450,60 +434,3 @@ function Details({
   );
 }
 
-function Saved({ brief, pending, onRevise }: { brief: CreativeBrief | null; pending: boolean; onRevise: () => void }) {
-  if (!brief) return <p role="alert">The saved brief didn&apos;t load. Go back and try again.</p>;
-  const versions = `${brief.variations} version${brief.variations === 1 ? "" : "s"}`;
-  return (
-    <div>
-      <h1>Brief saved</h1>
-      <p id="brief-later" className="mt-2 text-muted">
-        {BRIEF_LATER_MESSAGE}
-      </p>
-      <button type="button" className={`${button} mt-4`} disabled aria-describedby="brief-later">
-        Check the brief <LaterTag />
-      </button>
-      <button type="button" className={`${ghost} mt-3 ml-2`} disabled={pending} onClick={onRevise}>
-        Back to the questions
-      </button>
-      <h2 className="mt-8 text-lg">Saved for the brief</h2>
-      <dl className="mt-3 grid gap-3">
-        <Field label="Idea" value={`${brief.idea.title}. “${brief.idea.hook}”`} />
-        <Field label="Tone" value={brief.tones.join(", ")} />
-        <Field label="Post type" value={brief.postType} />
-        <Field label="Look" value={brief.look} />
-        <Field label="Goal" value={brief.goal} />
-        <Field label="Takeaway" value={brief.takeaway} />
-        <Field label="Must include" value={brief.mustInclude} />
-        <Field label="Call to action" value={brief.callToAction} />
-        <Field label="Timing" value={brief.timing} />
-        <Field label="Your photo" value={brief.ownPhoto?.fileName ?? ""} />
-        <Field label="Versions" value={versions} />
-        {brief.handles.length > 0 ? (
-          <div>
-            <dt className="text-sm font-semibold">Handles</dt>
-            {brief.handles.map((handle) => (
-              <dd key={handle.id} className="mt-1 text-sm">
-                <b>
-                  {handle.name} · {handle.platform}
-                </b>
-                <br />
-                {handle.learnedStyle}
-                {handle.wordsToAvoid.length > 0 ? ` Avoid: ${handle.wordsToAvoid.join(", ")}.` : ""}
-              </dd>
-            ))}
-          </div>
-        ) : null}
-      </dl>
-    </div>
-  );
-}
-
-function Field({ label, value }: { label: string; value: string }) {
-  if (!value) return null;
-  return (
-    <div>
-      <dt className="text-sm font-semibold">{label}</dt>
-      <dd>{value}</dd>
-    </div>
-  );
-}
