@@ -29,6 +29,11 @@ function call(patch: Partial<HistoryCall> = {}): HistoryCall {
     costUsd: 0.02,
     logged: true,
     fallbackFromModelId: "",
+    providerGenerationId: "",
+    costIsActual: null,
+    ceilingUsd: null,
+    calledAt: "",
+    refused: false,
     ...patch,
   };
 }
@@ -211,6 +216,127 @@ test("an older post without saved calls says so, and a public picture link is dr
   expect(entry?.pictureUrl).toBeNull();
   expect(entry?.pictureNote).toMatch(/reload/i);
   expect(summarizeBrief({ hook: "only a hook" })).toBeNull();
+});
+
+test("the logged total adds the calls, and a missing OpenRouter cost is marked as an estimate", () => {
+  const measured = draft({
+    id: "88888888-8888-4888-8888-888888888888",
+    createdAt: "2026-12-05T18:00:00.000Z",
+    calls: [
+      call({
+        generationId: imageGen,
+        modelId: "openai/gpt-image-2.6-sunburst",
+        prompt: "A glass jar. Aspect ratio: Instagram 4:5",
+        costUsd: 0.0412,
+        providerGenerationId: "gen-imgmeasured0001",
+        costIsActual: true,
+        ceilingUsd: 0.15,
+        calledAt: "2026-12-05T18:00:30.000Z",
+      }),
+    ],
+    captions: [
+      {
+        id: "measured-cap",
+        createdAt: "2026-12-05T18:00:00.000Z",
+        handleId: handle,
+        handleName: "@dave.grows",
+        platform: "Instagram",
+        caption: "Wear gloves when you bottle the hot sauce.",
+        hashtags: [],
+        altText: "",
+        calls: [
+          call({
+            costUsd: 0.012345,
+            providerGenerationId: "gen-txtmeasured0001",
+            costIsActual: true,
+            ceilingUsd: 0.1824,
+            calledAt: "2026-12-05T18:00:00.000Z",
+          }),
+        ],
+      },
+    ],
+  });
+  const [entry] = assembleHistory(workspace, [measured]);
+  expect(entry?.costUsd).toBeCloseTo(0.053545, 6);
+  expect(entry?.costExactLabel).toBe("$0.053545");
+  expect(entry?.prompts.map((prompt) => prompt.costLabel)).toEqual(["$0.012345", "$0.0412"]);
+  expect(entry?.prompts.map((prompt) => prompt.providerLine)).toEqual([
+    "OpenRouter id gen-txtmeasured0001",
+    "OpenRouter id gen-imgmeasured0001",
+  ]);
+  expect(entry?.prompts[0]?.timeLabel).toMatch(/Dec 5, 2026/);
+  expect(entry?.prompts[1]?.ceilingLine).toBe("Ceiling $0.15");
+  expect(entry?.costNote).toBe("");
+
+  const estimate = draft({
+    id: "99999999-9999-4999-8999-999999999999",
+    createdAt: "2026-12-05T19:00:00.000Z",
+    calls: [
+      call({
+        generationId: imageGen,
+        modelId: "openai/gpt-image-2.6-sunburst",
+        prompt: "A glass jar.",
+        costUsd: 0.15,
+        costIsActual: false,
+        ceilingUsd: 0.15,
+        providerGenerationId: "gen-imgestimate00001",
+        calledAt: "2026-12-05T19:00:00.000Z",
+        refused: true,
+      }),
+    ],
+    captions: [
+      {
+        id: "estimate-cap",
+        createdAt: "2026-12-05T19:00:00.000Z",
+        handleId: handle,
+        handleName: "@dave.grows",
+        platform: "Instagram",
+        caption: "A caption.",
+        hashtags: [],
+        altText: "",
+        calls: [
+          call({
+            costUsd: 0.02,
+            costIsActual: true,
+            providerGenerationId: "gen-txtmeasured0002",
+            ceilingUsd: 0.1824,
+            calledAt: "2026-12-05T19:00:00.000Z",
+          }),
+        ],
+      },
+    ],
+  });
+  const [flagged] = assembleHistory(workspace, [estimate]);
+  expect(flagged?.costUsd).toBeCloseTo(0.17, 6);
+  expect(flagged?.costNote).toMatch(/not an exact match/);
+  expect(flagged?.prompts.some((prompt) => prompt.costLabel.endsWith("estimate"))).toBe(true);
+  expect(flagged?.prompts.some((prompt) => prompt.chargeNote.includes("not the dashboard charge"))).toBe(true);
+  expect(flagged?.prompts.some((prompt) => prompt.label.includes("declined"))).toBe(true);
+
+  const [older] = assembleHistory(workspace, [
+    draft({ id: "aaaaaaaa-1111-4111-8111-111111111111", createdAt: "2026-12-04T12:00:00.000Z" }),
+  ]);
+  expect(older?.costNote).toMatch(/before this update/);
+  expect(older?.prompts.every((prompt) => !prompt.costLabel.includes("estimate"))).toBe(true);
+  expect(older?.prompts.every((prompt) => prompt.providerLine === "No OpenRouter id")).toBe(true);
+
+  const foreign = draft({
+    id: "bbbbbbbb-2222-4222-8222-222222222222",
+    workspaceId: other,
+    createdAt: "2026-12-06T12:00:00.000Z",
+    calls: [
+      call({
+        generationId: imageGen,
+        providerGenerationId: "gen-foreignsecret0001",
+        costIsActual: true,
+        costUsd: 9,
+      }),
+    ],
+  });
+  const visible = assembleHistory(workspace, [measured, foreign]);
+  expect(visible).toHaveLength(1);
+  expect(JSON.stringify(visible)).not.toContain("gen-foreignsecret0001");
+  expect(JSON.stringify(visible)).not.toContain("workspace-b");
 });
 
 test("history does not call a model, and the migration keeps each workspace's rows", () => {

@@ -82,7 +82,10 @@ function postFixtureMode(cookie: string | undefined): PostFixtureMode {
   return "ok";
 }
 
+let fixtureSerial = 0;
+
 function postFixtureReply(request: GenerateRequest, reply: string, images?: string[]): GenerateResult {
+  fixtureSerial += 1;
   const image = request.assetType === "image";
   return {
     generationId: crypto.randomUUID(),
@@ -92,6 +95,10 @@ function postFixtureReply(request: GenerateRequest, reply: string, images?: stri
     outputTokens: 40,
     imageCount: images ? 1 : null,
     costUsd: image ? 0.04 : 0.02,
+    providerGenerationId: `gen-${image ? "img" : "txt"}${fixtureSerial}fixturecheck`,
+    costIsActual: true,
+    ceilingUsd: image ? 0.15 : 0.1824,
+    calledAt: new Date().toISOString(),
     ...(images ? { images } : {}),
   };
 }
@@ -109,6 +116,9 @@ async function writeFixtureGeneration(row: {
   output_tokens: number | null;
   image_count: number | null;
   cost_usd: number;
+  provider_generation_id: string | null;
+  ceiling_usd: number;
+  cost_is_actual: boolean;
 }): Promise<void> {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "";
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY ?? "";
@@ -116,7 +126,14 @@ async function writeFixtureGeneration(row: {
   const admin = createServiceClient(url, key, {
     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
   });
-  const inserted = await admin.from("generations").insert(row);
+  let inserted = await admin.from("generations").insert(row);
+  if (inserted.error && /provider_generation_id|ceiling_usd|cost_is_actual/i.test(inserted.error.message)) {
+    const { provider_generation_id, ceiling_usd, cost_is_actual, ...older } = row;
+    void provider_generation_id;
+    void ceiling_usd;
+    void cost_is_actual;
+    inserted = await admin.from("generations").insert(older);
+  }
   if (inserted.error) throw new Error("The stand-in could not write the generation log.");
 }
 
@@ -161,6 +178,9 @@ function postFixtureGenerate(
       output_tokens: result.outputTokens,
       image_count: result.imageCount,
       cost_usd: result.costUsd,
+      provider_generation_id: result.providerGenerationId ?? null,
+      ceiling_usd: result.ceilingUsd ?? 0,
+      cost_is_actual: result.costIsActual === true,
     });
     return result;
   };

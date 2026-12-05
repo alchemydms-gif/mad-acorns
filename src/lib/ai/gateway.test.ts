@@ -741,6 +741,137 @@ test("a chat image can be a link or a data URL, and the bytes are not stored", a
   expect(JSON.stringify(linked.inserted)).not.toContain(imageUrl);
 });
 
+test("saves the cost and generation id OpenRouter returns, without a second call", async () => {
+  const { deps, requests, inserted } = setup({
+    spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+    body: {
+      id: "gen-measuredtext0001",
+      choices: [{ message: { content: "Hello there" } }],
+      usage: { prompt_tokens: 11, completion_tokens: 4, cost: 0.012345 },
+    },
+  });
+  const result = await generate(request, deps);
+  expect(requests).toHaveLength(1);
+  expect(result.costUsd).toBe(0.012345);
+  expect(result.costIsActual).toBe(true);
+  expect(result.providerGenerationId).toBe("gen-measuredtext0001");
+  expect(result.warning).toBeUndefined();
+  expect(inserted[0]).toMatchObject({
+    cost_usd: 0.012345,
+    cost_is_actual: true,
+    provider_generation_id: "gen-measuredtext0001",
+    ceiling_usd: 1,
+  });
+  expect(JSON.stringify(inserted)).not.toContain(KEY);
+});
+
+test("a missing cost field uses the generation stats total for text and image", async () => {
+  const text = setup({
+    spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+    responses: [
+      {
+        body: {
+          id: "gen-lookuptext00001",
+          choices: [{ message: { content: "Hello there" } }],
+          usage: { prompt_tokens: 11, completion_tokens: 4 },
+        },
+      },
+      { body: { data: { id: "gen-lookuptext00001", total_cost: 0.008, tokens_prompt: 11, tokens_completion: 4 } } },
+    ],
+  });
+  const textResult = await generate(request, text.deps);
+  expect(text.requests).toHaveLength(2);
+  expect(String(text.requests[1]?.url)).toBe("https://openrouter.ai/api/v1/generation?id=gen-lookuptext00001");
+  expect(text.requests[1]?.init?.method).toBe("GET");
+  expect(text.requests[1]?.init?.body).toBeUndefined();
+  expect(textResult.costUsd).toBe(0.008);
+  expect(textResult.costIsActual).toBe(true);
+  expect(text.inserted[0]).toMatchObject({
+    cost_usd: 0.008,
+    cost_is_actual: true,
+    provider_generation_id: "gen-lookuptext00001",
+  });
+
+  const image = setup({
+    model: imageApiRow(),
+    spend: { monthly_spend_cap_usd: "1", spend_usd: "0" },
+    responses: [
+      { body: { id: "gen-lookupimage0001", data: [{ url: imageUrl }] } },
+      { body: { data: { total_cost: 0.0075 } } },
+    ],
+  });
+  const imageResult = await generate({ ...request, assetType: "image", prompt: "a red maple leaf" }, image.deps);
+  expect(String(image.requests[1]?.url)).toContain("/api/v1/generation?id=gen-lookupimage0001");
+  expect(imageResult.costUsd).toBe(0.0075);
+  expect(imageResult.costIsActual).toBe(true);
+  expect(image.inserted[0]).toMatchObject({
+    cost_usd: 0.0075,
+    cost_is_actual: true,
+    image_count: 1,
+    provider_generation_id: "gen-lookupimage0001",
+  });
+  expect(JSON.stringify(image.inserted)).not.toContain(KEY);
+});
+
+test("a missing cost with no reported charge falls back to the reserved estimate and is flagged", async () => {
+  const lookedUp = setup({
+    spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+    responses: [
+      {
+        body: {
+          id: "gen-nocosttext000001",
+          choices: [{ message: { content: "Hi" } }],
+          usage: { prompt_tokens: 3, completion_tokens: 1 },
+        },
+      },
+      { status: 404, body: { error: { message: "not found" } } },
+    ],
+  });
+  const flagged = await generate(request, lookedUp.deps);
+  expect(lookedUp.requests).toHaveLength(2);
+  expect(flagged.costIsActual).toBe(false);
+  expect(flagged.costUsd).toBeCloseTo(0.000109, 6);
+  expect(flagged.warning).toMatch(/reserved estimate/);
+  expect(flagged.warning).toMatch(/not a measured charge/);
+  expect(lookedUp.inserted[0]?.cost_is_actual).toBe(false);
+  expect(lookedUp.inserted[0]?.provider_generation_id).toBe("gen-nocosttext000001");
+  expect(lookedUp.inserted[0]?.ceiling_usd).toBe(1);
+  expect(Number(lookedUp.inserted[0]?.cost_usd)).toBeCloseTo(0.000109, 6);
+
+  const noId = setup({
+    spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+    body: { choices: [{ message: { content: "Hi" } }], usage: { prompt_tokens: 3, completion_tokens: 1 } },
+  });
+  const plain = await generate(request, noId.deps);
+  expect(noId.requests).toHaveLength(1);
+  expect(plain.costIsActual).toBe(false);
+  expect(plain.providerGenerationId).toBe("");
+  expect(Number(noId.inserted[0]?.cost_usd)).toBeCloseTo(0.000109, 6);
+  expect(noId.inserted[0]?.cost_is_actual).toBe(false);
+});
+
+test("a ledger that has not got the new columns yet still saves the cost", async () => {
+  const { deps, inserted } = setup({
+    spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+    insertOutcomes: [
+      { error: "Could not find the 'provider_generation_id' column of 'generations' in the schema cache" },
+      { id: "row-1" },
+    ],
+    body: {
+      id: "gen-measuredtext0001",
+      choices: [{ message: { content: "Hello there" } }],
+      usage: { prompt_tokens: 11, completion_tokens: 4, cost: 0.012345 },
+    },
+  });
+  const result = await generate(request, deps);
+  expect(result.costLogged).toBeUndefined();
+  expect(result.generationId).toBe("row-1");
+  expect(result.warning).toMatch(/latest database update/);
+  expect(inserted[0]).toHaveProperty("provider_generation_id", "gen-measuredtext0001");
+  expect(inserted[1]).not.toHaveProperty("provider_generation_id");
+  expect(inserted[1]).toMatchObject({ cost_usd: 0.012345 });
+});
+
 test("logs the real cost when OpenRouter charges more than the ceiling", async () => {
   const { deps, inserted } = setup({
     model: { ...draft, max_cost_usd: "0.010000" },
@@ -762,7 +893,6 @@ test("a failed OpenRouter call logs nothing billable", async () => {
     { status: 502, body: { error: { message: "overloaded" }, usage: { cost: 9 } } },
     { status: 200, raw: "not json" },
     { body: { choices: [{ message: { content: "  " } }], usage: { cost: 0.01, prompt_tokens: 3 } } },
-    { body: { choices: [{ message: { content: "Hi" } }], usage: { prompt_tokens: 3, completion_tokens: 1 } } },
   ];
   for (const options of cases) {
     const { deps, inserted, requests } = setup(options);
@@ -1011,6 +1141,58 @@ function outcomeLines(spies: ReturnType<typeof consoleSpies>): string[] {
 function outcomePayload(line: string): Record<string, unknown> {
   return JSON.parse(line.slice(line.indexOf("{"))) as Record<string, unknown>;
 }
+
+test("a charged moderation refusal and the fallback each store the OpenRouter id", async () => {
+  const { deps, requests, inserted } = setup({
+    models: imagePair,
+    spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+    responses: [
+      { status: 403, body: { ...refusalBody({}, 0.02), id: "gen-refusedimage0001" } },
+      { body: { ...fallbackImage, id: "gen-fallbackimage001" } },
+    ],
+  });
+  const result = await generate(
+    { ...request, assetType: "image", qualityTier: "standard", prompt: "a red maple leaf" },
+    deps,
+  );
+  expect(requests).toHaveLength(2);
+  expect(inserted[0]).toMatchObject({
+    model_id: "microsoft/mai-image-2.7",
+    cost_usd: 0.02,
+    cost_is_actual: true,
+    provider_generation_id: "gen-refusedimage0001",
+    refused: true,
+  });
+  expect(inserted[1]).toMatchObject({
+    model_id: "openai/gpt-image-2.6-sunburst",
+    cost_usd: 0.0412,
+    cost_is_actual: true,
+    provider_generation_id: "gen-fallbackimage001",
+    fallback_from_model_id: "microsoft/mai-image-2.7",
+  });
+  expect(result.chargedRefusal).toMatchObject({
+    providerGenerationId: "gen-refusedimage0001",
+    costUsd: 0.02,
+    costIsActual: true,
+  });
+  expect(result.providerGenerationId).toBe("gen-fallbackimage001");
+  expect(result.costIsActual).toBe(true);
+});
+
+test("the cost migration adds the OpenRouter columns and does not delete rows", () => {
+  const sql = readFileSync(
+    join(import.meta.dirname, "../../../supabase/migrations/20261206050000_generation_openrouter_cost.sql"),
+    "utf8",
+  );
+  expect(sql).toContain("provider_generation_id");
+  expect(sql).toContain("cost_is_actual");
+  expect(sql).toContain("ceiling_usd");
+  expect(sql).toContain("private.is_workspace_member(workspace_id)");
+  expect(sql.toLowerCase()).not.toMatch(/delete\s+from/);
+  expect(sql).not.toMatch(/drop\s+table/i);
+  expect(sql).not.toMatch(/drop\s+column/i);
+  expect(sql.toLowerCase()).not.toMatch(/\btruncate\b/);
+});
 
 test("a moderation refusal retries once on the fallback model and says who made the image", async () => {
   const spies = consoleSpies();

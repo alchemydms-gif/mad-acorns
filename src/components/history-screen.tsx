@@ -30,11 +30,19 @@ function PromptBlock({
   modelLine,
   prompt,
   costLabel,
+  timeLabel,
+  providerLine,
+  ceilingLine,
+  chargeNote,
 }: {
   label: string;
   modelLine: string;
   prompt: string;
   costLabel: string;
+  timeLabel: string;
+  providerLine: string;
+  ceilingLine: string;
+  chargeNote: string;
 }) {
   return (
     <div className="mt-3 rounded-[12px] border border-line bg-bg p-3">
@@ -42,6 +50,10 @@ function PromptBlock({
       <p className="mt-1 text-sm text-muted">
         {modelLine} · {costLabel}
       </p>
+      <p className="mt-1 text-sm text-muted">{timeLabel}</p>
+      <p className="mt-1 break-all font-mono text-sm text-ink">{providerLine}</p>
+      {ceilingLine ? <p className="mt-1 text-sm text-muted">{ceilingLine}</p> : null}
+      {chargeNote ? <p className="mt-1 text-sm text-muted">{chargeNote}</p> : null}
       {prompt ? (
         <pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap font-sans text-sm text-ink">{prompt}</pre>
       ) : (
@@ -165,12 +177,14 @@ function EntryDetail({ entry }: { entry: HistoryEntry }) {
           ))}
         </div>
       </div>
+      <h2 className="mt-6 text-lg font-semibold">Calls</h2>
+      <p className="mt-2 text-sm font-semibold">Logged total {entry.costExactLabel}</p>
+      {entry.costNote ? <p className="mt-2 text-sm text-muted">{entry.costNote}</p> : null}
       <h2 className="mt-6 text-lg font-semibold">Prompts sent</h2>
       {entry.promptsMissing ? <p className="mt-2 text-sm text-muted">{HISTORY_PROMPTS_MISSING}</p> : null}
       {entry.prompts.map((prompt, index) => (
         <PromptBlock key={`${prompt.label}-${index}`} {...prompt} />
       ))}
-      {entry.costNote ? <p className="mt-3 text-sm text-muted">{entry.costNote}</p> : null}
       {entry.earlier.length > 0 ? (
         <div className="mt-6">
           <h2 className="text-lg font-semibold">Earlier takes</h2>
