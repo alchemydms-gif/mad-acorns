@@ -29,7 +29,7 @@ export const DEFAULT_TONES = [
   "Matter-of-fact",
 ] as const;
 
-// Length limits match supabase/migrations/20261205010000_handles.sql.
+// Length limits match supabase/migrations/20261205020000_handles.sql.
 export const HANDLE_NAME_MAX = 80;
 export const LEARNED_SUMMARY_MAX = 2000;
 export const EXAMPLES_MAX = 10000;
