@@ -195,12 +195,24 @@ Still open from the requirements list, and not settled in these pull requests: w
 - **Short video.** Shown, and cannot be picked.
 - **Kept posts as examples.** Approving a post is what would teach the handle. There is no list of kept captions yet, only a count, so caption prompts include no examples. The compiler already has a place to put them once that list exists.
 - **Publishing, analytics, voice, music, and templated quote cards.** The build plan leaves those until after the family workspaces are in use.
-- **Inviting the kids from a screen, and a custom email sender.** Sign-in still follows [docs/family-invites.md](family-invites.md). Supabase's built-in email only reaches people on the Supabase project. A real sender is needed before the kids are invited. That is Phase 4 work in the build plan.
+- **Inviting the kids from a screen.** There is still no invite screen. Sign-in follows [docs/family-invites.md](family-invites.md). The email sender Dave has to set up first is an open item below.
+
+## Fixed
+
+**Style summaries no longer stop mid-word.** Fixed by [#42](https://github.com/alchemydms-gif/mad-acorns/pull/42). If a reply is longer than the cap, it is cut at the last sentence that fits, otherwise at the last whole word, and an ellipsis is added. The ellipsis counts toward the limit. Each field is capped at 200 characters, and the saved summary at 1,200 (`FIELD_CHAR_MAX` and `SUMMARY_MAX` in `src/lib/style-source.ts`, `trimAtBoundary`). Copying that summary onto a brief uses the same 1,200-character cap and the same cut (`displayLearnedStyle` in `src/lib/brief-schema.ts`). It no longer slices the style at 500 characters.
+
+## Open items
+
+**The invite check can be probed.** The sign-in page shows the same sentence whether or not an address is invited (`visibleSignInStatus` in `src/lib/sign-in.ts`, used from `src/app/sign-in/actions.ts`). The check behind that page is a database function, `email_is_invited`, and anyone can run it, including someone who is not signed in. `supabase/migrations/20261202232603_invites.sql` grants that function to `anon`. It answers yes or no for the email you send it. The public site key is enough, so a caller can test addresses even though the page never shows the answer.
+
+**Revoking an invite leaves someone who already joined.** Accepting an invite places that person in `workspace_members` and stamps `accepted_at` on the invite (`provision_invited_user` in the same migration). Nothing in the app deletes that membership, or the sign-in account, when the invite row is removed. A new magic link will not be sent after the row is gone, because sign-in asks `email_is_invited` first. The person who already accepted it stays in the workspace.
+
+**Handle screenshots can fail between about 4.5 MB and 5 MB.** The app allows each example screenshot up to 5 MB (`SCREENSHOT_MAX_BYTES` in `src/lib/handle-screenshots.ts`, and the private bucket in `supabase/migrations/20261205020000_handles.sql`). Its own request limit is 6 MB (`serverActions.bodySizeLimit` in `next.config.ts`), so a file under 5 MB passes the app. Vercel's request body limit is about 4.5 MB. An upload in the gap can pass the app's check and then fail on Vercel before it is saved.
+
+**Custom SMTP before anyone else is invited.** Supabase's built-in email sender is for trying sign-in out. It is rate limited, about 2 messages an hour, and it is not meant for real family use (`docs/family-invites.md`, section 6). Dave turns custom SMTP on himself in the Supabase dashboard (Authentication, then Emails, then SMTP Settings). The password stays in that form. It does not go in the repo, in chat, or in Vercel.
 
 ## Known issues and small cleanups
 
-- **Example screenshots allow 5 MB. New-post photos allow 4 MB.** The 4 MB photo cap was chosen to fit Vercel's request size. Handle screenshots still allow 5 MB in the app and in the storage bucket. The server-action limit in the app is 6 MB, which is larger than both, so a screenshot near 5 MB can pass the app's own check and still be rejected by Vercel before it is saved. Worth lowering the screenshot cap to 4 MB so the message matches what the host will accept.
-- **A long style summary can stop mid-word.** Each part of the summary is cut at a character count (voice at 90 characters, and the whole summary at 500). The cut does not look for the end of a word. That cleanup is separate from this report. It is not in the merged work through #39. On 5 December the only other open pull request was #40, which records who pays and does not change this clipping. A fix belongs in its own pull request.
 - **The typical price mixes every recent text call.** Until real captions exist, "Typically about" averages ideas, briefs, and picture-prompt rewrites, then multiplies by the number of handles.
 - **A signed thumbnail link lasts 15 minutes.** Reload the page if a photo goes blank. Anyone who is handed that link can open that one file until it expires. People outside the workspace cannot create a link.
 - **Two clicks at the same moment can both pass the monthly cap.** The app reads this month's spend, then calls the model. It does not hold a lock between those two steps. Pull request #19 already records a paid call when the cost log fails to save. The overlap itself was not part of Phase 2. At a $5 cap the extra is small.
@@ -237,6 +249,11 @@ The build plan's next phase is text and image generation. The mocks call the sam
 2. **Review the draft, and redo one piece.** Regenerating the picture leaves the caption alone, and the other way around. The brief screen already shows a cost for the whole post. This step should show the cost of the piece being redone, which the mock draws.
 3. **History.** Every finished post, with its brief, the prompts, and which model and version made it.
 4. **Check a real post's logged cost against the OpenRouter dashboard**, within about 5 percent, which is the build plan's bar for that phase.
-5. **Then the family step**, when you say Phase 3 is approved: a real email sender, then invites. Each workspace already has its own cap. Own keys wait for video.
+5. **Then the family step**, when you say Phase 3 is approved. Each workspace already has its own cap. Own keys wait for video. Before that step, handle these four:
 
-Small items that can ride along without changing that order: lower the screenshot cap to 4 MB, stop the style summary mid-word, and decide the separate photo-reading row when you want Admin to show it. The 20-post hand test from Phase 0 is still yours to run if you have not already. It is the quality check on the brief, and it does not need another pull request.
+- Stop strangers from testing whether an email is on the invite list. The page already hides the answer. The database function `email_is_invited` still says yes or no to anyone.
+- When an invite is taken back, also remove the person if they already accepted it. Today only the invite row goes away. Their workspace membership stays.
+- Bring the 5 MB handle-screenshot cap under Vercel's request body limit of about 4.5 MB, so a file in that gap does not fail after the app has already accepted it.
+- Set up custom SMTP yourself in Supabase before inviting family. The built-in sender is rate limited and is not for real use. No email password goes in the repo.
+
+Small items that can ride along without changing that order: decide the separate photo-reading row when you want Admin to show it. The 20-post hand test from Phase 0 is still yours to run if you have not already. It is the quality check on the brief, and it does not need another pull request.
