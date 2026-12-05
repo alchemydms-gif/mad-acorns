@@ -1,11 +1,14 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, test } from "vitest";
-import { SHAPE_LATER_MESSAGE } from "@/lib/idea-view";
+import { expect, test, vi } from "vitest";
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: () => undefined, refresh: () => undefined }),
+}));
 import { IdeasScreen } from "./ideas-screen";
 
 const workspaceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
-test("draws five ideas, the steer box, and a later step for the picked one", () => {
+test("draws the ideas, the steer box, and Use this", () => {
   const html = renderToStaticMarkup(
     <IdeasScreen
       workspaceId={workspaceId}
@@ -49,7 +52,6 @@ test("draws five ideas, the steer box, and a later step for the picked one", () 
   expect(html).toContain("Change what I shared");
   expect(html).toContain("Left unread: www.instagram.com/p/abc");
   expect(html).toContain("Remixed:");
-  expect(html).toContain(SHAPE_LATER_MESSAGE);
-  expect(html).toContain("Shape the post");
-  expect(html).toContain("Later");
+  expect(html).not.toContain("Later");
+  expect(html).not.toContain("Shaping the post comes in the next update");
 });

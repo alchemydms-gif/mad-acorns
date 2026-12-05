@@ -2,11 +2,11 @@
 
 import { useState, useTransition } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { differentIdeasAction, moreIdeasAction, pickIdeaAction, remixIdeaAction } from "@/app/ideas/actions";
 import {
   EMPTY_REMIX_MESSAGE,
   LONG_STEER_MESSAGE,
-  SHAPE_LATER_MESSAGE,
   STEER_MAX,
   ideasHeading,
   ideasIntro,
@@ -21,14 +21,6 @@ const primary = `${button} border-oak bg-oak text-on-oak`;
 const small = "min-h-9 px-3 py-1.5 text-sm";
 const ghost =
   "inline-flex min-h-9 cursor-pointer items-center justify-center rounded-[10px] px-3 py-1.5 text-sm font-semibold text-oak disabled:cursor-not-allowed disabled:opacity-50";
-
-function LaterTag() {
-  return (
-    <span aria-hidden="true" className="rounded-full bg-acorn-bg px-2 py-0.5 text-xs font-semibold text-acorn">
-      Later
-    </span>
-  );
-}
 
 export function IdeasScreen({
   workspaceId,
@@ -51,6 +43,7 @@ export function IdeasScreen({
   const [remixFor, setRemixFor] = useState("");
   const [change, setChange] = useState("");
   const [changeError, setChangeError] = useState("");
+  const router = useRouter();
   const [pending, start] = useTransition();
 
   function run(task: () => Promise<{ error?: string }>) {
@@ -143,7 +136,11 @@ export function IdeasScreen({
                   const body = new FormData();
                   body.set("workspaceId", workspaceId);
                   body.set("ideaId", idea.id);
-                  run(() => pickIdeaAction(body));
+                  run(async () => {
+                    const result = await pickIdeaAction(body);
+                    if (!result.error) router.push("/shape");
+                    return result;
+                  });
                 }}
               >
                 Use this
@@ -198,16 +195,6 @@ export function IdeasScreen({
               <p role="alert" className="text-sm text-danger">
                 {changeError}
               </p>
-            ) : null}
-            {idea.picked ? (
-              <div className="grid gap-2">
-                <p id={`shape-${idea.id}`} className="text-sm text-muted">
-                  {SHAPE_LATER_MESSAGE}
-                </p>
-                <button type="button" className={`${button} ${small} w-fit`} disabled aria-describedby={`shape-${idea.id}`}>
-                  Shape the post <LaterTag />
-                </button>
-              </div>
             ) : null}
           </article>
         ))}
