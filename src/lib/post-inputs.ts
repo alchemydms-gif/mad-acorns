@@ -1,6 +1,12 @@
 // The "What's on your mind?" capture: an optional note, photos, and links.
 // Callers pass a Supabase client. This module does not call a model or fetch a link.
 // Limits match supabase/migrations/20261205140000_post_inputs.sql.
+//
+// One workspace has one open capture. New post parks a non-empty open capture
+// as status "draft" and does not insert a row. An unfinished draft is the
+// newest parked capture that still has a note, photo, link, idea, or brief.
+// Nothing is posted yet, so every non-empty parked capture is unfinished.
+// A completely empty capture is not parked. Continue sets that draft back to open.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { parseWorkspaceId } from "@/lib/workspace-choice";
@@ -71,10 +77,13 @@ export class PostInputError extends Error {
   }
 }
 
+export type PostInputStatus = "open" | "draft";
+
 export type PostInput = {
   id: string;
   workspaceId: string;
   note: string;
+  status: PostInputStatus;
   createdAt: string;
   updatedAt: string;
 };
@@ -270,7 +279,7 @@ type InputRow = {
   updated_at?: unknown;
 };
 
-function postInputFromRow(value: unknown): PostInput {
+function postInputFromRow(value: unknown, status: PostInputStatus = "open"): PostInput {
   if (!value || typeof value !== "object") throw new PostInputError("Couldn't load what you're writing. Try again.");
   const row = value as InputRow;
   const id = text(row.id);
@@ -280,10 +289,10 @@ function postInputFromRow(value: unknown): PostInput {
   const updatedAt = text(row.updated_at);
   const parsedId = id ? parseWorkspaceId(id) : null;
   const parsedWorkspaceId = workspaceId ? parseWorkspaceId(workspaceId) : null;
-  if (!parsedId || !parsedWorkspaceId || note === null || row.status !== "open" || !createdAt || !updatedAt) {
+  if (!parsedId || !parsedWorkspaceId || note === null || row.status !== status || !createdAt || !updatedAt) {
     throw new PostInputError("Couldn't load what you're writing. Try again.");
   }
-  return { id: parsedId, workspaceId: parsedWorkspaceId, note, createdAt, updatedAt };
+  return { id: parsedId, workspaceId: parsedWorkspaceId, note, status, createdAt, updatedAt };
 }
 
 function inspirationFromRow(value: unknown): PostInspiration {
@@ -416,6 +425,137 @@ export async function loadPostDraft(
   const open = await openPostInput(supabase, workspaceId);
   if (!open) return { note: "", items: [] };
   return { note: open.note, items: await listForInput(supabase, open.id) };
+}
+
+const CHILD_TABLES = ["post_inspirations", "post_idea_sets", "post_briefs"] as const;
+
+async function hasChild(
+  supabase: SupabaseClient,
+  table: (typeof CHILD_TABLES)[number],
+  postInputId: string,
+): Promise<boolean> {
+  const { data, error } = await supabase.from(table).select("id").eq("post_input_id", postInputId).limit(1);
+  if (error) throw new PostInputError("Couldn't load what you're writing. Try again.");
+  return Array.isArray(data) && data.length > 0;
+}
+
+async function captureIsEmpty(supabase: SupabaseClient, id: string, note: string): Promise<boolean> {
+  if (note.trim() !== "") return false;
+  for (const table of CHILD_TABLES) {
+    if (await hasChild(supabase, table, id)) return false;
+  }
+  return true;
+}
+
+async function markStatus(
+  supabase: SupabaseClient,
+  id: string,
+  workspaceId: string,
+  from: PostInputStatus,
+  to: PostInputStatus,
+): Promise<PostInput | null> {
+  const updated = await supabase
+    .from("post_inputs")
+    .update({ status: to })
+    .eq("id", id)
+    .eq("workspace_id", workspaceId)
+    .eq("status", from)
+    .select(inputColumns)
+    .maybeSingle();
+  if (updated.error) throw new PostInputError("Couldn't save that. Try again.");
+  if (!updated.data) return null;
+  return postInputFromRow(updated.data, to);
+}
+
+export async function latestUnfinishedDraft(
+  supabase: SupabaseClient,
+  workspaceId: string,
+): Promise<PostInput | null> {
+  const workspace = uuidOf(workspaceId, "workspace");
+  const { data, error } = await supabase
+    .from("post_inputs")
+    .select(inputColumns)
+    .eq("workspace_id", workspace)
+    .eq("status", "draft")
+    .order("updated_at", { ascending: false })
+    .order("created_at", { ascending: false })
+    .limit(25);
+  if (error || !Array.isArray(data)) throw new PostInputError("Couldn't load what you're writing. Try again.");
+  for (const row of data) {
+    const draft = postInputFromRow(row, "draft");
+    if (!(await captureIsEmpty(supabase, draft.id, draft.note))) return draft;
+  }
+  return null;
+}
+
+/** Park a non-empty open capture. An empty one stays, and no new row is inserted. */
+export async function startBlankPost(supabase: SupabaseClient, workspaceId: string): Promise<void> {
+  const open = await openPostInput(supabase, workspaceId);
+  if (!open) return;
+  if (await captureIsEmpty(supabase, open.id, open.note)) return;
+  const parked = await markStatus(supabase, open.id, open.workspaceId, "open", "draft");
+  if (parked) return;
+  const still = await openPostInput(supabase, workspaceId);
+  if (!still || still.id !== open.id) return;
+  throw new PostInputError("Couldn't start a new post. Try again.");
+}
+
+/**
+ * Make the newest unfinished draft the open capture.
+ * A non-empty open capture is left alone. An empty open shell is removed
+ * only after the draft is open again, and only if that shell is still empty.
+ */
+export async function continueLastDraft(supabase: SupabaseClient, workspaceId: string): Promise<void> {
+  const draft = await latestUnfinishedDraft(supabase, workspaceId);
+  if (!draft) return;
+  const open = await openPostInput(supabase, workspaceId);
+  let emptyShellId: string | null = null;
+  if (open) {
+    if (!(await captureIsEmpty(supabase, open.id, open.note))) return;
+    const parked = await markStatus(supabase, open.id, open.workspaceId, "open", "draft");
+    if (!parked) {
+      const still = await openPostInput(supabase, workspaceId);
+      if (still) throw new PostInputError("Couldn't open that draft. Try again.");
+    } else {
+      emptyShellId = open.id;
+    }
+  }
+  const reopened = await markStatus(supabase, draft.id, draft.workspaceId, "draft", "open");
+  if (!reopened) {
+    const now = await openPostInput(supabase, workspaceId);
+    if (now?.id !== draft.id) throw new PostInputError("Couldn't open that draft. Try again.");
+  }
+  if (!emptyShellId) return;
+  const shell = await supabase
+    .from("post_inputs")
+    .select(inputColumns)
+    .eq("id", emptyShellId)
+    .eq("status", "draft")
+    .maybeSingle();
+  if (shell.error || !shell.data) return;
+  const row = postInputFromRow(shell.data, "draft");
+  if (!(await captureIsEmpty(supabase, row.id, row.note))) return;
+  await supabase.from("post_inputs").delete().eq("id", row.id).eq("status", "draft").select("id");
+}
+
+export async function loadNewPostScreen(
+  supabase: SupabaseClient,
+  workspaceId: string,
+): Promise<{ note: string; items: PostInspiration[]; continueDraft: boolean }> {
+  const open = await openPostInput(supabase, workspaceId);
+  if (!open) {
+    const draft = await latestUnfinishedDraft(supabase, workspaceId);
+    return { note: "", items: [], continueDraft: draft !== null };
+  }
+  const items = await listForInput(supabase, open.id);
+  const inputsBlank = open.note.trim() === "" && items.length === 0;
+  const empty =
+    inputsBlank &&
+    !(await hasChild(supabase, "post_idea_sets", open.id)) &&
+    !(await hasChild(supabase, "post_briefs", open.id));
+  if (!empty) return { note: open.note, items, continueDraft: false };
+  const draft = await latestUnfinishedDraft(supabase, workspaceId);
+  return { note: open.note, items, continueDraft: draft !== null };
 }
 
 export async function ensurePostInput(

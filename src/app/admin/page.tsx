@@ -4,6 +4,7 @@ import { connection } from "next/server";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { Board } from "@/app/board";
+import { startFreshPostAction } from "@/app/new-post/actions";
 import { signOut } from "@/app/sign-in/actions";
 import { AppShell } from "@/components/app-shell";
 import { createClient } from "@/lib/supabase/server";
@@ -15,9 +16,11 @@ function NotAllowed() {
     <main className="mx-auto flex w-full max-w-[1180px] flex-col gap-4 px-[max(1rem,3vw)] pt-8 pb-16">
       <h1>Not allowed</h1>
       <p>This page is only for the app admin.</p>
-      <Link href="/" className="font-semibold text-oak">
-        Back to New post
-      </Link>
+      <form action={startFreshPostAction}>
+        <button type="submit" className="inline-flex min-h-11 items-center font-semibold text-oak">
+          Back to New post
+        </button>
+      </form>
     </main>
   );
 }

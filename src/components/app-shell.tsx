@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { startFreshPostAction } from "@/app/new-post/actions";
 import { signOut } from "@/app/sign-in/actions";
 import { Wordmark } from "@/components/acorn-logo";
 import {
@@ -59,13 +60,16 @@ export function AppShell({
         <div className={switcherClass}>{switcher}</div>
       )}
       <nav aria-label="Main" className="flex min-w-0 flex-1 gap-1 overflow-x-auto max-sm:order-3 max-sm:basis-full">
-        <Link
-          href="/"
-          aria-current={current === "home" ? "page" : undefined}
-          className={`${navItem} no-underline ${current === "home" ? "bg-panel text-ink" : "text-muted"}`}
-        >
-          New post
-        </Link>
+        <form action={startFreshPostAction}>
+          <input type="hidden" name="workspaceId" value={workspace.id} />
+          <button
+            type="submit"
+            aria-current={current === "home" ? "page" : undefined}
+            className={`${navItem} ${current === "home" ? "bg-panel text-ink" : "text-muted"}`}
+          >
+            New post
+          </button>
+        </form>
         <button type="button" disabled title="Coming in a later update" className={`${navItem} text-muted`}>
           History
         </button>

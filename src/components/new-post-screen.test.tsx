@@ -49,4 +49,34 @@ test("draws the note, inspiration, and offers both idea buttons", () => {
   expect(html).not.toContain("Ideas come in the next update.");
   expect(html).not.toContain("Recent posts");
   expect(html).not.toContain("Which accounts");
+  expect(html).not.toContain("Continue your last draft");
+});
+
+test("a blank new post offers the last draft, and a filled one does not", () => {
+  const blank = renderToStaticMarkup(
+    <NewPostScreen workspaceId={workspaceId} note="" items={[]} continueDraft />,
+  );
+  expect(blank).toContain("Continue your last draft");
+  expect(blank).toContain(`value="${workspaceId}"`);
+  expect(blank).toContain(">Continue your last draft<");
+
+  const typing = renderToStaticMarkup(
+    <NewPostScreen workspaceId={workspaceId} note="  " items={[]} continueDraft />,
+  );
+  expect(typing).toContain("Continue your last draft");
+
+  const filled = renderToStaticMarkup(
+    <NewPostScreen workspaceId={workspaceId} note="Made hot sauce." items={[]} continueDraft />,
+  );
+  expect(filled).not.toContain("Continue your last draft");
+
+  const withPhoto = renderToStaticMarkup(
+    <NewPostScreen workspaceId={workspaceId} note="" items={items} continueDraft />,
+  );
+  expect(withPhoto).not.toContain("Continue your last draft");
+
+  const nothingParked = renderToStaticMarkup(
+    <NewPostScreen workspaceId={workspaceId} note="" items={[]} />,
+  );
+  expect(nothingParked).not.toContain("Continue your last draft");
 });

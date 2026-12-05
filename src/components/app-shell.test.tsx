@@ -17,6 +17,10 @@ test("Handles opens its screen and History and Settings stay inert", () => {
   expect(html).toContain('aria-current="page"');
   expect(html).toContain(">Handles<");
   expect(html).toContain('href="/"');
+  expect(html).toContain('name="workspaceId"');
+  expect(html).toContain(`value="${workspace.id}"`);
+  expect(html).toContain(">New post<");
+  expect(html).not.toMatch(/<button[^>]*aria-current="page"[^>]*>\s*New post\s*<\/button>/);
   expect(html).toContain('href="/admin"');
   expect(html).toContain("disabled");
   expect(html).toContain(">History<");
@@ -40,4 +44,5 @@ test("Admin opens its page for the app admin and is missing for everyone else", 
   expect(member).not.toContain('href="/admin"');
   expect(member).not.toContain("Dave only");
   expect(member).not.toContain(">Admin");
+  expect(member).toMatch(/<button[^>]*aria-current="page"[^>]*>\s*New post\s*<\/button>/);
 });

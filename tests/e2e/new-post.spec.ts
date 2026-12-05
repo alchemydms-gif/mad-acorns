@@ -1,5 +1,8 @@
 import { execFileSync } from "node:child_process";
+import { mkdirSync } from "node:fs";
 import { expect, test } from "@playwright/test";
+
+test.use({ video: "on" });
 
 const png = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
@@ -25,7 +28,7 @@ test("fill, validate, and save what's on your mind", async ({ page }) => {
   await page.goto(await magicLink(email, requestedAt));
 
   await expect(page.getByRole("heading", { name: "What's on your mind?" })).toBeVisible();
-  await expect(page.getByRole("link", { name: "New post" })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("button", { name: "New post", exact: true })).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("button", { name: "Show me ideas" })).toBeEnabled();
   await expect(page.getByRole("button", { name: "I've got nothing, inspire me" })).toBeEnabled();
   await expect(page.getByText("Ideas come in the next update.")).toHaveCount(0);
@@ -33,7 +36,7 @@ test("fill, validate, and save what's on your mind", async ({ page }) => {
 
   await page.getByRole("link", { name: "Handles" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Handles" })).toBeVisible();
-  await page.getByRole("link", { name: "New post" }).click();
+  await page.getByRole("button", { name: "New post", exact: true }).click();
   await expect(page.getByRole("heading", { name: "What's on your mind?" })).toBeVisible();
 
   const mind = page.getByLabel("What's on your mind");
@@ -112,6 +115,84 @@ test("fill, validate, and save what's on your mind", async ({ page }) => {
   await expect(mind).toHaveValue(thought);
   await expect(page.locator("img")).toHaveCount(0);
   await expect(page.getByText("seriouseats.com/hot-sauce-guide")).toHaveCount(0);
+});
+
+test("starts blank, keeps the last draft, and restores it only when asked", async ({ page }) => {
+  test.setTimeout(120_000);
+  mkdirSync("/opt/cursor/artifacts", { recursive: true });
+  const stamp = Date.now();
+  const email = `playwright-draft-${stamp}@example.com`;
+  invite(email, ["--workspace", `Playwright draft ${stamp}`]);
+
+  await page.goto("/sign-in");
+  const requestedAt = Date.now();
+  await page.getByLabel("Email").fill(email);
+  await page.getByRole("button", { name: "Email me a sign-in link" }).click();
+  await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
+  await page.goto(await magicLink(email, requestedAt));
+
+  await expect(page.getByRole("heading", { name: "What's on your mind?" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Continue your last draft" })).toHaveCount(0);
+
+  const thought = "Finally used the last of the garden peppers.";
+  const mind = page.getByLabel("What's on your mind");
+  await mind.fill(thought);
+  await mind.blur();
+  await expect(page.getByRole("status").filter({ hasText: /^Saved\.$/ })).toBeVisible();
+  await page.getByLabel("Paste a link").fill("seriouseats.com/hot-sauce-guide");
+  await page.getByRole("button", { name: "Add link" }).click();
+  await expect(page.getByText("seriouseats.com/hot-sauce-guide")).toBeVisible();
+
+  await page.getByRole("button", { name: "New post", exact: true }).click();
+  await expect(mind).toHaveValue("");
+  await expect(page.getByText("seriouseats.com/hot-sauce-guide")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Continue your last draft" })).toBeVisible();
+  await page.screenshot({ path: "/opt/cursor/artifacts/new-post-blank.png", fullPage: true });
+
+  await page.reload();
+  await expect(mind).toHaveValue("");
+  await expect(page.getByRole("button", { name: "Continue your last draft" })).toBeVisible();
+  await page.getByRole("button", { name: "New post", exact: true }).click();
+  await expect(mind).toHaveValue("");
+  await expect(page.getByRole("button", { name: "Continue your last draft" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Continue your last draft" }).click();
+  await expect(mind).toHaveValue(thought);
+  await expect(page.getByText("seriouseats.com/hot-sauce-guide")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Continue your last draft" })).toHaveCount(0);
+  await page.screenshot({ path: "/opt/cursor/artifacts/new-post-continued.png", fullPage: true });
+
+  await page.getByRole("button", { name: "Show me ideas" }).click();
+  await expect(page.getByText("12 peppers, 1 blender, 0 regrets.")).toBeVisible();
+  await page.getByRole("button", { name: "Use this" }).first().click();
+  await expect(page.getByRole("heading", { name: "Which accounts is this for?" })).toBeVisible();
+
+  await page.getByRole("button", { name: "New post", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "What's on your mind?" })).toBeVisible();
+  await expect(mind).toHaveValue("");
+  await expect(page.getByText("seriouseats.com/hot-sauce-guide")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Continue your last draft" })).toBeVisible();
+
+  await page.goto("/ideas");
+  await expect(page.getByRole("heading", { name: "Pick an idea" })).toBeVisible();
+  await expect(page.getByText("12 peppers, 1 blender, 0 regrets.")).toHaveCount(0);
+  await page.goto("/shape");
+  await expect(page.getByText("Pick an idea first.")).toBeVisible();
+  await page.goto("/");
+  await expect(mind).toHaveValue("");
+  await expect(page.getByRole("button", { name: "Continue your last draft" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Continue your last draft" }).click();
+  await expect(mind).toHaveValue(thought);
+  await expect(page.getByText("seriouseats.com/hot-sauce-guide")).toBeVisible();
+  await page.goto("/ideas");
+  await expect(page.getByText("12 peppers, 1 blender, 0 regrets.")).toBeVisible();
+  await page.goto("/shape");
+  await expect(page.getByRole("heading", { name: "Which accounts is this for?" })).toBeVisible();
+
+  const video = page.video();
+  await page.close();
+  if (video) await video.saveAs("/opt/cursor/artifacts/new-post-draft.webm");
 });
 
 function invite(email: string, args: string[]) {

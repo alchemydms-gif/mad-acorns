@@ -23,7 +23,7 @@ test("idea buttons pitch five ideas and Use this opens shaping", async ({ page }
 
   await expect(page.getByRole("heading", { name: "A few ideas to get you going" })).toBeVisible();
   await expect(page.getByText("Based on the season, upcoming dates and your past posts.")).toBeVisible();
-  await expect(page.getByRole("link", { name: "New post" })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("button", { name: "New post", exact: true })).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("article")).toHaveCount(5);
   await expect(page.getByText("This year everyone's getting hot sauce.")).toBeVisible();
   await expect(page.getByText("From the season").first()).toBeVisible();
