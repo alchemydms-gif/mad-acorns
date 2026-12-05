@@ -50,7 +50,7 @@ const mapped = {
   updatedAt: "2026-12-05T00:00:00.000Z",
 };
 
-type QueryResult = { data: unknown; error: { message: string } | null };
+type QueryResult = { data: unknown; error: { message: string; code?: string } | null };
 
 function fakeClient(result: QueryResult, trace: string[] = []): SupabaseClient {
   const builder = {
@@ -164,6 +164,16 @@ test("does not query when the id or the change is unusable", async () => {
   expect(trace).toEqual([]);
 });
 
+test("explains a repeated handle in plain language", async () => {
+  const duplicate = { data: null, error: { message: "duplicate key value", code: "23505" } };
+  await expect(
+    createHandle(fakeClient(duplicate), { workspaceId, platform: "Instagram", name: "@Dave.Grows" }),
+  ).rejects.toThrow("This workspace already has that handle on this platform.");
+  await expect(updateHandle(fakeClient(duplicate), handleId, { name: "@dave.grows" })).rejects.toThrow(
+    "This workspace already has that handle on this platform.",
+  );
+});
+
 test("reports a database failure and a missing row on write", async () => {
   await expect(listHandles(fakeClient({ data: null, error: { message: "down" } }), workspaceId)).rejects.toThrow(
     "Handle lookup failed: down",
@@ -202,8 +212,11 @@ test("rejects tones, names, and counts the Handles screen does not allow", () =>
   expect(() => parseAudience(`${"a".repeat(201)}`)).toThrow(/200/);
   expect(() => parseLearnedSummary("a".repeat(2001))).toThrow(/2000/);
   expect(() => parseExamples("a".repeat(10001))).toThrow(/10000/);
-  expect(() => parseWordsToAvoid(["ok", "\n"])).toThrow(/1 to 80/);
-  expect(() => parseWordsToAvoid(Array.from({ length: 41 }, (_, index) => `word${index}`))).toThrow(/40/);
+  expect(() => parseWordsToAvoid(["ok", "\n"])).toThrow(/1 to 40/);
+  expect(() => parseWordsToAvoid(["a".repeat(41)])).toThrow(/1 to 40/);
+  expect(parseWordsToAvoid(["a".repeat(40)])).toEqual(["a".repeat(40)]);
+  expect(() => parseWordsToAvoid(Array.from({ length: 101 }, (_, index) => `w${index}`))).toThrow(/100/);
+  expect(parseWordsToAvoid(Array.from({ length: 100 }, (_, index) => `w${index}`))).toHaveLength(100);
   expect(() => parseKeptPostCount(-1)).toThrow(/whole number/);
   expect(() => parseKeptPostCount(1.5)).toThrow(/whole number/);
 });

@@ -34,8 +34,10 @@ export const HANDLE_NAME_MAX = 80;
 export const LEARNED_SUMMARY_MAX = 2000;
 export const EXAMPLES_MAX = 10000;
 export const AUDIENCE_MAX = 200;
-export const AVOID_WORD_MAX = 80;
-export const AVOID_WORDS_MAX = 40;
+export const AVOID_WORD_MAX = 40;
+export const AVOID_WORDS_MAX = 100;
+
+export const DUPLICATE_HANDLE_MESSAGE = "This workspace already has that handle on this platform.";
 
 export type Platform = (typeof PLATFORMS)[number];
 export type DefaultTone = (typeof DEFAULT_TONES)[number];
@@ -247,8 +249,10 @@ function handleFromRow(value: unknown): Handle {
   };
 }
 
-function saveError(error: { message: string } | null): void {
-  if (error) throw new HandleDataError(`Handle save failed: ${error.message}`);
+function saveError(error: { message: string; code?: string } | null): void {
+  if (!error) return;
+  if (error.code === "23505") throw new HandleDataError(DUPLICATE_HANDLE_MESSAGE);
+  throw new HandleDataError(`Handle save failed: ${error.message}`);
 }
 
 export async function listHandles(supabase: SupabaseClient, workspaceId: string): Promise<Handle[]> {
