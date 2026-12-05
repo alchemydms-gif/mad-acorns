@@ -22,7 +22,13 @@ const CANNED = JSON.stringify({
   mustInclude: "Habaneros from the garden.",
   callToAction: "Ask a question",
   timing: "this weekend",
+  angle: "A homemade gift feels personal, and hot sauce is funny.",
+  keyMessage: "Homemade hot sauce beats a store gift.",
+  visualConcept: "A jar of red sauce on a wooden table in kitchen light.",
+  imagePrompt: "A glass jar of red sauce on a wooden table, window light, phone snapshot, no words on the picture.",
 });
+
+const IMAGE_FIXTURE = "A close photo of a labeled jar of hot sauce, warm window light, no words on the picture.";
 
 type FixtureMode = "off" | "ok" | "cap" | "moderation" | "provider" | "bad";
 
@@ -47,13 +53,26 @@ function fixtureReply() {
   };
 }
 
+function fixtureFailure(mode: FixtureMode) {
+  if (mode === "cap") throw new SpendCapError("This call could cost up to $0.15 and $0.00 is left this month.");
+  if (mode === "moderation") throw new GatewayError("The model declined this prompt.", 422);
+  if (mode === "provider") throw new GatewayError("The provider returned an error.", 502);
+  return mode === "bad";
+}
+
 function fixtureGenerate(mode: FixtureMode) {
   if (mode === "off") return undefined;
   return async () => {
-    if (mode === "cap") throw new SpendCapError("This call could cost up to $0.15 and $0.00 is left this month.");
-    if (mode === "moderation") throw new GatewayError("The model declined this prompt.", 422);
-    if (mode === "provider") throw new GatewayError("The provider returned an error.", 502);
-    return { ...fixtureReply(), reply: mode === "bad" ? "nope" : CANNED };
+    const bad = fixtureFailure(mode);
+    return { ...fixtureReply(), reply: bad ? "nope" : CANNED };
+  };
+}
+
+function fixtureImageRewrite(mode: FixtureMode) {
+  if (mode === "off") return undefined;
+  return async () => {
+    const bad = fixtureFailure(mode);
+    return { ...fixtureReply(), reply: bad ? "nope" : JSON.stringify({ imagePrompt: IMAGE_FIXTURE }) };
   };
 }
 
@@ -88,7 +107,12 @@ export async function briefEditAction(formData: FormData): Promise<ShapeActionRe
     }
   }
   try {
-    const result = await saveBriefEdit(access.supabase, { workspaceId: access.workspaceId, raw });
+    const result = await saveBriefEdit(access.supabase, {
+      workspaceId: access.workspaceId,
+      userId: access.userId,
+      raw,
+      generateImpl: fixtureImageRewrite(access.fixture),
+    });
     refresh();
     return result;
   } catch (error) {

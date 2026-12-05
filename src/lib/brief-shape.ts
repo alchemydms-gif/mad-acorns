@@ -6,6 +6,8 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { CostCeilingError, GatewayError, SpendCapError, generate, type GenerateRequest, type GenerateResult } from "@/lib/ai/gateway";
+import { imagePromptForSavedEdit } from "@/lib/image-prompt";
+import { composeImagePrompt } from "@/lib/platform-norms";
 import { getModel } from "@/lib/ai/models";
 import {
   CAPTION_COST_ROW,
@@ -46,6 +48,11 @@ import {
   BRIEF_SAVED_MESSAGE,
   CAP_MESSAGE,
   CAP_OFF_MESSAGE,
+  IMAGE_BAD_REPLY_MESSAGE,
+  IMAGE_CAP_OFF_MESSAGE,
+  IMAGE_MODERATION_MESSAGE,
+  IMAGE_PROVIDER_MESSAGE,
+  IMAGE_TOO_BIG_MESSAGE,
   LOAD_MESSAGE,
   MIGRATION_MESSAGE,
   MODERATION_MESSAGE,
@@ -159,13 +166,17 @@ export function buildBriefRequest(facts: BriefFacts, answers: ShapeAnswers, retr
   ].join("\n");
   const body = [
     "Fill the creative brief for one social post. Return JSON only, no markdown.",
-    '{"tones":[],"postType":"","look":"","goal":"","takeaway":"","mustInclude":"","callToAction":"","timing":""}',
+    '{"tones":[],"postType":"","look":"","goal":"","takeaway":"","mustInclude":"","callToAction":"","timing":"","angle":"","keyMessage":"","visualConcept":"","imagePrompt":""}',
     "Copy a choice marked already chosen. Fill a blank from the idea and each handle's learned style.",
     "tones: up to 8 short words. Use Funny, Irreverent, Sarcastic, Informative, Heartfelt, Inspiring, Nostalgic, Calm, Excited, Matter-of-fact, or one short custom word.",
     "postType: Single image, Carousel, Text post, Quote or stat card, Story, Meme, Pin, or empty. Never Short video.",
     "look: Photo-real, Illustration, 3D, Phone-camera style, Minimal type, Brand template, or empty.",
     "goal: Get noticed, Start a conversation, Send people to a link, Sell or sign up, Build community, Share know-how, Just for fun, or empty.",
     "takeaway, mustInclude, and timing: one short line or empty. callToAction: one short line or empty.",
+    "angle: why this post works, one or two sentences, required.",
+    "keyMessage: the one sentence the post must land, required.",
+    "visualConcept: one sentence describing the picture, required.",
+    "imagePrompt: the picture prompt, required. Cover subject, setting, composition, lighting, and style. On-image text stays under six words, or say there are none. Do not mention aspect ratio.",
     "Do not use a handle's words to avoid. Do not invent a handle.",
     `Idea: ${facts.idea.title}. Hook: ${facts.idea.hook}. Why: ${facts.idea.why}. Source: ${facts.idea.source}. Remix: ${facts.idea.remix || "none"}.`,
     `Note: ${facts.inspiration.note.trim() || "(none)"}`,
@@ -198,15 +209,17 @@ export async function fillBrief(input: {
       throw error;
     }
   };
+  const written = (model: Awaited<ReturnType<typeof once>>) => {
+    const brief = mergeBrief({ ...input.facts, model, answers: input.answers });
+    return { ...brief, imagePrompt: composeImagePrompt(brief.imagePrompt, brief.handles, brief.postType) };
+  };
   try {
-    const model = await once(false);
-    return mergeBrief({ ...input.facts, model, answers: input.answers });
+    return written(await once(false));
   } catch (error) {
     if (!(error instanceof BriefFlowError)) throw error;
   }
   try {
-    const model = await once(true);
-    return mergeBrief({ ...input.facts, model, answers: input.answers });
+    return written(await once(true));
   } catch (error) {
     if (error instanceof BriefFlowError) throw new BriefFlowError(BAD_REPLY_MESSAGE);
     throw error;
@@ -482,11 +495,15 @@ async function replacePhoto(
   return { ...answers, ownPhoto };
 }
 
-export async function loadPostEstimate(supabase: SupabaseClient, variations: number): Promise<PostEstimate | null> {
+export async function loadPostEstimate(
+  supabase: SupabaseClient,
+  variations: number,
+  handleCount: number,
+): Promise<PostEstimate | null> {
   try {
     const caption = await getModel(supabase, CAPTION_COST_ROW.assetType, CAPTION_COST_ROW.qualityTier);
     const image = await getModel(supabase, IMAGE_COST_ROW.assetType, IMAGE_COST_ROW.qualityTier);
-    return estimatePostCost({ captionUsd: caption.maxCostUsd, imageUsd: image.maxCostUsd }, variations);
+    return estimatePostCost({ captionUsd: caption.maxCostUsd, imageUsd: image.maxCostUsd }, variations, handleCount);
   } catch {
     return null;
   }
@@ -497,6 +514,7 @@ export async function loadPostEstimate(supabase: SupabaseClient, variations: num
 export async function loadTypicalPerVersion(
   supabase: SupabaseClient,
   workspaceId: string,
+  handleCount: number,
   now = new Date(),
 ): Promise<number | null> {
   const since = new Date(now.getTime() - TYPICAL_WINDOW_DAYS * 24 * 60 * 60 * 1000).toISOString();
@@ -508,7 +526,7 @@ export async function loadTypicalPerVersion(
     .order("created_at", { ascending: false })
     .limit(TYPICAL_SAMPLE_MAX);
   if (error || !Array.isArray(data)) return null;
-  return typicalPerVersionUsd(data.flatMap(loggedCall));
+  return typicalPerVersionUsd(data.flatMap(loggedCall), handleCount);
 }
 
 function loggedCall(row: unknown): LoggedCall[] {
@@ -570,9 +588,21 @@ export async function persistEditedBrief(
   if (marked.error || !Array.isArray(marked.data) || marked.data.length !== 1) throw new BriefFlowError(SAVE_MESSAGE);
 }
 
+export function imageRewriteError(error: unknown): Error {
+  if (error instanceof BriefFlowError) return error;
+  if (error instanceof BriefSchemaError) return new BriefFlowError(IMAGE_BAD_REPLY_MESSAGE);
+  if (error instanceof SpendCapError) {
+    return /monthly cap is \$0/.test(error.message) ? new BriefFlowError(IMAGE_CAP_OFF_MESSAGE) : error;
+  }
+  if (error instanceof CostCeilingError) return new BriefFlowError(IMAGE_TOO_BIG_MESSAGE);
+  if (error instanceof GatewayError && MODERATION.test(error.message)) return new BriefFlowError(IMAGE_MODERATION_MESSAGE);
+  if (error instanceof GatewayError) return new BriefFlowError(IMAGE_PROVIDER_MESSAGE);
+  return error instanceof Error ? error : new BriefFlowError(IMAGE_PROVIDER_MESSAGE);
+}
+
 export async function saveBriefEdit(
   supabase: SupabaseClient,
-  input: { workspaceId: string; raw: unknown },
+  input: { workspaceId: string; userId: string; raw: unknown; generateImpl?: GenerateFn },
 ): Promise<{ notice: string }> {
   const { working, handles } = await currentWorking(supabase, input.workspaceId);
   if (working.step !== "saved") throw new BriefFlowError(SAVE_MESSAGE);
@@ -592,8 +622,24 @@ export async function saveBriefEdit(
     })),
   );
   if ("error" in edited) throw new BriefFlowError(edited.error);
-  if (sameBrief(current, edited.brief)) return { notice: "" };
-  await persistEditedBrief(supabase, { working, previousHook: current.idea.hook, next: edited.brief });
+  let next: CreativeBrief;
+  try {
+    const imagePrompt = await imagePromptForSavedEdit({
+      before: current,
+      after: edited.brief,
+      workspaceId: input.workspaceId,
+      userId: input.userId,
+      generateImpl: input.generateImpl,
+    });
+    const parsed = parseCreativeBrief({ ...edited.brief, imagePrompt });
+    if (!parsed) throw new BriefFlowError(SAVE_MESSAGE);
+    next = parsed;
+  } catch (error) {
+    if (error instanceof BriefFlowError && error.message === SAVE_MESSAGE) throw error;
+    throw imageRewriteError(error);
+  }
+  if (sameBrief(current, next)) return { notice: "" };
+  await persistEditedBrief(supabase, { working, previousHook: current.idea.hook, next });
   return { notice: BRIEF_SAVED_MESSAGE };
 }
 

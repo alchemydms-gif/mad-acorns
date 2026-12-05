@@ -94,10 +94,12 @@ test("use this walks the five screens and saves a brief", async ({ page }) => {
   await expect(page.getByRole("paragraph").filter({ hasText: /^this weekend$/ })).toBeVisible();
   await expect(page.getByRole("paragraph").filter({ hasText: /^kitchen\.png$/ })).toBeVisible();
   await expect(page.getByRole("paragraph").filter({ hasText: /^2$/ })).toBeVisible();
-  await expect(page.getByText("Nothing learned yet. Uses a plain, friendly style.")).toBeVisible();
+  await expect(page.getByRole("paragraph").filter({ hasText: "Nothing learned yet. Uses a plain, friendly style." })).toBeVisible();
   await expect(page.getByText("Up to $0.66")).toBeVisible();
   await expect(page.getByText("Typically about")).toHaveCount(0);
-  await expect(page.getByText("2 versions × (caption + 1 image), sized for 1 handle.")).toBeVisible();
+  await expect(page.getByText("2 versions × (1 handle × caption + 1 image).")).toBeVisible();
+  await expect(page.getByText("The maximum does not include a small rewrite")).toBeVisible();
+  await expect(page.getByLabel("Angle")).toHaveValue("A homemade gift feels personal, and hot sauce is funny.");
   await expect(page.getByRole("button", { name: "Make the posts" })).toBeDisabled();
   await expect(page.getByText("Later").first()).toBeVisible();
   await expect(page.getByText("This would go over the monthly budget.")).toBeVisible();
@@ -174,13 +176,23 @@ test("the brief can be edited into a new version, and a bad edit is kept off the
   await page.getByRole("button", { name: "Skip to the brief" }).click();
 
   await expect(page.getByRole("heading", { name: "Check the brief" })).toBeVisible();
-  await expect(page.getByText("Words to avoid: #blessed")).toBeVisible();
+  await expect(page.getByRole("paragraph").filter({ hasText: "Words to avoid: #blessed" })).toBeVisible();
   await expect(page.getByText("Up to $0.33 per version")).toBeVisible();
   await expect(page.getByText("Typically about")).toHaveCount(0);
-  await expect(page.getByText("1 version × (caption + 1 image), sized for 1 handle.")).toBeVisible();
+  await expect(page.getByText("1 version × (1 handle × caption + 1 image).")).toBeVisible();
+  await expect(page.getByText("The maximum does not include a small rewrite")).toBeVisible();
   await expect(page.getByRole("button", { name: "Make the post" })).toBeDisabled();
-  await page.getByText("See the prompt (read-only)").click();
-  await expect(page.getByText("never use: #blessed")).toBeVisible();
+  await expect(page.getByText("See the prompt")).toHaveCount(0);
+  await expect(page.getByLabel("Angle")).toHaveValue("A homemade gift feels personal, and hot sauce is funny.");
+  await expect(page.getByLabel("Key message")).toHaveValue("Homemade hot sauce beats a store gift.");
+  await expect(page.getByLabel("Visual concept")).toHaveValue("A jar of red sauce on a wooden table in kitchen light.");
+  const caption = page.getByRole("region", { name: "Caption prompt for @dave.grows on Instagram" });
+  await expect(caption).toContainText("at most 2200 characters");
+  await expect(caption).toContainText("hook, then body, then payoff, then call to action");
+  await expect(caption).toContainText("Words to avoid: #blessed");
+  await expect(caption).toContainText("Angle: A homemade gift feels personal, and hot sauce is funny.");
+  await expect(page.getByRole("region", { name: "Image prompt" })).toContainText("glass jar of red sauce");
+  await expect(page.getByRole("region", { name: "Image prompt" })).toContainText("Aspect ratio: Instagram 4:5");
   await page.screenshot({ path: `${artifacts}/brief-screen.png`, fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: `${artifacts}/brief-screen-mobile.png`, fullPage: true });
@@ -192,8 +204,43 @@ test("the brief can be edited into a new version, and a bad edit is kept off the
   await expect(page.getByRole("status").filter({ hasText: "Saved." })).toBeVisible();
   await page.reload();
   await expect(page.getByRole("textbox", { name: "Idea", exact: true })).toHaveValue("Wear gloves. Trust me.");
-  await page.getByText("See the prompt (read-only)").click();
-  await expect(page.getByText("Hook: Wear gloves. Trust me.")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Caption prompt for @dave.grows on Instagram" })).toContainText(
+    "Opening hook: Wear gloves. Trust me.",
+  );
+  await expect(page.getByRole("region", { name: "Image prompt" })).toContainText("glass jar of red sauce");
+
+  const angle = page.getByLabel("Angle");
+  await angle.fill("People like a gift they can taste.");
+  await angle.blur();
+  await expect(page.getByRole("status").filter({ hasText: "Saved." })).toBeVisible();
+  await page.reload();
+  await expect(page.getByLabel("Angle")).toHaveValue("People like a gift they can taste.");
+  await expect(page.getByRole("region", { name: "Caption prompt for @dave.grows on Instagram" })).toContainText(
+    "People like a gift they can taste.",
+  );
+  await expect(page.getByRole("region", { name: "Image prompt" })).toContainText("glass jar of red sauce");
+  await expect(page.getByRole("region", { name: "Image prompt" })).not.toContainText("labeled jar");
+
+  const visual = page.getByLabel("Visual concept");
+  await visual.fill("A labeled jar in a sunny kitchen.");
+  await visual.blur();
+  await expect(page.getByRole("status").filter({ hasText: "Saved." })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Image prompt" })).toContainText("labeled jar of hot sauce");
+  await expect(page.getByRole("region", { name: "Image prompt" })).toContainText("Aspect ratio: Instagram 4:5");
+  await expect(page.getByRole("region", { name: "Image prompt" })).not.toContainText("glass jar of red sauce");
+  await page.reload();
+  await expect(page.getByLabel("Visual concept")).toHaveValue("A labeled jar in a sunny kitchen.");
+  await expect(page.getByRole("region", { name: "Image prompt" })).toContainText("labeled jar of hot sauce");
+
+  const key = page.getByLabel("Key message");
+  await key.fill("Bring a jar to the neighbor.");
+  await key.blur();
+  await expect(page.getByRole("status").filter({ hasText: "Saved." })).toBeVisible();
+  await page.reload();
+  await expect(page.getByLabel("Key message")).toHaveValue("Bring a jar to the neighbor.");
+  await expect(page.getByRole("region", { name: "Caption prompt for @dave.grows on Instagram" })).toContainText(
+    "Bring a jar to the neighbor.",
+  );
 
   await page.getByLabel("Goal").selectOption("Build community");
   await expect(page.getByRole("status").filter({ hasText: "Saved." })).toBeVisible();
@@ -236,6 +283,60 @@ test("the brief can be edited into a new version, and a bad edit is kept off the
   const video = page.video();
   await page.close();
   if (video) await video.saveAs(`${artifacts}/brief-screen.webm`);
+});
+
+test("a picture-prompt rewrite explains a cap, a refusal, a provider error, and a bad reply", async ({ page }) => {
+  test.setTimeout(120_000);
+  mkdirSync(artifacts, { recursive: true });
+  const stamp = Date.now();
+  const email = `playwright-brief-rewrite-${stamp}@example.com`;
+  invite(email, ["--workspace", `Playwright brief rewrite ${stamp}`]);
+  await signIn(page, email);
+  await page.getByRole("link", { name: "Handles" }).click();
+  const add = page.getByRole("form", { name: "Add a handle" });
+  await add.getByLabel("Platform").selectOption("Instagram");
+  await add.getByLabel("Handle or page name").fill("@dave.grows");
+  await add.getByRole("button", { name: "Add handle" }).click();
+  await expect(page.getByRole("heading", { level: 2, name: "@dave.grows" })).toBeVisible();
+  await page.getByRole("link", { name: "New post" }).click();
+  await page.getByRole("button", { name: "I've got nothing, inspire me" }).click();
+  await page.getByRole("button", { name: "Use this" }).first().click();
+  await page.getByRole("button", { name: "@dave.grows" }).click();
+  await page.getByRole("button", { name: "Skip to the brief" }).click();
+  await expect(page.getByRole("heading", { name: "Check the brief" })).toBeVisible();
+  const visual = page.getByLabel("Visual concept");
+  const original = "A jar of red sauce on a wooden table in kitchen light.";
+  await expect(visual).toHaveValue(original);
+
+  await setFixture(page, "cap");
+  await visual.fill("This should not stick after the cap.");
+  await visual.blur();
+  await expect(page.getByRole("alert").filter({ hasText: "This would go over the monthly budget." })).toBeVisible();
+  await expect(visual).toHaveValue(original);
+  await expect(page.getByRole("region", { name: "Image prompt" })).toContainText("glass jar of red sauce");
+  await page.screenshot({ path: `${artifacts}/brief-rewrite-cap.png`, fullPage: true });
+
+  await setFixture(page, "moderation");
+  await visual.fill("This should not stick after a refusal.");
+  await visual.blur();
+  await expect(page.getByRole("alert").filter({ hasText: "The model declined the picture prompt." })).toBeVisible();
+  await expect(visual).toHaveValue(original);
+  await expect(page.getByText("claude")).toHaveCount(0);
+
+  await setFixture(page, "provider");
+  await visual.fill("This should not stick after a provider error.");
+  await visual.blur();
+  await expect(page.getByRole("alert").filter({ hasText: "The picture prompt didn't come back." })).toBeVisible();
+  await expect(visual).toHaveValue(original);
+  await expect(page.getByText("OpenRouter")).toHaveCount(0);
+
+  await setFixture(page, "bad");
+  await visual.fill("This should not stick after a bad reply.");
+  await visual.blur();
+  await expect(page.getByRole("alert").filter({ hasText: "The model didn't return a picture prompt we could use." })).toBeVisible();
+  await expect(visual).toHaveValue(original);
+  await expect(page.getByText("nope")).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Image prompt" })).toContainText("glass jar of red sauce");
 });
 
 async function setFixture(page: Page, value: string) {

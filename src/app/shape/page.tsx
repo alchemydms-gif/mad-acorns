@@ -90,8 +90,9 @@ async function ShapeGate() {
   }
 
   if (screen.step === "saved" && screen.brief) {
-    const estimate = await loadPostEstimate(supabase, screen.brief.variations);
-    const typicalPerVersionUsd = await loadTypicalPerVersion(supabase, current.id);
+    const handleCount = screen.brief.handles.length;
+    const estimate = await loadPostEstimate(supabase, screen.brief.variations, handleCount);
+    const typicalPerVersionUsd = await loadTypicalPerVersion(supabase, current.id, handleCount);
     return (
       <>
         {shell}
