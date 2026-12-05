@@ -1002,6 +1002,16 @@ function warnedLines(spies: ReturnType<typeof consoleSpies>): string[] {
   );
 }
 
+function outcomeLines(spies: ReturnType<typeof consoleSpies>): string[] {
+  return spies
+    .flatMap((spy) => spy.mock.calls.map((call) => call.map(String).join(" ")))
+    .filter((line) => line.includes("generation_provider_outcome"));
+}
+
+function outcomePayload(line: string): Record<string, unknown> {
+  return JSON.parse(line.slice(line.indexOf("{"))) as Record<string, unknown>;
+}
+
 test("a moderation refusal retries once on the fallback model and says who made the image", async () => {
   const spies = consoleSpies();
   try {
@@ -1110,7 +1120,7 @@ test("an uncharged moderation refusal is not written to the ledger, and the fall
       costUsd: 0,
       prompt: "a red maple leaf",
     });
-    const visible = `${JSON.stringify(inserted)} ${JSON.stringify(logged)} ${JSON.stringify(result)}`;
+    const visible = `${JSON.stringify(inserted)} ${JSON.stringify(logged)} ${outcomeLines(spies).join("\n")} ${JSON.stringify(result)}`;
     expect(visible).not.toContain(bytes);
     expect(visible).not.toContain("FLAGGED-SNIPPET");
     expect(visible).not.toContain("secret.png");
@@ -1195,10 +1205,39 @@ test("draft has no moderation fallback", async () => {
 
 test("only a moderation refusal triggers the one retry", async () => {
   const cases: { status?: number; body?: unknown; fetchError?: Error; raw?: string }[] = [
+    { status: 400, body: { error: { code: 400, message: "invalid parameter" } } },
     { status: 400, body: { error: { code: 400, message: "resolution is not supported" } } },
-    { status: 400, body: { error: { code: 400, message: "Your request was rejected by the safety system." } } },
+    {
+      status: 400,
+      body: {
+        error: {
+          code: 400,
+          message: "invalid parameter",
+          metadata: {
+            raw: JSON.stringify({
+              prompt: "content moderation in the prompt",
+              error: { message: "invalid parameter" },
+            }),
+          },
+        },
+      },
+    },
     { status: 401, body: { error: { message: `bad key ${KEY}` } } },
+    {
+      status: 401,
+      body: { error: { message: "Azure MAI blocked this request through content moderation." } },
+    },
     { status: 429, body: { error: { message: "rate limit", metadata: moderationMetadata } } },
+    {
+      status: 500,
+      body: {
+        error: {
+          code: "content_filter",
+          message: "Azure MAI blocked this request through content moderation.",
+          metadata: { provider_code: "ResponsibleAIPolicyViolation" },
+        },
+      },
+    },
     {
       status: 502,
       body: { error: { message: "overloaded", metadata: moderationMetadata }, usage: { cost: 9 } },
@@ -1218,6 +1257,16 @@ test("only a moderation refusal triggers the one retry", async () => {
       body: {
         error: {
           code: 403,
+          message: "Budget limit exceeded. Azure MAI blocked this request through content moderation.",
+          metadata: { limit_source: "openrouter_key_limit" },
+        },
+      },
+    },
+    {
+      status: 403,
+      body: {
+        error: {
+          code: 403,
           message: "Request blocked: prompt injection patterns detected",
           metadata: { patterns: ["ignore all previous instructions"] },
         },
@@ -1228,23 +1277,38 @@ test("only a moderation refusal triggers the one retry", async () => {
     { status: 200, raw: "not json" },
   ];
   for (const scripted of cases) {
-    const { deps, requests, inserted } = setup({
-      models: imagePair,
-      spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
-      responses: [scripted, { body: fallbackImage }],
-    });
-    const error = await generate(
-      { ...request, assetType: "image", qualityTier: "standard", prompt: "a red maple leaf" },
-      deps,
-    ).then(
-      () => null,
-      (caught: unknown) => caught,
-    );
-    expect(error).toBeInstanceOf(GatewayError);
-    expect(error).not.toBeInstanceOf(SpendCapError);
-    expect(requests).toHaveLength(1);
-    expect(inserted).toHaveLength(0);
-    expect(String(error)).not.toContain(KEY);
+    const spies = consoleSpies();
+    try {
+      const { deps, requests, inserted } = setup({
+        models: imagePair,
+        spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+        responses: [scripted, { body: fallbackImage }],
+      });
+      const error = await generate(
+        { ...request, assetType: "image", qualityTier: "standard", prompt: "a red maple leaf" },
+        deps,
+      ).then(
+        () => null,
+        (caught: unknown) => caught,
+      );
+      expect(error).toBeInstanceOf(GatewayError);
+      expect(error).not.toBeInstanceOf(SpendCapError);
+      expect(requests).toHaveLength(1);
+      expect(inserted).toHaveLength(0);
+      expect(String(error)).not.toContain(KEY);
+      const lines = outcomeLines(spies);
+      expect(lines).toHaveLength(1);
+      const logged = outcomePayload(lines[0] ?? "");
+      expect(logged.moderation).toBe(false);
+      expect(logged.httpStatus).toBe(scripted.fetchError ? null : (scripted.status ?? 200));
+      const visible = JSON.stringify(logged);
+      expect(visible).not.toContain(KEY);
+      expect(visible).not.toContain("Authorization");
+      expect(visible).not.toContain("Bearer");
+      expect(visible).not.toContain("FLAGGED-SNIPPET");
+    } finally {
+      spies.forEach((spy) => spy.mockRestore());
+    }
   }
 });
 
@@ -1366,4 +1430,239 @@ test("a fallback that fails for a non-moderation reason is not tried again", asy
   expect(requests).toHaveLength(2);
   expect(requestBody(requests[1])?.model).toBe("openai/gpt-image-2.6-sunburst");
   expect(inserted).toHaveLength(0);
+});
+
+// RECONSTRUCTED, NOT CAPTURED.
+// The live site showed "Azure MAI blocked this request through content moderation."
+// and did not keep OpenRouter's HTTP status or JSON body. The gateway did not
+// log either one, so this fixture is not a capture. It uses OpenRouter's
+// documented envelope (error.code, error.message, error.metadata) and the
+// likely HTTP 400 form: that sentence, with no moderation code. Replace it
+// with a generation_provider_outcome line from Vercel when one is pasted in.
+const AZURE_MAI_MESSAGE = "Azure MAI blocked this request through content moderation.";
+
+test("the reconstructed Azure MAI refusal falls back, including a 400 with no moderation code", async () => {
+  const davePrompt = "young couple on a tropical beach with cocktails in their hands";
+  const bytes = `iVBORw0KGgo${"A".repeat(240)}`;
+  const note = "Made by openai/gpt-image-2.6-sunburst because microsoft/mai-image-2.7 declined this prompt.";
+  const cases: { status: number; body: unknown; errorCode: string | number | null }[] = [
+    {
+      status: 400,
+      errorCode: 400,
+      body: {
+        error: {
+          code: 400,
+          message: AZURE_MAI_MESSAGE,
+          metadata: { provider_name: "Azure", flagged_input: "FLAGGED-SNIPPET" },
+        },
+        data: [{ b64_json: bytes, url: "https://example.test/secret.png" }],
+      },
+    },
+    { status: 400, errorCode: null, body: { error: { message: AZURE_MAI_MESSAGE } } },
+    { status: 403, errorCode: 403, body: { error: { code: 403, message: AZURE_MAI_MESSAGE, metadata: { provider_name: "Azure" } } } },
+    { status: 422, errorCode: 422, body: { error: { code: 422, message: AZURE_MAI_MESSAGE } } },
+    {
+      status: 200,
+      errorCode: null,
+      body: { data: [], usage: { cost: 0 }, error: { message: AZURE_MAI_MESSAGE } },
+    },
+    { status: 400, errorCode: null, body: { error: AZURE_MAI_MESSAGE } },
+    {
+      status: 400,
+      errorCode: 400,
+      body: {
+        error: {
+          code: 400,
+          message: "Provider returned error",
+          metadata: { provider_name: "Azure", raw: AZURE_MAI_MESSAGE },
+        },
+      },
+    },
+    {
+      status: 400,
+      errorCode: 400,
+      body: {
+        error: {
+          code: 400,
+          message: "Provider returned error",
+          metadata: {
+            provider_name: "Azure",
+            raw: JSON.stringify({ error: { message: AZURE_MAI_MESSAGE } }),
+          },
+        },
+      },
+    },
+    {
+      status: 400,
+      errorCode: 400,
+      body: { error: { code: 400, message: "no", innererror: { code: "ResponsibleAIPolicyViolation" } } },
+    },
+    {
+      status: 400,
+      errorCode: 400,
+      body: { error: { code: 400, message: "no", metadata: { provider_code: "ResponsibleAIPolicyViolation" } } },
+    },
+    { status: 400, errorCode: 400, body: { error: { code: 400, message: "Your request was rejected by the safety system." } } },
+    { status: 400, errorCode: 400, body: { error: { code: 400, message: "blocked this request for moderation" } } },
+    { status: 400, errorCode: null, body: { error: { message: "The content filter rejected this request." } } },
+    { status: 400, errorCode: null, body: { error: { message: "Rejected by the content_filter." } } },
+    { status: 422, errorCode: null, body: { error: { message: "This prompt was moderated." } } },
+    { status: 400, errorCode: null, body: { error: { message: "Blocked by the responsible AI policy." } } },
+  ];
+
+  for (const [index, scripted] of cases.entries()) {
+    const spies = consoleSpies();
+    try {
+      const { deps, requests, inserted } = setup({
+        models: imagePair,
+        spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+        responses: [{ status: scripted.status, body: scripted.body }, { body: fallbackImage }],
+      });
+      const result = await generate(
+        { ...request, assetType: "image", qualityTier: "standard", prompt: davePrompt },
+        deps,
+      );
+      expect(requests).toHaveLength(2);
+      expect(requestBody(requests[1])?.model).toBe("openai/gpt-image-2.6-sunburst");
+      expect(result.fallbackFromModelId).toBe("microsoft/mai-image-2.7");
+      expect(result.fallbackNote).toBe(note);
+      expect(inserted.some((row) => row.refused === true)).toBe(false);
+      const lines = outcomeLines(spies);
+      expect(lines).toHaveLength(1);
+      const logged = outcomePayload(lines[0] ?? "");
+      expect(logged).toMatchObject({
+        event: "generation_provider_outcome",
+        moderation: true,
+        httpStatus: scripted.status,
+        modelId: "microsoft/mai-image-2.7",
+        errorCode: scripted.errorCode,
+        prompt: davePrompt,
+      });
+      const visible = JSON.stringify(logged);
+      expect(visible).not.toContain(KEY);
+      expect(visible).not.toContain("Authorization");
+      expect(visible).not.toContain("Bearer");
+      expect(visible).not.toContain(bytes);
+      expect(visible).not.toContain("FLAGGED-SNIPPET");
+      expect(visible).not.toContain("secret.png");
+      if (index === 0) {
+        expect(logged.message).toBe(AZURE_MAI_MESSAGE);
+        expect(logged.bodyKeys).toEqual(["error", "data"]);
+        expect(logged.error).toEqual({
+          code: 400,
+          message: AZURE_MAI_MESSAGE,
+          metadata: { provider_name: "Azure", flagged_input: "[omitted]" },
+        });
+      }
+    } finally {
+      spies.forEach((spy) => spy.mockRestore());
+    }
+  }
+});
+
+test("a provider error log keeps the status and message and drops the key, the long prompt, and image bytes", async () => {
+  const spies = consoleSpies();
+  try {
+    const prompt = `${"leaf ".repeat(20)}ENDMARKER`;
+    const blob = "C".repeat(300);
+    const { deps, requests, inserted } = setup({
+      models: imagePair,
+      spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+      responses: [
+        {
+          status: 400,
+          body: {
+            error: {
+              code: 400,
+              message: `invalid parameter ${KEY}`,
+              metadata: { raw: blob, prompt: `${"p".repeat(120)}ENDPROMPT` },
+            },
+          },
+        },
+        { body: fallbackImage },
+      ],
+    });
+    await expect(
+      generate({ ...request, assetType: "image", qualityTier: "standard", prompt }, deps),
+    ).rejects.toThrow(/invalid parameter/);
+    expect(requests).toHaveLength(1);
+    expect(requestBody(requests[0])?.prompt).toContain("ENDMARKER");
+    expect(inserted).toHaveLength(0);
+    const logged = outcomePayload(outcomeLines(spies)[0] ?? "");
+    expect(logged).toMatchObject({
+      moderation: false,
+      httpStatus: 400,
+      errorCode: 400,
+      message: "invalid parameter [redacted]",
+    });
+    const preview = String(logged.prompt);
+    expect(preview.startsWith("leaf leaf")).toBe(true);
+    expect(preview.endsWith("...")).toBe(true);
+    expect(preview).toHaveLength(83);
+    expect(preview).not.toContain("ENDMARKER");
+    const visible = JSON.stringify(logged);
+    expect(visible).not.toContain(KEY);
+    expect(visible).not.toContain(blob);
+    expect(visible).not.toContain("ENDPROMPT");
+    expect(visible).not.toContain("Authorization");
+    expect(visible).not.toContain("Bearer");
+  } finally {
+    spies.forEach((spy) => spy.mockRestore());
+  }
+});
+
+test("draft still does not fall back when the error is the Azure MAI sentence", async () => {
+  const spies = consoleSpies();
+  try {
+    const { deps, requests, inserted } = setup({
+      model: imageApiRow(),
+      spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+      responses: [
+        { status: 400, body: { error: { message: AZURE_MAI_MESSAGE } } },
+        { body: fallbackImage },
+      ],
+    });
+    await expect(generate({ ...request, assetType: "image", prompt: "a red maple leaf" }, deps)).rejects.toThrow(
+      "black-forest-labs/flux-3-1-image declined this prompt. No image was made.",
+    );
+    expect(requests).toHaveLength(1);
+    expect(inserted).toHaveLength(0);
+    expect(outcomePayload(outcomeLines(spies)[0] ?? "").moderation).toBe(true);
+  } finally {
+    spies.forEach((spy) => spy.mockRestore());
+  }
+});
+
+test("a text model does not fall back on a moderation sentence", async () => {
+  const spies = consoleSpies();
+  try {
+    const { deps, requests } = setup({
+      status: 400,
+      body: { error: { code: 400, message: AZURE_MAI_MESSAGE } },
+    });
+    await expect(generate(request, deps)).rejects.toThrow(AZURE_MAI_MESSAGE);
+    expect(requests).toHaveLength(1);
+    expect(outcomePayload(outcomeLines(spies)[0] ?? "").moderation).toBe(true);
+  } finally {
+    spies.forEach((spy) => spy.mockRestore());
+  }
+});
+
+test("a spend cap or a price ceiling is not a provider error and is not logged", async () => {
+  const spies = consoleSpies();
+  try {
+    const capped = setup({ spend: { monthly_spend_cap_usd: "0.100000", spend_usd: "0.100000" } });
+    await expect(generate(request, capped.deps)).rejects.toBeInstanceOf(SpendCapError);
+    expect(capped.requests).toHaveLength(0);
+
+    const ceiling = setup({
+      model: imageApiRow({ max_cost_usd: "0.001000" }),
+      spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+    });
+    await expect(generate({ ...request, assetType: "image" }, ceiling.deps)).rejects.toBeInstanceOf(CostCeilingError);
+    expect(ceiling.requests).toHaveLength(0);
+    expect(outcomeLines(spies)).toEqual([]);
+  } finally {
+    spies.forEach((spy) => spy.mockRestore());
+  }
 });
