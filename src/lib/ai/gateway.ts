@@ -10,6 +10,9 @@
 // call replaces it. A charge above the ceiling is still logged.
 // A paid call retries the generations insert. If that still fails, the cost is
 // written to the server log as generation_cost_unlogged and the caller is told.
+// An image moderation refusal tries the row's fallback tier once, using that
+// row's own settings and ceiling. A refused call is logged only when the
+// response reports a cost above zero. Otherwise it is a server log line.
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { getModel, type AssetType, type ModelChoice, type QualityTier } from "./models";
@@ -72,6 +75,9 @@ export type GenerateResult = {
   // Present only when OpenRouter charged us and the generations insert did not stick.
   costLogged?: false;
   warning?: string;
+  // Set when a fallback model made the image after the chosen model declined it.
+  fallbackFromModelId?: string;
+  fallbackNote?: string;
 };
 
 export type GatewayDeps = {
@@ -415,6 +421,10 @@ type GenerationInsert = {
   output_tokens: number | null;
   image_count: number | null;
   cost_usd: number;
+  // True only for a moderation refusal whose response reported a cost above zero.
+  refused?: boolean;
+  // The model that declined, on the successful fallback row.
+  fallback_from_model_id?: string;
 };
 
 // Same primary key on every try. A lost response after a successful insert
@@ -449,6 +459,7 @@ function logUnrecordedCost(
     imageCount: number | null;
     costUsd: number;
     error: string;
+    refused?: boolean;
   },
   apiKey: string,
 ): void {
@@ -465,6 +476,7 @@ function logUnrecordedCost(
     costUsd: details.costUsd,
     attempts: GENERATION_LOG_ATTEMPTS,
     error: scrub(details.error, apiKey),
+    ...(details.refused ? { refused: true } : {}),
   };
   console.error(`generation_cost_unlogged ${JSON.stringify(line)}`);
 }
@@ -484,6 +496,384 @@ function resultWarning(charged: number | null, ceiling: number, logged: boolean)
   return parts.length > 0 ? parts.join(" ") : undefined;
 }
 
+// Codes and metadata OpenRouter documents for a content-policy block, plus the
+// provider codes those image models are known to put in metadata.raw / provider_code.
+// A 5xx, a budget 403, and a plain bad request are not matches.
+const MODERATION_CODES = new Set([
+  "content_policy_violation",
+  "image_content_policy_violation",
+  "moderation_blocked",
+  "content_safety_violation",
+  "content_filter",
+  "refusal",
+]);
+const POLICY_MESSAGE =
+  /content policy|safety system|rejected by the safety|moderation[_ -]?blocked|content[_ -]?safety|request moderated|content moderated|flagged by (?:our |a )?content/i;
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  return value as Record<string, unknown>;
+}
+
+function moderationCode(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  return MODERATION_CODES.has(value.trim().toLowerCase().replace(/[\s-]+/g, "_"));
+}
+
+function moderatedStatus(value: unknown): boolean {
+  return typeof value === "string" && /^(request|content) moderated$/i.test(value.trim());
+}
+
+function reasonList(value: unknown): boolean {
+  return Array.isArray(value) && value.some((item) => typeof item === "string" && item.trim().length > 0);
+}
+
+function rawSignals(raw: string, depth: number): boolean {
+  const trimmed = raw.trim();
+  if (moderatedStatus(trimmed)) return true;
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return false;
+  try {
+    return recordSignals(JSON.parse(trimmed) as unknown, depth + 1);
+  } catch {
+    return false;
+  }
+}
+
+function metadataSignals(metadata: unknown, depth: number): boolean {
+  const meta = asRecord(metadata);
+  if (!meta || depth > 5) return false;
+  if (moderationCode(meta.error_type) || moderationCode(meta.provider_code) || moderationCode(meta.code)) return true;
+  if (reasonList(meta.reasons) || reasonList(meta["Moderation Reasons"])) return true;
+  if (typeof meta.flagged_input === "string" && meta.flagged_input.trim()) return true;
+  if (meta.flagged === true || asRecord(meta.moderation_details) || moderatedStatus(meta.status)) return true;
+  if (typeof meta.raw === "string") return rawSignals(meta.raw, depth + 1);
+  if (meta.raw) return recordSignals(meta.raw, depth + 1);
+  return false;
+}
+
+// Looks only at error, metadata, status, and finish_reason fields. It does not
+// scan prompt text or image bytes for the word "moderation".
+function recordSignals(value: unknown, depth: number): boolean {
+  const record = asRecord(value);
+  if (!record || depth > 5) return false;
+  if (moderationCode(record.code) || moderationCode(record.error_type) || moderationCode(record.provider_code)) {
+    return true;
+  }
+  if (record.finish_reason === "content_filter" || moderatedStatus(record.status)) return true;
+  if (asRecord(record.moderation_details)) return true;
+  if (reasonList(record.reasons) || reasonList(record["Moderation Reasons"])) return true;
+  if (typeof record.refusal === "string" && record.refusal.trim()) return true;
+  if (typeof record.flagged_input === "string" && record.flagged_input.trim()) return true;
+  if (record.flagged === true) return true;
+  const details = asRecord(record.details);
+  if (details && (reasonList(details["Moderation Reasons"]) || reasonList(details.reasons))) return true;
+  if (metadataSignals(record.metadata, depth + 1)) return true;
+  if (recordSignals(record.error, depth + 1)) return true;
+  const message = asRecord(record.message);
+  if (message && typeof message.refusal === "string" && message.refusal.trim()) return true;
+  const choices = record.choices;
+  if (Array.isArray(choices) && recordSignals(choices[0], depth + 1)) return true;
+  if (Array.isArray(record.data)) {
+    for (const item of record.data) {
+      const row = asRecord(item);
+      if (row && recordSignals(row.error, depth + 1)) return true;
+    }
+  }
+  return false;
+}
+
+function imagePayloadHasPicture(payload: unknown): boolean {
+  const record = asRecord(payload);
+  if (!record) return false;
+  if (Array.isArray(record.data) && collectRecords(record.data).srcs.length > 0) return true;
+  if (Array.isArray(record.choices)) {
+    const message = asRecord(record.choices[0])?.message;
+    if (collectMessage(message).srcs.length > 0) return true;
+  }
+  return false;
+}
+
+function budgetBlock(payload: unknown): boolean {
+  const metadata = asRecord(asRecord(payload)?.error)?.metadata;
+  const source = asRecord(metadata)?.limit_source;
+  return typeof source === "string" && source.startsWith("openrouter_");
+}
+
+function isModerationRefusal(status: number, payload: unknown): boolean {
+  if (status >= 500 || status === 401 || status === 402 || status === 404 || status === 408 || status === 429) {
+    return false;
+  }
+  if (budgetBlock(payload)) return false;
+  if (status === 200 && imagePayloadHasPicture(payload)) return false;
+  if (recordSignals(payload, 0)) return true;
+  if (status !== 403 && status !== 200) return false;
+  return POLICY_MESSAGE.test(providerMessage(payload, status));
+}
+
+function reportedUsage(payload: unknown): Usage | null {
+  const record = asRecord(payload);
+  if (!record) return null;
+  if (asRecord(record.usage)) return record.usage as Usage;
+  const metadata = asRecord(asRecord(record.error)?.metadata);
+  if (metadata && asRecord(metadata.usage)) return metadata.usage as Usage;
+  return null;
+}
+
+type CallContext = {
+  prompt: string;
+  assetType: AssetType;
+  workspaceId: string;
+  userId: string;
+  supabase: SupabaseClient;
+  fetchImpl: typeof fetch;
+  apiKey: string;
+};
+
+type ModelAttempt =
+  | { kind: "ok"; parsed: ParsedCall; ceilingMicros: number }
+  | {
+      kind: "refused";
+      costMicros: number | null;
+      inputTokens: number | null;
+      outputTokens: number | null;
+      ceilingMicros: number;
+    };
+
+type RefusalRecord = { modelId: string; costMicros: number; logged: boolean };
+
+function declined(modelId: string, apiKey: string): GatewayError {
+  return new GatewayError(scrub(`${modelId} declined this prompt. No image was made.`, apiKey), 422);
+}
+
+async function attemptModel(model: ModelChoice, ctx: CallContext): Promise<ModelAttempt> {
+  const imageApi = ctx.assetType === "image" && model.requestApi === "images";
+  if (ctx.assetType === "video" || ctx.assetType === "audio") {
+    throw new CostCeilingError(
+      ctx.assetType === "video"
+        ? "OpenRouter does not enforce a price ceiling for video, so this call was not sent."
+        : "OpenRouter has no per-audio price ceiling, so this call was not sent.",
+    );
+  }
+  if (imageApi) {
+    imageQualityToSend(model);
+    imageResolutionToSend(model);
+    imageAspectRatioToSend(model);
+  }
+  if (!imageApi && (model.maxPromptUsdPerMillion <= 0 || model.maxCompletionUsdPerMillion <= 0)) {
+    throw new CostCeilingError("This model has no token price ceiling, so the call was not sent.");
+  }
+  if (ctx.assetType === "image" && model.maxImageUsd <= 0) {
+    throw new CostCeilingError("This image model has no per-image price ceiling, so the call was not sent.");
+  }
+
+  const reserved = reservationMicros(model, ctx.prompt);
+  const ceiling = toMicros(model.maxCostUsd);
+  if (ceiling === null) throw new GatewayError("The model ceiling is not a valid number.");
+  if (reserved > ceiling) {
+    throw new CostCeilingError(
+      `This call could cost up to ${dollars(reserved)}, over the ${dollars(ceiling)} ceiling for this model.`,
+    );
+  }
+
+  const spend = await ctx.supabase
+    .from("workspace_monthly_spend")
+    .select("monthly_spend_cap_usd, spend_usd")
+    .eq("workspace_id", ctx.workspaceId)
+    .maybeSingle();
+  if (spend.error) {
+    throw new GatewayError(scrub(`Could not read this month's spend: ${spend.error.message}`, ctx.apiKey));
+  }
+  if (!spend.data) throw new GatewayError("That workspace has no spend record.", 404);
+  const cap = toMicros(spend.data.monthly_spend_cap_usd);
+  const spent = toMicros(spend.data.spend_usd);
+  if (cap === null || spent === null) throw new GatewayError("Spend figures are not valid numbers.");
+  if (cap === 0 || spent + reserved > cap) {
+    throw new SpendCapError(
+      cap === 0
+        ? "This workspace's monthly cap is $0, so generation is turned off."
+        : `This call could cost up to ${dollars(reserved)} and ${dollars(Math.max(cap - spent, 0))} is left this month.`,
+    );
+  }
+  if (!ctx.apiKey) throw new GatewayError("OPENROUTER_API_KEY is not set.", 503);
+
+  const endpoint = imageApi ? OPENROUTER_IMAGES_URL : OPENROUTER_URL;
+  const requestBody = imageApi ? imageRequestBody(model, ctx.prompt) : chatRequestBody(model, ctx.prompt, ctx.assetType);
+  let response: Response;
+  try {
+    response = await ctx.fetchImpl(endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${ctx.apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(requestBody),
+      cache: "no-store",
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Could not reach OpenRouter.";
+    throw new GatewayError(scrub(message, ctx.apiKey));
+  }
+
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new GatewayError(scrub(`OpenRouter returned ${response.status} with an unreadable body.`, ctx.apiKey));
+  }
+
+  const refused = imageApi && isModerationRefusal(response.status, payload);
+  if (!response.ok && !refused) {
+    throw new GatewayError(scrub(providerMessage(payload, response.status), ctx.apiKey));
+  }
+  const parsed = refused ? null : imageApi ? parseImageCall(payload) : parseCall(payload, ctx.assetType);
+  if (!parsed) {
+    if (refused || (imageApi && isModerationRefusal(response.status, payload))) {
+      const usage = reportedUsage(payload);
+      return {
+        kind: "refused",
+        costMicros: usage ? toMicros(usage.cost) : null,
+        inputTokens: usage ? whole(usage.prompt_tokens) : null,
+        outputTokens: usage ? whole(usage.completion_tokens) : null,
+        ceilingMicros: ceiling,
+      };
+    }
+    const usage = payload && typeof payload === "object" ? (payload as { usage?: Usage }).usage : undefined;
+    const sawCost = toMicros(usage?.cost) !== null;
+    throw new GatewayError(
+      sawCost && (imageApi || ctx.assetType === "image")
+        ? EMPTY_IMAGE
+        : "OpenRouter returned no usable reply or cost, so nothing was logged.",
+    );
+  }
+
+  return { kind: "ok", parsed, ceilingMicros: ceiling };
+}
+
+async function recordRefusal(model: ModelChoice, attempt: Extract<ModelAttempt, { kind: "refused" }>, ctx: CallContext): Promise<RefusalRecord> {
+  const costMicros = attempt.costMicros;
+  if (costMicros === null || costMicros <= 0) {
+    const line = {
+      event: "generation_moderation_refused",
+      workspaceId: ctx.workspaceId,
+      userId: ctx.userId,
+      modelId: model.modelId,
+      prompt: scrub(ctx.prompt, ctx.apiKey),
+      charged: false,
+      costUsd: costMicros === null ? null : 0,
+    };
+    console.warn(`generation_moderation_refused ${JSON.stringify(line)}`);
+    return { modelId: model.modelId, costMicros: 0, logged: false };
+  }
+
+  const generationId = crypto.randomUUID();
+  const saved = await saveGeneration(ctx.supabase, {
+    id: generationId,
+    workspace_id: ctx.workspaceId,
+    user_id: ctx.userId,
+    model_id: model.modelId,
+    prompt: ctx.prompt,
+    input_tokens: attempt.inputTokens,
+    output_tokens: attempt.outputTokens,
+    image_count: 0,
+    cost_usd: costMicros / MICRO,
+    refused: true,
+  });
+  if (!("id" in saved)) {
+    logUnrecordedCost(
+      {
+        generationId,
+        workspaceId: ctx.workspaceId,
+        userId: ctx.userId,
+        modelId: model.modelId,
+        prompt: ctx.prompt,
+        inputTokens: attempt.inputTokens,
+        outputTokens: attempt.outputTokens,
+        imageCount: 0,
+        costUsd: costMicros / MICRO,
+        error: saved.error,
+        refused: true,
+      },
+      ctx.apiKey,
+    );
+    return { modelId: model.modelId, costMicros, logged: false };
+  }
+  return { modelId: model.modelId, costMicros, logged: true };
+}
+
+function chargedRefusalWarning(record: RefusalRecord | null): string | undefined {
+  if (!record || record.costMicros <= 0) return undefined;
+  const amount = dollars(record.costMicros);
+  if (record.logged) {
+    return `${record.modelId} declined this prompt and OpenRouter reported a charge of ${amount}. That cost was logged.`;
+  }
+  return `${record.modelId} declined this prompt and OpenRouter reported a charge of ${amount}, but that cost could not be saved to the generation log after ${GENERATION_LOG_ATTEMPTS} tries. It has not been counted toward the monthly cap. Search the server log for generation_cost_unlogged.`;
+}
+
+async function completeCall(
+  model: ModelChoice,
+  attempt: Extract<ModelAttempt, { kind: "ok" }>,
+  ctx: CallContext,
+  fallbackFromModelId: string | null,
+  priorRefusal: RefusalRecord | null,
+): Promise<GenerateResult> {
+  const parsed = attempt.parsed;
+  const generationId = crypto.randomUUID();
+  const saved = await saveGeneration(ctx.supabase, {
+    id: generationId,
+    workspace_id: ctx.workspaceId,
+    user_id: ctx.userId,
+    model_id: model.modelId,
+    prompt: ctx.prompt,
+    input_tokens: parsed.inputTokens,
+    output_tokens: parsed.outputTokens,
+    image_count: parsed.imageCount,
+    cost_usd: parsed.costUsd,
+    ...(fallbackFromModelId ? { fallback_from_model_id: fallbackFromModelId } : {}),
+  });
+  const logged = "id" in saved;
+  if (!logged) {
+    logUnrecordedCost(
+      {
+        generationId,
+        workspaceId: ctx.workspaceId,
+        userId: ctx.userId,
+        modelId: model.modelId,
+        prompt: ctx.prompt,
+        inputTokens: parsed.inputTokens,
+        outputTokens: parsed.outputTokens,
+        imageCount: parsed.imageCount,
+        costUsd: parsed.costUsd,
+        error: saved.error,
+      },
+      ctx.apiKey,
+    );
+  }
+
+  const charged = toMicros(parsed.costUsd);
+  const warning = [resultWarning(charged, attempt.ceilingMicros, logged), chargedRefusalWarning(priorRefusal)]
+    .filter((part): part is string => Boolean(part))
+    .join(" ");
+  const images = parsed.images.map((src) => scrub(src, ctx.apiKey)).filter((src) => src.length > 0);
+  const fallbackNote = fallbackFromModelId
+    ? `Made by ${model.modelId} because ${fallbackFromModelId} declined this prompt.`
+    : undefined;
+
+  return {
+    generationId: logged ? saved.id : "",
+    modelId: model.modelId,
+    reply: scrub(parsed.reply, ctx.apiKey),
+    inputTokens: parsed.inputTokens,
+    outputTokens: parsed.outputTokens,
+    imageCount: parsed.imageCount,
+    costUsd: parsed.costUsd,
+    ...(images.length > 0 ? { images } : {}),
+    ...(logged ? {} : { costLogged: false as const }),
+    ...(warning ? { warning } : {}),
+    ...(fallbackFromModelId ? { fallbackFromModelId } : {}),
+    ...(fallbackNote ? { fallbackNote: scrub(fallbackNote, ctx.apiKey) } : {}),
+  };
+}
+
 export async function generate(request: GenerateRequest, deps: GatewayDeps = {}): Promise<GenerateResult> {
   const prompt = request.prompt.trim();
   if (!prompt) throw new GatewayError("Write a prompt first.", 400);
@@ -496,150 +886,45 @@ export async function generate(request: GenerateRequest, deps: GatewayDeps = {})
   const fetchImpl = deps.fetchImpl ?? fetch;
   const apiKey = deps.apiKey !== undefined ? deps.apiKey : await openRouterKey();
   const model = await getModel(supabase, request.assetType, request.qualityTier);
-  const imageApi = request.assetType === "image" && model.requestApi === "images";
-  if (request.assetType === "video" || request.assetType === "audio") {
-    throw new CostCeilingError(
-      request.assetType === "video"
-        ? "OpenRouter does not enforce a price ceiling for video, so this call was not sent."
-        : "OpenRouter has no per-audio price ceiling, so this call was not sent.",
-    );
-  }
-  // Resolve size and quality before the money checks so a forbidden quality is never priced or sent.
-  if (imageApi) {
-    imageQualityToSend(model);
-    imageResolutionToSend(model);
-    imageAspectRatioToSend(model);
-  }
-  // Chat rows need token rates because provider.max_price is how OpenRouter caps them.
-  // A per-image Image API row can leave the token rates at 0: the published bill is the one image.
-  if (!imageApi && (model.maxPromptUsdPerMillion <= 0 || model.maxCompletionUsdPerMillion <= 0)) {
-    throw new CostCeilingError("This model has no token price ceiling, so the call was not sent.");
-  }
-  if (request.assetType === "image" && model.maxImageUsd <= 0) {
-    throw new CostCeilingError("This image model has no per-image price ceiling, so the call was not sent.");
-  }
-
-  const reserved = reservationMicros(model, prompt);
-  const ceiling = toMicros(model.maxCostUsd);
-  if (ceiling === null) throw new GatewayError("The model ceiling is not a valid number.");
-  if (reserved > ceiling) {
-    throw new CostCeilingError(
-      `This call could cost up to ${dollars(reserved)}, over the ${dollars(ceiling)} ceiling for this model.`,
-    );
-  }
-
-  const spend = await supabase
-    .from("workspace_monthly_spend")
-    .select("monthly_spend_cap_usd, spend_usd")
-    .eq("workspace_id", request.workspaceId)
-    .maybeSingle();
-  if (spend.error) {
-    throw new GatewayError(scrub(`Could not read this month's spend: ${spend.error.message}`, apiKey));
-  }
-  if (!spend.data) throw new GatewayError("That workspace has no spend record.", 404);
-
-  const cap = toMicros(spend.data.monthly_spend_cap_usd);
-  const spent = toMicros(spend.data.spend_usd);
-  if (cap === null || spent === null) {
-    throw new GatewayError("Spend figures are not valid numbers.");
-  }
-  // A cap of 0 refuses even a free model. Any positive reservation also loses to it.
-  if (cap === 0 || spent + reserved > cap) {
-    throw new SpendCapError(
-      cap === 0
-        ? "This workspace's monthly cap is $0, so generation is turned off."
-        : `This call could cost up to ${dollars(reserved)} and ${dollars(Math.max(cap - spent, 0))} is left this month.`,
-    );
-  }
-  if (!apiKey) throw new GatewayError("OPENROUTER_API_KEY is not set.", 503);
-
-  const endpoint = imageApi ? OPENROUTER_IMAGES_URL : OPENROUTER_URL;
-  const requestBody = imageApi
-    ? imageRequestBody(model, prompt)
-    : chatRequestBody(model, prompt, request.assetType);
-
-  let response: Response;
-  try {
-    response = await fetchImpl(endpoint, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(requestBody),
-      cache: "no-store",
-    });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Could not reach OpenRouter.";
-    throw new GatewayError(scrub(message, apiKey));
-  }
-
-  let payload: unknown;
-  try {
-    payload = await response.json();
-  } catch {
-    throw new GatewayError(scrub(`OpenRouter returned ${response.status} with an unreadable body.`, apiKey));
-  }
-  if (!response.ok) {
-    throw new GatewayError(scrub(providerMessage(payload, response.status), apiKey));
-  }
-
-  const parsed = imageApi ? parseImageCall(payload) : parseCall(payload, request.assetType);
-  if (!parsed) {
-    const usage = payload && typeof payload === "object" ? (payload as { usage?: Usage }).usage : undefined;
-    const sawCost = toMicros(usage?.cost) !== null;
-    throw new GatewayError(
-      sawCost && (imageApi || request.assetType === "image")
-        ? EMPTY_IMAGE
-        : "OpenRouter returned no usable reply or cost, so nothing was logged.",
-    );
-  }
-
-  const generationId = crypto.randomUUID();
-  const saved = await saveGeneration(supabase, {
-    id: generationId,
-    workspace_id: request.workspaceId,
-    user_id: request.userId,
-    model_id: model.modelId,
+  const ctx: CallContext = {
     prompt,
-    input_tokens: parsed.inputTokens,
-    output_tokens: parsed.outputTokens,
-    image_count: parsed.imageCount,
-    cost_usd: parsed.costUsd,
-  });
-  const logged = "id" in saved;
-  if (!logged) {
-    logUnrecordedCost(
-      {
-        generationId,
-        workspaceId: request.workspaceId,
-        userId: request.userId,
-        modelId: model.modelId,
-        prompt,
-        inputTokens: parsed.inputTokens,
-        outputTokens: parsed.outputTokens,
-        imageCount: parsed.imageCount,
-        costUsd: parsed.costUsd,
-        error: saved.error,
-      },
-      apiKey,
+    assetType: request.assetType,
+    workspaceId: request.workspaceId,
+    userId: request.userId,
+    supabase,
+    fetchImpl,
+    apiKey,
+  };
+
+  const first = await attemptModel(model, ctx);
+  if (first.kind === "ok") return completeCall(model, first, ctx, null, null);
+
+  const priorRefusal = await recordRefusal(model, first, ctx);
+  const fallbackTier = request.assetType === "image" ? model.fallbackQualityTier : null;
+  if (!fallbackTier) throw declined(model.modelId, apiKey);
+
+  let fallback: ModelChoice;
+  try {
+    fallback = await getModel(supabase, request.assetType, fallbackTier);
+  } catch {
+    throw new GatewayError(
+      scrub(`${model.modelId} declined this prompt, and the fallback model is not available.`, apiKey),
+      422,
     );
   }
+  // One retry, and never the same model. The fallback row's own fallback is ignored.
+  if (fallback.modelId === model.modelId) throw declined(model.modelId, apiKey);
 
-  const charged = toMicros(parsed.costUsd);
-  const warning = resultWarning(charged, ceiling, logged);
-  const images = parsed.images.map((src) => scrub(src, apiKey)).filter((src) => src.length > 0);
-
-  return {
-    generationId: logged ? saved.id : "",
-    modelId: model.modelId,
-    reply: scrub(parsed.reply, apiKey),
-    inputTokens: parsed.inputTokens,
-    outputTokens: parsed.outputTokens,
-    imageCount: parsed.imageCount,
-    costUsd: parsed.costUsd,
-    ...(images.length > 0 ? { images } : {}),
-    ...(logged ? {} : { costLogged: false as const }),
-    ...(warning ? { warning } : {}),
-  };
+  const second = await attemptModel(fallback, ctx);
+  if (second.kind === "refused") {
+    await recordRefusal(fallback, second, ctx);
+    throw new GatewayError(
+      scrub(
+        `${model.modelId} declined this prompt, and ${fallback.modelId} declined it too. No image was made.`,
+        apiKey,
+      ),
+      422,
+    );
+  }
+  return completeCall(fallback, second, ctx, model.modelId, priorRefusal);
 }

@@ -16,6 +16,7 @@ type Row = {
   image_resolution?: string | null;
   image_quality?: string | null;
   image_aspect_ratio?: string | null;
+  fallback_quality_tier?: string | null;
 };
 
 const draft: Row = {
@@ -67,6 +68,7 @@ test("reads the enabled model and its max cost", async () => {
     imageResolution: null,
     imageQuality: null,
     imageAspectRatio: null,
+    fallbackQualityTier: null,
   });
   expect(calls).toEqual([
     ["asset_type", "text"],
@@ -148,6 +150,85 @@ test("reads an image aspect ratio", async () => {
   expect(choice.imageAspectRatio).toBe("1:1");
   expect(choice.imageResolution).toBeNull();
   expect(choice.imageQuality).toBeNull();
+  expect(choice.fallbackQualityTier).toBeNull();
+});
+
+test("reads a fallback tier and rejects a tier that points at itself", async () => {
+  const choice = await getModel(
+    fakeClient({
+      data: {
+        ...draft,
+        asset_type: "image",
+        quality_tier: "standard",
+        fallback_quality_tier: "best",
+      },
+      error: null,
+    }),
+    "image",
+    "standard",
+  );
+  expect(choice.fallbackQualityTier).toBe("best");
+
+  await expect(
+    getModel(
+      fakeClient({
+        data: { ...draft, asset_type: "image", quality_tier: "standard", fallback_quality_tier: "standard" },
+        error: null,
+      }),
+      "image",
+      "standard",
+    ),
+  ).rejects.toThrow(/own tier/);
+  await expect(
+    getModel(
+      fakeClient({
+        data: { ...draft, asset_type: "image", quality_tier: "standard", fallback_quality_tier: "ultra" },
+        error: null,
+      }),
+      "image",
+      "standard",
+    ),
+  ).rejects.toThrow(/fallback tier/);
+});
+
+test("keeps working when the fallback column is not in the database yet", async () => {
+  const imageRow: Row = {
+    ...draft,
+    asset_type: "image",
+    quality_tier: "standard",
+    request_api: "images",
+    image_aspect_ratio: "1:1",
+  };
+  let selects = 0;
+  const supabase = {
+    from(table: string) {
+      if (table !== "model_configs") throw new Error(`unexpected table ${table}`);
+      return {
+        select(columns: string) {
+          selects += 1;
+          const missingFallback = columns.includes("fallback_quality_tier");
+          const result = missingFallback
+            ? { data: null, error: { message: "column model_configs.fallback_quality_tier does not exist", code: "42703" } }
+            : { data: imageRow, error: null };
+          const filter = {
+            eq() {
+              return filter;
+            },
+            maybeSingle() {
+              return Promise.resolve(result);
+            },
+          };
+          return filter;
+        },
+      };
+    },
+  } as unknown as SupabaseClient;
+
+  const choice = await getModel(supabase, "image", "standard");
+  expect(selects).toBe(2);
+  expect(choice.requestApi).toBe("images");
+  expect(choice.imageAspectRatio).toBe("1:1");
+  expect(choice.fallbackQualityTier).toBeNull();
 });
 
 test("keeps Image API settings when only the aspect-ratio column is missing", async () => {

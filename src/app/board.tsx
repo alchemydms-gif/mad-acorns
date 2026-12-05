@@ -16,6 +16,7 @@ type GenerateResponse = {
   imageCount?: number | null;
   images?: string[];
   warning?: string;
+  fallbackNote?: string;
 };
 
 function displayableImage(value: string): boolean {
@@ -171,6 +172,7 @@ export function Board({
                     />
                   ))
                 : null}
+              {result.fallbackNote ? <p className="text-sm text-zinc-500">{result.fallbackNote}</p> : null}
               {caption ? <p className="text-sm break-all">{caption}</p> : null}
               {assetType === "image" && pictures.length === 0 && !caption ? (
                 <p role="status" className="text-sm">

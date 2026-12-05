@@ -379,3 +379,34 @@ test("image standard and best use Dave's final ceilings and leave every other ro
     expect(note.toLowerCase()).toContain("dave");
   }
 });
+
+test("image moderation fallbacks are data, idempotent, and leave prices alone", () => {
+  const sql = readFileSync(
+    join(import.meta.dirname, "../../../supabase/migrations/20261205010000_image_moderation_fallback.sql"),
+    "utf8",
+  );
+  const live = executableSql(sql);
+  expect(live).toContain("add column if not exists fallback_quality_tier");
+  expect(live).toContain("add column if not exists fallback_from_model_id");
+  expect(live).toContain("add column if not exists refused boolean not null default false");
+  expect(live).toContain("if not exists");
+  expect(live).not.toMatch(/delete\s+from/i);
+  expect(live).not.toMatch(/update\s+public\.generations/i);
+  const assignments = live.split("\n").filter((line) => /^\s*set\s+/i.test(line));
+  expect(assignments.length).toBeGreaterThan(0);
+  for (const line of assignments) {
+    expect(line).toMatch(/fallback_quality_tier/);
+    expect(line).not.toMatch(/max_cost_usd|max_image_usd|model_id|note|request_api/);
+  }
+
+  const standard = live.slice(live.indexOf("set fallback_quality_tier = 'best'"), live.indexOf("set fallback_quality_tier = 'standard'"));
+  expect(standard).toContain("quality_tier = 'standard'");
+  expect(standard).toContain("microsoft/mai-image-2.7");
+  const best = live.slice(live.indexOf("set fallback_quality_tier = 'standard'"), live.indexOf("set fallback_quality_tier = null"));
+  expect(best).toContain("quality_tier = 'best'");
+  expect(best).toContain("openai/gpt-image-2.6-sunburst");
+  const draft = live.slice(live.indexOf("set fallback_quality_tier = null"));
+  expect(draft).toContain("quality_tier = 'draft'");
+  expect(draft).toContain("black-forest-labs/flux-3-1-image");
+  expect(live).toContain("fallback_quality_tier <> quality_tier");
+});

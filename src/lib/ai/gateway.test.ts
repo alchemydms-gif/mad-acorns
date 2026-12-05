@@ -30,6 +30,14 @@ type ModelRow = {
   image_resolution?: string | null;
   image_quality?: string | null;
   image_aspect_ratio?: string | null;
+  fallback_quality_tier?: string | null;
+};
+
+type ScriptedResponse = {
+  status?: number;
+  body?: unknown;
+  raw?: string;
+  fetchError?: Error;
 };
 
 // "Say hello" is 9 characters. At $1/M and 100 output tokens the worst case is $0.000109.
@@ -67,7 +75,9 @@ function chain(result: { data: unknown; error: { message: string; code?: string 
 
 function setup(options: {
   model?: ModelRow | null;
+  models?: ModelRow[];
   spend?: { monthly_spend_cap_usd: string; spend_usd: string } | null;
+  spendSequence?: ({ monthly_spend_cap_usd: string; spend_usd: string } | null)[];
   spendError?: string;
   insertError?: string;
   insertOutcomes?: { error?: string; code?: string; id?: string }[];
@@ -76,34 +86,83 @@ function setup(options: {
   body?: unknown;
   raw?: string;
   fetchError?: Error;
+  responses?: ScriptedResponse[];
 } = {}) {
   const inserted: Record<string, unknown>[] = [];
   const requests: { url: string; init?: RequestInit }[] = [];
+  const spendReads: ({ monthly_spend_cap_usd: string; spend_usd: string } | null)[] = [];
+  let responseIndex = 0;
   const fetchImpl = (async (url: string, init?: RequestInit) => {
     requests.push({ url: String(url), init });
-    if (options.fetchError) throw options.fetchError;
-    if (options.raw !== undefined) return new Response(options.raw, { status: options.status ?? 200 });
-    return Response.json(options.body ?? successBody, { status: options.status ?? 200 });
+    const scripted = options.responses?.[responseIndex];
+    if (options.responses) responseIndex += 1;
+    const chosen: ScriptedResponse = scripted ?? {
+      status: options.status,
+      body: options.body,
+      raw: options.raw,
+      fetchError: options.fetchError,
+    };
+    if (options.responses && !scripted) {
+      return Response.json({ error: { message: "unexpected extra OpenRouter call" } }, { status: 500 });
+    }
+    if (chosen.fetchError) throw chosen.fetchError;
+    if (chosen.raw !== undefined) return new Response(chosen.raw, { status: chosen.status ?? 200 });
+    return Response.json(chosen.body ?? successBody, { status: chosen.status ?? 200 });
   }) as typeof fetch;
+
+  const catalog = options.models ?? (options.model === undefined ? [draft] : options.model ? [options.model] : []);
+  const spendRows = options.spendSequence ?? [
+    options.spend === undefined ? { monthly_spend_cap_usd: "0.300000", spend_usd: "0.100000" } : options.spend,
+  ];
+  let spendIndex = 0;
 
   const supabase = {
     from(table: string) {
       if (table === "model_configs") {
-        return {
-          select: () =>
-            chain({
-              data: options.model === undefined ? draft : options.model,
-              error: null,
-            }),
+        const filters: Record<string, string | boolean> = {};
+        const filter = {
+          eq(column: string, value: string | boolean) {
+            filters[column] = value;
+            return filter;
+          },
+          maybeSingle() {
+            const match =
+              catalog.find(
+                (row) =>
+                  row.asset_type === filters.asset_type &&
+                  row.quality_tier === filters.quality_tier &&
+                  row.enabled === true,
+              ) ?? null;
+            return Promise.resolve({ data: match, error: null });
+          },
+          single() {
+            return this.maybeSingle();
+          },
         };
+        return { select: () => filter };
       }
       if (table === "workspace_monthly_spend") {
         return {
-          select: () =>
-            chain({
-              data: options.spend === undefined ? { monthly_spend_cap_usd: "0.300000", spend_usd: "0.100000" } : options.spend,
-              error: options.spendError ? { message: options.spendError } : null,
-            }),
+          select: () => {
+            const filter = {
+              eq() {
+                return filter;
+              },
+              maybeSingle() {
+                const row = spendRows[Math.min(spendIndex, spendRows.length - 1)] ?? null;
+                spendIndex += 1;
+                spendReads.push(row);
+                return Promise.resolve({
+                  data: row,
+                  error: options.spendError ? { message: options.spendError } : null,
+                });
+              },
+              single() {
+                return this.maybeSingle();
+              },
+            };
+            return filter;
+          },
         };
       }
       if (table === "generations") {
@@ -131,6 +190,7 @@ function setup(options: {
     deps: { supabase, fetchImpl, apiKey: options.apiKey === undefined ? KEY : options.apiKey },
     inserted,
     requests,
+    spendReads,
   };
 }
 
@@ -447,6 +507,7 @@ function maiRow(overrides: Partial<ModelRow> = {}): ModelRow {
     image_resolution: null,
     image_quality: null,
     image_aspect_ratio: "1:1",
+    fallback_quality_tier: "best",
     ...overrides,
   });
 }
@@ -463,6 +524,7 @@ function gptImageRow(overrides: Partial<ModelRow> = {}): ModelRow {
     image_resolution: null,
     image_quality: "high",
     image_aspect_ratio: null,
+    fallback_quality_tier: "standard",
     ...overrides,
   });
 }
@@ -898,4 +960,410 @@ test("only the gateway calls OpenRouter", () => {
   };
   walk(src);
   expect(offenders).toEqual([]);
+});
+
+const moderationMetadata = {
+  reasons: ["violence"],
+  flagged_input: "FLAGGED-SNIPPET",
+  provider_name: "Microsoft",
+  model_slug: "microsoft/mai-image-2.7",
+  error_type: "content_policy_violation",
+};
+
+function refusalBody(extra: Record<string, unknown> = {}, cost?: number) {
+  return {
+    error: {
+      code: 403,
+      message: "Content policy violation",
+      metadata: moderationMetadata,
+    },
+    ...(cost === undefined ? {} : { usage: { prompt_tokens: 4, completion_tokens: 0, cost } }),
+    ...extra,
+  };
+}
+
+const fallbackImage = {
+  data: [{ url: "https://example.test/generated/fallback.png", media_type: "image/png" }],
+  usage: { prompt_tokens: 6, completion_tokens: 0, cost: 0.0412 },
+};
+
+const imagePair = [maiRow(), gptImageRow()];
+
+function requestBody(index: { init?: RequestInit } | undefined): Record<string, unknown> {
+  return JSON.parse(String(index?.init?.body)) as Record<string, unknown>;
+}
+
+function warnedLines(spies: ReturnType<typeof consoleSpies>): string[] {
+  return (
+    spies
+      .find((spy) => spy.mock.calls.some((call) => String(call[0]).includes("generation_moderation_refused")))
+      ?.mock.calls.map((call) => call.map(String).join(" "))
+      .filter((line) => line.includes("generation_moderation_refused")) ?? []
+  );
+}
+
+test("a moderation refusal retries once on the fallback model and says who made the image", async () => {
+  const spies = consoleSpies();
+  try {
+    const { deps, requests, inserted } = setup({
+      models: imagePair,
+      spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+      responses: [{ status: 403, body: refusalBody({}, 0.02) }, { body: fallbackImage }],
+    });
+    const result = await generate(
+      { ...request, assetType: "image", qualityTier: "standard", prompt: "a red maple leaf" },
+      deps,
+    );
+    expect(requests).toHaveLength(2);
+    expect(requests[0]?.url).toBe("https://openrouter.ai/api/v1/images");
+    expect(requests[1]?.url).toBe("https://openrouter.ai/api/v1/images");
+    expect(requestBody(requests[0])).toMatchObject({ model: "microsoft/mai-image-2.7", aspect_ratio: "1:1" });
+    expect(requestBody(requests[0]).quality).toBeUndefined();
+    expect(requestBody(requests[1])).toEqual({
+      model: "openai/gpt-image-2.6-sunburst",
+      prompt: "a red maple leaf",
+      n: 1,
+      response_format: "url",
+      quality: "high",
+    });
+    expect(result).toMatchObject({
+      modelId: "openai/gpt-image-2.6-sunburst",
+      costUsd: 0.0412,
+      imageCount: 1,
+      fallbackFromModelId: "microsoft/mai-image-2.7",
+      fallbackNote: "Made by openai/gpt-image-2.6-sunburst because microsoft/mai-image-2.7 declined this prompt.",
+    });
+    expect(result.warning).toMatch(/reported a charge of \$0\.02/);
+    expect(result.warning).toMatch(/That cost was logged/);
+    expect(inserted).toHaveLength(2);
+    expect(inserted[0]).toMatchObject({
+      model_id: "microsoft/mai-image-2.7",
+      cost_usd: 0.02,
+      image_count: 0,
+      refused: true,
+      prompt: "a red maple leaf",
+    });
+    expect(inserted[0]?.fallback_from_model_id).toBeUndefined();
+    expect(inserted[1]).toMatchObject({
+      model_id: "openai/gpt-image-2.6-sunburst",
+      cost_usd: 0.0412,
+      image_count: 1,
+      fallback_from_model_id: "microsoft/mai-image-2.7",
+      prompt: "a red maple leaf",
+    });
+    expect(inserted[1]?.refused).toBeUndefined();
+    const stored = JSON.stringify(inserted);
+    expect(stored).not.toContain("FLAGGED-SNIPPET");
+    expect(stored).not.toContain("fallback.png");
+    expect(stored).not.toContain("iVBORw0KGgo");
+    expect(warnedLines(spies)).toHaveLength(0);
+  } finally {
+    spies.forEach((spy) => spy.mockRestore());
+  }
+});
+
+test("an uncharged moderation refusal is not written to the ledger, and the fallback cost is", async () => {
+  const spies = consoleSpies();
+  try {
+    const bytes = "iVBORw0KGgoREFUSAL";
+    const { deps, requests, inserted } = setup({
+      models: imagePair,
+      spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+      responses: [
+        {
+          status: 403,
+          body: {
+            error: {
+              code: 403,
+              message: `Content policy violation ${KEY}`,
+              metadata: moderationMetadata,
+            },
+            data: [{ b64_json: bytes, url: "https://example.test/secret.png" }],
+            usage: { cost: 0 },
+          },
+        },
+        { body: fallbackImage },
+      ],
+    });
+    const result = await generate(
+      { ...request, assetType: "image", qualityTier: "standard", prompt: "a red maple leaf" },
+      deps,
+    );
+    expect(requests).toHaveLength(2);
+    expect(inserted).toHaveLength(1);
+    expect(inserted[0]).toMatchObject({
+      model_id: "openai/gpt-image-2.6-sunburst",
+      cost_usd: 0.0412,
+      fallback_from_model_id: "microsoft/mai-image-2.7",
+    });
+    expect(result.fallbackNote).toBe(
+      "Made by openai/gpt-image-2.6-sunburst because microsoft/mai-image-2.7 declined this prompt.",
+    );
+    expect(result.warning).toBeUndefined();
+    const lines = warnedLines(spies);
+    expect(lines).toHaveLength(1);
+    const logged = JSON.parse(String(lines[0]).slice(String(lines[0]).indexOf("{")));
+    expect(logged).toMatchObject({
+      event: "generation_moderation_refused",
+      modelId: "microsoft/mai-image-2.7",
+      charged: false,
+      costUsd: 0,
+      prompt: "a red maple leaf",
+    });
+    const visible = `${JSON.stringify(inserted)} ${JSON.stringify(logged)} ${JSON.stringify(result)}`;
+    expect(visible).not.toContain(bytes);
+    expect(visible).not.toContain("FLAGGED-SNIPPET");
+    expect(visible).not.toContain("secret.png");
+    expect(visible).not.toContain(KEY);
+  } finally {
+    spies.forEach((spy) => spy.mockRestore());
+  }
+});
+
+test("best falls back to MAI at 1:1, and a second refusal does not try a third model", async () => {
+  const spies = consoleSpies();
+  try {
+    const succeeded = setup({
+      models: imagePair,
+      spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+      responses: [{ status: 403, body: refusalBody() }, { body: fallbackImage }],
+    });
+    const made = await generate(
+      { ...request, assetType: "image", qualityTier: "best", prompt: "a red maple leaf" },
+      succeeded.deps,
+    );
+    expect(succeeded.requests).toHaveLength(2);
+    expect(requestBody(succeeded.requests[0])).toMatchObject({
+      model: "openai/gpt-image-2.6-sunburst",
+      quality: "high",
+    });
+    expect(requestBody(succeeded.requests[0]).aspect_ratio).toBeUndefined();
+    expect(requestBody(succeeded.requests[1])).toEqual({
+      model: "microsoft/mai-image-2.7",
+      prompt: "a red maple leaf",
+      n: 1,
+      response_format: "url",
+      aspect_ratio: "1:1",
+    });
+    expect(made.modelId).toBe("microsoft/mai-image-2.7");
+    expect(made.fallbackNote).toBe(
+      "Made by microsoft/mai-image-2.7 because openai/gpt-image-2.6-sunburst declined this prompt.",
+    );
+
+    const both = setup({
+      models: imagePair,
+      spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+      responses: [{ status: 403, body: refusalBody() }, { status: 403, body: refusalBody() }],
+    });
+    const error = await generate(
+      { ...request, assetType: "image", qualityTier: "best", prompt: "a red maple leaf" },
+      both.deps,
+    ).then(
+      () => null,
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(GatewayError);
+    expect((error as Error).message).toBe(
+      "openai/gpt-image-2.6-sunburst declined this prompt, and microsoft/mai-image-2.7 declined it too. No image was made.",
+    );
+    expect(both.requests).toHaveLength(2);
+    expect(both.inserted).toHaveLength(0);
+    expect(warnedLines(spies)).toHaveLength(3);
+  } finally {
+    spies.forEach((spy) => spy.mockRestore());
+  }
+});
+
+test("draft has no moderation fallback", async () => {
+  const spies = consoleSpies();
+  try {
+    const { deps, requests, inserted } = setup({
+      model: imageApiRow(),
+      spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+      responses: [{ status: 403, body: refusalBody() }, { body: fallbackImage }],
+    });
+    await expect(generate({ ...request, assetType: "image", prompt: "a red maple leaf" }, deps)).rejects.toThrow(
+      "black-forest-labs/flux-3-1-image declined this prompt. No image was made.",
+    );
+    expect(requests).toHaveLength(1);
+    expect(inserted).toHaveLength(0);
+    expect(warnedLines(spies)).toHaveLength(1);
+  } finally {
+    spies.forEach((spy) => spy.mockRestore());
+  }
+});
+
+test("only a moderation refusal triggers the one retry", async () => {
+  const cases: { status?: number; body?: unknown; fetchError?: Error; raw?: string }[] = [
+    { status: 400, body: { error: { code: 400, message: "resolution is not supported" } } },
+    { status: 400, body: { error: { code: 400, message: "Your request was rejected by the safety system." } } },
+    { status: 401, body: { error: { message: `bad key ${KEY}` } } },
+    { status: 429, body: { error: { message: "rate limit", metadata: moderationMetadata } } },
+    {
+      status: 502,
+      body: { error: { message: "overloaded", metadata: moderationMetadata }, usage: { cost: 9 } },
+    },
+    {
+      status: 403,
+      body: {
+        error: {
+          code: 403,
+          message: "Budget limit exceeded (weekly limit).",
+          metadata: { limit_source: "openrouter_key_limit", spend_usd: 50, limit_usd: 50 },
+        },
+      },
+    },
+    {
+      status: 403,
+      body: {
+        error: {
+          code: 403,
+          message: "Request blocked: prompt injection patterns detected",
+          metadata: { patterns: ["ignore all previous instructions"] },
+        },
+      },
+    },
+    { status: 200, body: { data: [], usage: { prompt_tokens: 1, completion_tokens: 0, cost: 0.01 } } },
+    { fetchError: new Error("socket hang up") },
+    { status: 200, raw: "not json" },
+  ];
+  for (const scripted of cases) {
+    const { deps, requests, inserted } = setup({
+      models: imagePair,
+      spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+      responses: [scripted, { body: fallbackImage }],
+    });
+    const error = await generate(
+      { ...request, assetType: "image", qualityTier: "standard", prompt: "a red maple leaf" },
+      deps,
+    ).then(
+      () => null,
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(GatewayError);
+    expect(error).not.toBeInstanceOf(SpendCapError);
+    expect(requests).toHaveLength(1);
+    expect(inserted).toHaveLength(0);
+    expect(String(error)).not.toContain(KEY);
+  }
+});
+
+test("provider moderation codes and a 200 with no image still fall back once", async () => {
+  const bodies = [
+    { status: 400, body: { error: { code: 400, message: "bad", metadata: { provider_code: "moderation_blocked" } } } },
+    { status: 400, body: { error: { code: "content_safety_violation", message: "Blocked by content moderation" } } },
+    {
+      status: 403,
+      body: { error: { code: 403, message: "refused", metadata: { error_type: "refusal", provider_name: "OpenAI" } } },
+    },
+    {
+      status: 200,
+      body: {
+        data: [],
+        usage: { cost: 0 },
+        status: "Request Moderated",
+        details: { "Moderation Reasons": ["Violence"] },
+      },
+    },
+    {
+      status: 200,
+      body: {
+        data: [{ url: "  " }],
+        usage: { cost: 0 },
+        error: { message: "Your request was rejected by the safety system." },
+      },
+    },
+  ];
+  for (const scripted of bodies) {
+    const { deps, requests, inserted } = setup({
+      models: imagePair,
+      spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+      responses: [scripted, { body: fallbackImage }],
+    });
+    const result = await generate(
+      { ...request, assetType: "image", qualityTier: "standard", prompt: "a red maple leaf" },
+      deps,
+    );
+    expect(requests).toHaveLength(2);
+    expect(requestBody(requests[1])?.model).toBe("openai/gpt-image-2.6-sunburst");
+    expect(result.fallbackFromModelId).toBe("microsoft/mai-image-2.7");
+    expect(inserted.some((row) => row.refused === true)).toBe(false);
+  }
+});
+
+test("the fallback is blocked by its own ceiling or by a fresh spend check, with no second call", async () => {
+  const ceiling = setup({
+    models: [maiRow(), gptImageRow({ max_cost_usd: "0.010000" })],
+    spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+    responses: [{ status: 403, body: refusalBody() }, { body: fallbackImage }],
+  });
+  const ceilingError = await generate(
+    { ...request, assetType: "image", qualityTier: "standard", prompt: "a red maple leaf" },
+    ceiling.deps,
+  ).then(
+    () => null,
+    (caught: unknown) => caught,
+  );
+  expect(ceilingError).toBeInstanceOf(CostCeilingError);
+  expect((ceilingError as Error).message).toMatch(/\$0\.15/);
+  expect((ceilingError as Error).message).toMatch(/\$0\.01/);
+  expect(ceiling.requests).toHaveLength(1);
+  expect(ceiling.inserted).toHaveLength(0);
+
+  const capped = setup({
+    models: imagePair,
+    spend: { monthly_spend_cap_usd: "0.100000", spend_usd: "0" },
+    responses: [{ status: 403, body: refusalBody() }, { body: fallbackImage }],
+  });
+  const capError = await generate(
+    { ...request, assetType: "image", qualityTier: "standard", prompt: "a red maple leaf" },
+    capped.deps,
+  ).then(
+    () => null,
+    (caught: unknown) => caught,
+  );
+  expect(capError).toBeInstanceOf(SpendCapError);
+  expect(String(capError)).toMatch(/\$0\.15/);
+  expect(capped.requests).toHaveLength(1);
+  expect(capped.inserted).toHaveLength(0);
+  expect(capped.spendReads).toHaveLength(2);
+
+  const reread = setup({
+    models: imagePair,
+    spendSequence: [
+      { monthly_spend_cap_usd: "1.000000", spend_usd: "0" },
+      { monthly_spend_cap_usd: "1.000000", spend_usd: "0.900000" },
+    ],
+    responses: [{ status: 403, body: refusalBody({}, 0.02) }, { body: fallbackImage }],
+  });
+  const blocked = await generate(
+    { ...request, assetType: "image", qualityTier: "standard", prompt: "a red maple leaf" },
+    reread.deps,
+  ).then(
+    () => null,
+    (caught: unknown) => caught,
+  );
+  expect(blocked).toBeInstanceOf(SpendCapError);
+  expect(reread.requests).toHaveLength(1);
+  expect(reread.spendReads).toHaveLength(2);
+  expect(reread.inserted).toHaveLength(1);
+  expect(reread.inserted[0]).toMatchObject({ model_id: "microsoft/mai-image-2.7", cost_usd: 0.02, refused: true });
+});
+
+test("a fallback that fails for a non-moderation reason is not tried again", async () => {
+  const { deps, requests, inserted } = setup({
+    models: imagePair,
+    spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+    responses: [
+      { status: 403, body: refusalBody() },
+      { status: 502, body: { error: { message: "overloaded" }, usage: { cost: 4 } } },
+      { body: fallbackImage },
+    ],
+  });
+  await expect(
+    generate({ ...request, assetType: "image", qualityTier: "standard", prompt: "a red maple leaf" }, deps),
+  ).rejects.toThrow(/overloaded/);
+  expect(requests).toHaveLength(2);
+  expect(requestBody(requests[1])?.model).toBe("openai/gpt-image-2.6-sunburst");
+  expect(inserted).toHaveLength(0);
 });

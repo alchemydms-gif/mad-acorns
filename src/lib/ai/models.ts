@@ -24,6 +24,9 @@ export type ModelChoice = {
   imageResolution: string | null;
   imageQuality: string | null;
   imageAspectRatio: string | null;
+  // Another tier to try once when this image model declines a prompt for content moderation.
+  // Null means there is no fallback. The gateway never follows that row's own fallback.
+  fallbackQualityTier: QualityTier | null;
 };
 
 export class ModelConfigError extends Error {
@@ -47,6 +50,7 @@ type ModelConfigRow = {
   image_resolution?: string | null;
   image_quality?: string | null;
   image_aspect_ratio?: string | null;
+  fallback_quality_tier?: string | null;
 };
 
 const columns =
@@ -54,6 +58,7 @@ const columns =
 
 const columnsWithCall = `${columns}, request_api, image_resolution, image_quality`;
 const columnsWithAspect = `${columnsWithCall}, image_aspect_ratio`;
+const columnsWithFallback = `${columnsWithAspect}, fallback_quality_tier`;
 
 function isListed(value: string, allowed: readonly string[]): boolean {
   return allowed.includes(value);
@@ -92,6 +97,10 @@ function missingAspectColumn(error: QueryError): boolean {
   return /image_aspect_ratio/.test(error.message ?? "");
 }
 
+function missingFallbackColumn(error: QueryError): boolean {
+  return /fallback_quality_tier/.test(error.message ?? "");
+}
+
 function requestApiOf(value: unknown): RequestApi {
   if (value === undefined || value === null || value === "") return "chat";
   if (value === "chat" || value === "images") return value;
@@ -105,6 +114,21 @@ function imageSetting(value: unknown): string | null {
   }
   const trimmed = value.trim();
   return trimmed ? trimmed : null;
+}
+
+function isQualityTier(value: string): value is QualityTier {
+  return isListed(value, QUALITY_TIERS);
+}
+
+function fallbackTierOf(value: unknown, qualityTier: QualityTier): QualityTier | null {
+  if (value === undefined || value === null || value === "") return null;
+  if (typeof value !== "string" || !isQualityTier(value)) {
+    throw new ModelConfigError("Enabled model has an invalid fallback tier.");
+  }
+  if (value === qualityTier) {
+    throw new ModelConfigError("Enabled model cannot fall back to its own tier.");
+  }
+  return value;
 }
 
 export async function getModel(
@@ -128,7 +152,10 @@ export async function getModel(
       .eq("enabled", true)
       .maybeSingle();
 
-  let { data, error } = await lookup(columnsWithAspect);
+  let { data, error } = await lookup(columnsWithFallback);
+  if (error && missingFallbackColumn(error)) {
+    ({ data, error } = await lookup(columnsWithAspect));
+  }
   if (error && missingAspectColumn(error) && !missingCallColumn(error)) {
     ({ data, error } = await lookup(columnsWithCall));
   }
@@ -186,5 +213,6 @@ export async function getModel(
     imageResolution: imageSetting(row.image_resolution),
     imageQuality: imageSetting(row.image_quality),
     imageAspectRatio: imageSetting(row.image_aspect_ratio),
+    fallbackQualityTier: fallbackTierOf(row.fallback_quality_tier, qualityTier),
   };
 }
