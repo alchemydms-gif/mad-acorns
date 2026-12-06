@@ -37,6 +37,7 @@ type ScriptedResponse = {
   status?: number;
   body?: unknown;
   raw?: string;
+  headers?: HeadersInit;
   fetchError?: Error;
 };
 
@@ -85,6 +86,7 @@ function setup(options: {
   status?: number;
   body?: unknown;
   raw?: string;
+  headers?: HeadersInit;
   fetchError?: Error;
   responses?: ScriptedResponse[];
 } = {}) {
@@ -100,14 +102,15 @@ function setup(options: {
       status: options.status,
       body: options.body,
       raw: options.raw,
+      headers: options.headers,
       fetchError: options.fetchError,
     };
     if (options.responses && !scripted) {
       return Response.json({ error: { message: "unexpected extra OpenRouter call" } }, { status: 500 });
     }
     if (chosen.fetchError) throw chosen.fetchError;
-    if (chosen.raw !== undefined) return new Response(chosen.raw, { status: chosen.status ?? 200 });
-    return Response.json(chosen.body ?? successBody, { status: chosen.status ?? 200 });
+    if (chosen.raw !== undefined) return new Response(chosen.raw, { status: chosen.status ?? 200, headers: chosen.headers });
+    return Response.json(chosen.body ?? successBody, { status: chosen.status ?? 200, headers: chosen.headers });
   }) as typeof fetch;
 
   const catalog = options.models ?? (options.model === undefined ? [draft] : options.model ? [options.model] : []);
@@ -312,6 +315,69 @@ const imageApiBody = {
   data: [{ url: imageUrl, media_type: "image/png" }],
   usage: { prompt_tokens: 4, completion_tokens: 0, cost: 0.0075 },
 };
+
+test("an Image API reply stores X-Generation-Id when the body has no id", async () => {
+  const imageId = "gen-img-1796594944-AbCdEf0123";
+  const info = vi.spyOn(console, "info").mockImplementation(() => {});
+  try {
+    const saved = setup({
+      model: imageApiRow(),
+      spend: { monthly_spend_cap_usd: "1", spend_usd: "0" },
+      responses: [
+        {
+          headers: { "X-Generation-Id": imageId, Authorization: `Bearer ${KEY}` },
+          body: {
+            created: 1748372400,
+            data: [{ url: imageUrl, media_type: "image/png", b64_json: "iVBORw0KGgoSECRET" }],
+            usage: { prompt_tokens: 0, completion_tokens: 4175, cost: 0.0412 },
+          },
+        },
+      ],
+    });
+    const result = await generate({ ...request, assetType: "image", prompt: "a red maple leaf" }, saved.deps);
+    expect(saved.requests).toHaveLength(1);
+    expect(result.providerGenerationId).toBe(imageId);
+    expect(result.costIsActual).toBe(true);
+    expect(saved.inserted[0]).toMatchObject({
+      provider_generation_id: imageId,
+      cost_usd: 0.0412,
+      cost_is_actual: true,
+    });
+
+    const shape = info.mock.calls.map((call) => String(call[0])).filter((line) => line.includes("image_api_reply_shape"));
+    expect(shape).toHaveLength(1);
+    const logged = JSON.parse(shape[0]?.slice(shape[0].indexOf("{")) ?? "{}") as { bodyKeys: string[]; headerNames: string[] };
+    expect(logged.bodyKeys).toEqual(["created", "data", "usage"]);
+    expect(logged.headerNames).toContain("x-generation-id");
+    expect(logged.headerNames).toContain("authorization");
+    expect(shape[0]).not.toContain(imageId);
+    expect(shape[0]).not.toContain(imageUrl);
+    expect(shape[0]).not.toContain("iVBORw0KGgo");
+    expect(shape[0]).not.toContain(KEY);
+
+    const missing = setup({
+      model: imageApiRow(),
+      spend: { monthly_spend_cap_usd: "1", spend_usd: "0" },
+      responses: [
+        {
+          headers: { "x-generation-id": imageId },
+          body: { created: 1748372400, data: [{ url: imageUrl }] },
+        },
+        { body: { data: { total_cost: 0.0412, tokens_prompt: 0, tokens_completion: 4175 } } },
+      ],
+    });
+    const lookedUp = await generate({ ...request, assetType: "image", prompt: "a red maple leaf" }, missing.deps);
+    expect(String(missing.requests[1]?.url)).toBe(`https://openrouter.ai/api/v1/generation?id=${imageId}`);
+    expect(lookedUp.providerGenerationId).toBe(imageId);
+    expect(lookedUp.costUsd).toBe(0.0412);
+    expect(lookedUp.costIsActual).toBe(true);
+    expect(missing.inserted[0]).toMatchObject({ provider_generation_id: imageId, cost_is_actual: true, cost_usd: 0.0412 });
+    const again = info.mock.calls.map((call) => String(call[0])).filter((line) => line.includes("image_api_reply_shape"));
+    expect(again).toHaveLength(1);
+  } finally {
+    info.mockRestore();
+  }
+});
 
 test("an Image API row sends one image at the row's size and quality and logs the cost", async () => {
   const { deps, requests, inserted } = setup({
@@ -1141,6 +1207,39 @@ function outcomeLines(spies: ReturnType<typeof consoleSpies>): string[] {
 function outcomePayload(line: string): Record<string, unknown> {
   return JSON.parse(line.slice(line.indexOf("{"))) as Record<string, unknown>;
 }
+
+test("a moderation fallback stores each picture's X-Generation-Id", async () => {
+  const refusedId = "gen-img-1796594944-Refused0001";
+  const madeId = "gen-img-1796594944-Made0000001";
+  const { deps, requests, inserted } = setup({
+    models: imagePair,
+    spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+    responses: [
+      { status: 403, headers: { "X-Generation-Id": refusedId }, body: refusalBody({}, 0.02) },
+      { headers: { "X-Generation-Id": madeId }, body: fallbackImage },
+    ],
+  });
+  const result = await generate(
+    { ...request, assetType: "image", qualityTier: "standard", prompt: "a red maple leaf" },
+    deps,
+  );
+  expect(requests).toHaveLength(2);
+  expect(inserted[0]).toMatchObject({
+    provider_generation_id: refusedId,
+    cost_usd: 0.02,
+    refused: true,
+    model_id: "microsoft/mai-image-2.7",
+  });
+  expect(inserted[1]).toMatchObject({
+    provider_generation_id: madeId,
+    cost_usd: 0.0412,
+    fallback_from_model_id: "microsoft/mai-image-2.7",
+    model_id: "openai/gpt-image-2.6-sunburst",
+  });
+  expect(result.providerGenerationId).toBe(madeId);
+  expect(result.chargedRefusal?.providerGenerationId).toBe(refusedId);
+  expect(JSON.stringify(inserted)).not.toContain(KEY);
+});
 
 test("a charged moderation refusal and the fallback each store the OpenRouter id", async () => {
   const { deps, requests, inserted } = setup({
