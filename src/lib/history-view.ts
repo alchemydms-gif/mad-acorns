@@ -19,6 +19,11 @@ export const MODEL_MISSING = "Model not saved";
 export const COST_MISSING = "Not saved";
 export const COST_UNLOGGED = "Not in the log";
 export const COST_PARTIAL = "One call on this post is not in the generation log.";
+export const COST_ESTIMATE =
+  "OpenRouter did not report a cost. This line is the reserved estimate, not the dashboard charge.";
+export const COST_TOTAL_ESTIMATE = "This total includes an estimate, so it is not an exact match to the dashboard.";
+export const COST_NO_ID = "No OpenRouter id was saved with this call.";
+export const COST_OLDER = "Calls saved before this update have no OpenRouter id. The amount is what was logged then.";
 
 export type HistoryStatus = "ready" | "partial";
 export type HistoryFilterStatus = "all" | HistoryStatus;
@@ -82,6 +87,10 @@ export type HistoryPrompt = {
   modelLine: string;
   prompt: string;
   costLabel: string;
+  timeLabel: string;
+  providerLine: string;
+  ceilingLine: string;
+  chargeNote: string;
 };
 
 export type HistoryCaption = {
@@ -128,6 +137,7 @@ export type HistoryEntry = {
   handleLine: string;
   costUsd: number;
   costLabel: string;
+  costExactLabel: string;
   costNote: string;
   modelLine: string;
   promptCount: number;
@@ -200,6 +210,28 @@ export function historyDateLabel(iso: string): string {
   }).format(date);
 }
 
+export function historyTimeLabel(iso: string): string {
+  const date = new Date(iso);
+  if (!iso || Number.isNaN(date.getTime())) return "Time not saved";
+  return new Intl.DateTimeFormat("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: "UTC",
+    timeZoneName: "short",
+  }).format(date);
+}
+
+export function formatUsdExact(amount: number): string {
+  if (!Number.isFinite(amount) || amount < 0) return "$0.00";
+  const fixed = (Math.round(amount * 1_000_000) / 1_000_000).toFixed(6);
+  const trimmed = fixed.replace(/(\.\d*?[1-9])0+$/, "$1").replace(/\.0+$/, "");
+  const [whole, fraction = ""] = trimmed.split(".");
+  return `$${whole}.${(fraction + "00").slice(0, Math.max(2, fraction.length))}`;
+}
+
 function handleLabel(name: string, platform: string): string {
   return `${name} · ${platform}`;
 }
@@ -211,16 +243,39 @@ function modelLineFor(modelId: string, fallbackFromModelId: string): string {
 }
 
 function costLabelFor(call: HistoryCall): string {
-  return call.logged ? formatUsd(call.costUsd) : COST_UNLOGGED;
+  if (!call.logged) return COST_UNLOGGED;
+  const amount = formatUsdExact(call.costUsd);
+  return call.costIsActual === false ? `${amount} estimate` : amount;
+}
+
+function chargeNoteFor(call: HistoryCall): string {
+  if (!call.logged) return "";
+  if (call.costIsActual === false) return COST_ESTIMATE;
+  if (!call.providerGenerationId) return COST_NO_ID;
+  return "";
 }
 
 function promptsFrom(base: string, calls: readonly HistoryCall[]): HistoryPrompt[] {
-  return calls.map((call, index) => ({
-    label: calls.length > 1 ? `${base}, ${index === 0 ? "first try" : "retry"}` : base,
-    modelLine: modelLineFor(call.modelId, call.fallbackFromModelId),
-    prompt: call.prompt,
-    costLabel: costLabelFor(call),
-  }));
+  const tries = calls.filter((call) => !call.refused);
+  let tryIndex = 0;
+  return calls.map((call) => {
+    let label = base;
+    if (call.refused) label = `${base}, declined`;
+    else if (tries.length > 1) {
+      label = `${base}, ${tryIndex === 0 ? "first try" : "retry"}`;
+      tryIndex += 1;
+    }
+    return {
+      label,
+      modelLine: modelLineFor(call.modelId, call.fallbackFromModelId),
+      prompt: call.prompt,
+      costLabel: costLabelFor(call),
+      timeLabel: historyTimeLabel(call.calledAt),
+      providerLine: call.providerGenerationId ? `OpenRouter id ${call.providerGenerationId}` : "No OpenRouter id",
+      ceilingLine: call.ceilingUsd === null ? "" : `Ceiling ${formatUsdExact(call.ceilingUsd)}`,
+      chargeNote: chargeNoteFor(call),
+    };
+  });
 }
 
 function allCalls(draft: HistoryDraftInput): HistoryCall[] {
@@ -320,7 +375,13 @@ function entryOf(draft: HistoryDraftInput): HistoryEntry {
   const costUsd = loggedMicros(calls) / 1_000_000;
   const promptsMissing = calls.length === 0;
   const costLabel = promptsMissing ? COST_MISSING : logged.length === 0 ? COST_UNLOGGED : formatUsd(costUsd);
-  const costNote = !promptsMissing && logged.length > 0 && logged.length < calls.length ? COST_PARTIAL : "";
+  const costExactLabel = promptsMissing ? COST_MISSING : logged.length === 0 ? COST_UNLOGGED : formatUsdExact(costUsd);
+  const costNotes = [
+    !promptsMissing && logged.length > 0 && logged.length < calls.length ? COST_PARTIAL : "",
+    logged.some((call) => call.costIsActual === false) ? COST_TOTAL_ESTIMATE : "",
+    logged.some((call) => call.costIsActual === null) ? COST_OLDER : "",
+  ].filter(Boolean);
+  const costNote = costNotes.join(" ");
   const uniqueCaptionModels = [...new Set(captionModels)];
   const modelParts = [
     uniqueCaptionModels.length > 0 ? `Captions by ${uniqueCaptionModels.join(", ")}` : "",
@@ -372,6 +433,7 @@ function entryOf(draft: HistoryDraftInput): HistoryEntry {
     handleLine: uniqueHandles.map((handle) => handle.label).join(", "),
     costUsd,
     costLabel,
+    costExactLabel,
     costNote,
     modelLine: modelParts.join(", ") || (promptsMissing ? HISTORY_PROMPTS_MISSING : MODEL_MISSING),
     promptCount: calls.filter((call) => call.prompt.trim().length > 0).length,

@@ -154,6 +154,9 @@ beforeAll(async () => {
     output_tokens: 4,
     image_count: 0,
     cost_usd: 0.25,
+    provider_generation_id: "gen-workspaceAcheck001",
+    ceiling_usd: 0.1824,
+    cost_is_actual: true,
   });
   if (generationA.error) throw new Error(generationA.error.message);
 
@@ -168,6 +171,9 @@ beforeAll(async () => {
       output_tokens: 3,
       image_count: 1,
       cost_usd: 1.5,
+      provider_generation_id: "gen-workspaceBcheck001",
+      ceiling_usd: 0.15,
+      cost_is_actual: true,
     })
     .select("id")
     .single();
@@ -234,9 +240,18 @@ test("a member only reads their own workspace, ledger, members, and monthly spen
   expect(workspaces.error).toBeNull();
   expect(workspaces.data?.map((row) => row.id)).toEqual([sessions.workspaceA]);
 
-  const generations = await ownerA.client.from("generations").select("prompt, workspace_id");
+  const generations = await ownerA.client.from("generations").select("prompt, workspace_id, provider_generation_id");
   expect(generations.error).toBeNull();
-  expect(generations.data).toEqual([{ prompt: promptA, workspace_id: sessions.workspaceA }]);
+  expect(generations.data).toEqual([
+    { prompt: promptA, workspace_id: sessions.workspaceA, provider_generation_id: "gen-workspaceAcheck001" },
+  ]);
+
+  const hiddenId = await ownerA.client
+    .from("generations")
+    .select("provider_generation_id")
+    .eq("provider_generation_id", "gen-workspaceBcheck001");
+  expect(hiddenId.error).toBeNull();
+  expect(hiddenId.data).toEqual([]);
 
   const byId = await ownerA.client.from("generations").select("prompt").eq("id", sessions.generationB);
   expect(byId.error).toBeNull();
