@@ -15,6 +15,13 @@
 // and cost_is_actual is false, so the screen does not call it exact.
 // ceiling_usd keeps the model ceiling beside that number. The OpenRouter
 // generation id is stored so a row can be matched to the Activity page.
+// Chat completions put that id in the JSON body's id field. The Image API
+// response body has no id (OpenRouter's image reference lists created, data,
+// expires_at, and usage only). The id is the X-Generation-Id response header,
+// the same header OpenRouter documents for speech (gen-tts-...) and the same
+// shape Activity shows for pictures (gen-img-...). The first Image API reply
+// in a process logs its top-level JSON keys and response header names once.
+// That line has no header values, no image bytes or URLs, and no API key.
 // A charge above the ceiling is still logged.
 // A paid call retries the generations insert. If the new cost columns are not
 // in the database yet, the insert is retried without them so the cap still
@@ -442,11 +449,55 @@ function visibleReply(text: string, collected: CollectedImages): string {
   return "";
 }
 
-function providerGenerationIdOf(payload: unknown): string {
-  const id = asRecord(payload)?.id;
-  if (typeof id !== "string") return "";
-  const trimmed = id.trim();
+function acceptProviderId(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
   return PROVIDER_GENERATION_ID.test(trimmed) ? trimmed : "";
+}
+
+// Header first: that is where Image API calls carry gen-img-.... Then the
+// chat body id, then a generation_id field if a reply uses that name instead.
+function providerGenerationIdOf(payload: unknown, response?: Response): string {
+  if (response) {
+    const fromHeader = acceptProviderId(response.headers.get("x-generation-id"));
+    if (fromHeader) return fromHeader;
+  }
+  const record = asRecord(payload);
+  if (!record) return "";
+  const direct = acceptProviderId(record.id) || acceptProviderId(record.generation_id);
+  if (direct) return direct;
+  const usage = asRecord(record.usage);
+  return acceptProviderId(usage?.generation_id) || acceptProviderId(usage?.id);
+}
+
+let imageReplyShapeLogged = false;
+
+function printableName(value: string): string {
+  return value.toLowerCase().replace(/[^\x20-\x7e]/g, "").slice(0, 80);
+}
+
+// Names only. The callback's value is unused so a header cannot land in the log.
+function responseHeaderNames(response: Response): string[] {
+  const names: string[] = [];
+  response.headers.forEach((_value, name) => {
+    if (names.length >= 40) return;
+    const clean = printableName(name);
+    if (clean && !names.includes(clean)) names.push(clean);
+  });
+  return names.sort();
+}
+
+function logImageReplyShape(response: Response, payload: unknown, apiKey: string): void {
+  if (imageReplyShapeLogged) return;
+  imageReplyShapeLogged = true;
+  const record = asRecord(payload);
+  const bodyKeys = record ? Object.keys(record).slice(0, 40).map(printableName).filter(Boolean) : [];
+  const line = {
+    event: "image_api_reply_shape",
+    bodyKeys,
+    headerNames: responseHeaderNames(response),
+  };
+  console.info(scrub(`image_api_reply_shape ${JSON.stringify(line)}`, apiKey));
 }
 
 function readUsageCost(usage: Usage | null): { costUsd: number | null; inputTokens: number | null; outputTokens: number | null } {
@@ -1121,6 +1172,7 @@ async function attemptModel(model: ModelChoice, ctx: CallContext): Promise<Model
   try {
     payload = await response.json();
   } catch {
+    if (imageApi) logImageReplyShape(response, null, ctx.apiKey);
     const message = `OpenRouter returned ${response.status} with an unreadable body.`;
     logProviderOutcome(
       {
@@ -1136,6 +1188,7 @@ async function attemptModel(model: ModelChoice, ctx: CallContext): Promise<Model
     throw new GatewayError(scrub(message, ctx.apiKey));
   }
 
+  if (imageApi) logImageReplyShape(response, payload, ctx.apiKey);
   const moderation = isModerationRefusal(response.status, payload);
   const refused = imageApi && moderation;
   if (moderation || !response.ok) {
@@ -1154,11 +1207,12 @@ async function attemptModel(model: ModelChoice, ctx: CallContext): Promise<Model
   if (!response.ok && !refused) {
     throw new GatewayError(scrub(providerMessage(payload, response.status), ctx.apiKey));
   }
-  const parsed = refused ? null : imageApi ? parseImageCall(payload) : parseCall(payload, ctx.assetType);
+  const read = refused ? null : imageApi ? parseImageCall(payload) : parseCall(payload, ctx.assetType);
+  const parsed = read ? { ...read, providerGenerationId: providerGenerationIdOf(payload, response) } : null;
   if (!parsed) {
     if (refused) {
       const usage = reportedUsage(payload);
-      const providerGenerationId = providerGenerationIdOf(payload);
+      const providerGenerationId = providerGenerationIdOf(payload, response);
       let costMicros = usage ? toMicros(usage.cost) : null;
       let costIsActual = costMicros !== null;
       if (costMicros === null && providerGenerationId) {
