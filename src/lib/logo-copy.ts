@@ -43,7 +43,18 @@ export const LOGO_WORKSPACE_MESSAGE = "Pick a logo from this workspace.";
 export const LOGO_HARD_TO_SEE =
   "Your logo may be hard to see on this picture. Add a light or dark version on the Handles page.";
 export const LOGO_OVERLAY_FAILED = "The logo couldn't be added. Try again.";
+export const LOGO_PLACE_FAILED = "The logo couldn't be moved. Try again.";
+export const LOGO_PLACE_INVALID = "That placement doesn't fit. Move the logo inside the picture and try again.";
 export const ADD_LOGO_AGAIN = "Add logo again";
+export const MOVE_LOGO = "Move logo";
+export const MOVE_LOGOS = "Move logos";
+export const SAVE_PLACEMENT = "Save placement";
+export const CANCEL_PLACEMENT = "Cancel";
+export const RESET_TO_CORNER = "Reset to corner";
+export const PLACEMENT_HINT =
+  "Drag a logo to move it, or use the corners and the size. Arrow keys nudge the selected logo. Saving redraws it on this picture and does not use a model.";
+export const PLACEMENT_SIZE_LABEL = "Size";
+export const PLACE_IN_CORNER = "Place in a corner";
 export const SAVE_TO_LIBRARY_LABEL = "Save to logo library";
 export const CORNER_TAKEN_MESSAGE = "That corner already has a logo.";
 export const LOGO_LIMIT_MESSAGE = "A picture can have one logo in each corner, up to four.";

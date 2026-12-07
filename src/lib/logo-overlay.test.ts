@@ -11,6 +11,7 @@ import {
   logoBox,
   overlayLogos,
   pickContrastingRole,
+  replacePlacedLogos,
   relativeLuminance,
   withClearCorners,
   type OverlaySource,
@@ -381,4 +382,97 @@ test("logo bytes never reach a model, and edits and alt text are given the clean
   expect(sent.some((request) => request.prompt.includes("Leave the bottom right corner clear"))).toBe(true);
   expect(photosForModel([{ use: "exact" }, { use: "likeness", consent: true }])).toEqual([{ use: "likeness", consent: true }]);
   expect(postPhotoProblem([{ use: "exact" }, { use: "likeness", consent: true }])).toBe("");
+});
+
+async function splitPicture(): Promise<Uint8Array> {
+  const left = await sharp({ create: { width: 100, height: 80, channels: 3, background: { r: 255, g: 255, b: 255 } } })
+    .png()
+    .toBuffer();
+  const right = await sharp({ create: { width: 100, height: 80, channels: 3, background: { r: 8, g: 8, b: 8 } } })
+    .png()
+    .toBuffer();
+  return new Uint8Array(
+    await sharp({ create: { width: 200, height: 80, channels: 3, background: { r: 8, g: 8, b: 8 } } })
+      .composite([
+        { input: left, left: 0, top: 0 },
+        { input: right, left: 100, top: 0 },
+      ])
+      .png()
+      .toBuffer(),
+  );
+}
+
+test("moving a logo redraws that box on the clean picture and picks contrast for the new spot", async () => {
+  const clean = await splitPicture();
+  const white = await logoPng(40, 20, { r: 255, g: 255, b: 255 });
+  const black = await logoPng(40, 20, { r: 0, g: 0, b: 0 });
+  const versions = [
+    { role: "main" as const, bytes: black, filePath: `${workspaceId}/${logoId}/main.png` },
+    { role: "light" as const, bytes: white, filePath: `${workspaceId}/${logoId}/light.png` },
+    { role: "dark" as const, bytes: black, filePath: `${workspaceId}/${logoId}/dark.png` },
+  ];
+  const placement = {
+    source: "library" as const,
+    logoId,
+    photoId: "",
+    name: "Garden mark",
+    role: "main" as const,
+    filePath: versions[0]!.filePath,
+    corner: "bottom-right" as const,
+    sizePercent: 12,
+    marginPercent: 3,
+    x: 0.85,
+    y: 0.7,
+    width: 0.12,
+    height: 0.15,
+    lowContrast: false,
+  };
+  const onDark = await replacePlacedLogos({
+    clean,
+    contentType: "image/png",
+    items: [{ placement, versions, x: 0.62, y: 0.2, width: 0.2 }],
+  });
+  expect(onDark.ok).toBe(true);
+  if (!onDark.ok) return;
+  expect(onDark.placements[0]?.role).toBe("light");
+  expect(onDark.placements[0]?.corner).toBe("bottom-right");
+  expect(onDark.placements[0]?.lowContrast).toBe(false);
+  expect(onDark.placements[0]?.x).toBeGreaterThan(0.5);
+  const drawn = await sharp(onDark.finished).raw().toBuffer({ resolveWithObject: true });
+  const at = (x: number, y: number) => {
+    const index = (y * drawn.info.width + x) * drawn.info.channels;
+    return drawn.data[index] ?? 0;
+  };
+  const logoX = Math.round((onDark.placements[0]?.x ?? 0) * drawn.info.width) + 2;
+  const logoY = Math.round((onDark.placements[0]?.y ?? 0) * drawn.info.height) + 2;
+  expect(at(logoX, logoY)).toBeGreaterThan(200);
+  expect(at(10, 10)).toBeGreaterThan(240);
+  expect(at(190, 70)).toBeLessThan(30);
+  const onLight = await replacePlacedLogos({
+    clean,
+    contentType: "image/png",
+    items: [{ placement, versions, x: 0.05, y: 0.2, width: 0.2 }],
+  });
+  expect(onLight.ok).toBe(true);
+  if (!onLight.ok) return;
+  expect(onLight.placements[0]?.role).not.toBe("light");
+  expect(onLight.placements[0]?.lowContrast).toBe(false);
+  const only = await replacePlacedLogos({
+    clean,
+    contentType: "image/png",
+    items: [
+      {
+        placement,
+        versions: [{ role: "main", bytes: white, filePath: `${workspaceId}/${logoId}/main.png` }],
+        x: 0.05,
+        y: 0.2,
+        width: 0.2,
+      },
+    ],
+  });
+  expect(only.ok).toBe(true);
+  if (!only.ok) return;
+  expect(only.placements[0]?.role).toBe("main");
+  expect(only.placements[0]?.lowContrast).toBe(true);
+  expect(only.separateFile).toBe(true);
 });

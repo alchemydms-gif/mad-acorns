@@ -6,6 +6,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 import { DraftScreen } from "@/components/draft-screen";
+import { placementKey } from "@/lib/logo-placement";
 import type { DraftView } from "@/lib/post-view";
 
 const view: DraftView = {
@@ -93,6 +94,7 @@ test("the draft screen shows each redo with its ceiling before the click", () =>
   expect(html).not.toContain("This is a saved post.");
   expect(html).not.toContain("may no longer match");
   expect(html).not.toContain("Redo both");
+  expect(html).not.toContain("Move logo");
 });
 
 test("a reopened post shows the saved prompts and does not offer to finish the open post", () => {
@@ -213,4 +215,61 @@ test("a redo control stays hidden until that row's ceiling is known", () => {
   expect(html).not.toContain("Redo image");
   expect(html).not.toContain("Redo caption");
   expect(html).toContain("isn&#x27;t available right now.");
+});
+
+test("a placed logo can be moved with visible handles, without a hover-only control", () => {
+  const key = placementKey({
+    source: "library",
+    logoId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    photoId: "",
+    corner: "bottom-right",
+  });
+  const withLogo: DraftView = {
+    ...view,
+    variants: [
+      {
+        ...view.variants[0]!,
+        pictures: [
+          {
+            ...view.variants[0]!.pictures[0]!,
+            cleanImageUrl: "https://files.example/storage/v1/object/sign/post-draft-images/a/b/picture.png?token=clean",
+            logos: [
+              {
+                key,
+                name: "Garden mark",
+                corner: "bottom-right",
+                sizePercent: 12,
+                marginPercent: 3,
+                x: 0.85,
+                y: 0.82,
+                width: 0.12,
+                height: 0.1,
+                imageUrl: "https://files.example/storage/v1/object/sign/workspace-logos/a/b/main.png?token=logo",
+                lowContrast: false,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  const closed = renderToStaticMarkup(<DraftScreen workspaceId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" view={withLogo} />);
+  expect(closed).toContain("Move logo");
+  expect(closed).not.toContain("data-logo-stage");
+  const open = renderToStaticMarkup(
+    <DraftScreen workspaceId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" view={withLogo} openPlacement />,
+  );
+  expect(open).toContain("data-logo-stage");
+  expect(open).toContain("touch-action:none");
+  expect(open).toContain("-webkit-touch-callout:none");
+  expect(open).toContain("Resize Garden mark from the bottom right");
+  expect(open).toContain("Resize Garden mark from the top left");
+  expect(open).toContain("size-11");
+  expect(open).toContain("Save placement");
+  expect(open).toContain("Cancel");
+  expect(open).toContain("Reset to corner");
+  expect(open).toContain("Top left");
+  expect(open).toContain("logo-size");
+  expect(open).not.toContain("hover:");
+  expect(open).not.toContain("/object/public/");
 });

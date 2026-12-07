@@ -1,6 +1,7 @@
 // Wording for making a post and reviewing the draft. Safe to import from the browser.
 
 import { POST_CAP_MESSAGE } from "@/lib/brief-view";
+import type { LogoCorner } from "@/lib/logo-copy";
 import { formatUsd } from "@/lib/workspace-choice";
 
 export { POST_CAP_MESSAGE };
@@ -103,6 +104,20 @@ export function pictureVersionLabel(index: number, count: number): string {
   return `Version ${shown} of ${total}`;
 }
 
+export type PlacedLogoView = {
+  key: string;
+  name: string;
+  corner: LogoCorner;
+  sizePercent: number;
+  marginPercent: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  imageUrl: string;
+  lowContrast: boolean;
+};
+
 export type PictureVersionView = {
   id: string;
   imageUrl: string | null;
@@ -117,6 +132,10 @@ export type PictureVersionView = {
   altStale: boolean;
   logoNote?: string;
   logoOverlayFailed?: boolean;
+  // Present when this version has logos the person can move. The clean picture
+  // is the one under the logos. The finished picture is imageUrl.
+  logos?: PlacedLogoView[];
+  cleanImageUrl?: string | null;
 };
 
 export type DraftCaptionView = {
