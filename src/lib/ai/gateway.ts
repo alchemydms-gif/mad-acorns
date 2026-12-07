@@ -20,18 +20,24 @@
 // and cost_is_actual is false, so the screen does not call it exact.
 // ceiling_usd keeps the model ceiling beside that number. The OpenRouter
 // generation id is stored so a row can be matched to the Activity page.
-// Chat completions put that id in the JSON body's id field. The Image API
-// response body has no id (OpenRouter's image reference lists created, data,
-// expires_at, and usage only). The id is the X-Generation-Id response header,
-// the same header OpenRouter documents for speech (gen-tts-...) and the same
-// shape Activity shows for pictures (gen-img-...). The first Image API reply
+// Chat completions put that id in the JSON body's id field. FLUX can be called
+// that way; the model guide's example id is gen-abc123. A FLUX edit uses the
+// Image API and sends the current picture as input_references. That response
+// body has no id (OpenRouter's image reference lists created, data, expires_at,
+// and usage only). The id is the X-Generation-Id response header, the same
+// header OpenRouter documents for speech. OpenRouter's generation API accepts
+// ^gen-[0-9A-Za-z-]+$ and at most 128 characters. The first Image API reply
 // in a process logs its top-level JSON keys and response header names once.
 // That line has no header values, no image bytes or URLs, and no API key.
 // A charge above the ceiling is still logged.
-// A paid call retries the generations insert. If the new cost columns are not
-// in the database yet, the insert is retried without them so the cap still
-// counts the call. If that still fails, the cost is
-// written to the server log as generation_cost_unlogged and the caller is told.
+// A paid call retries the generations insert. A missing cost column (Postgres
+// 42703, or PostgREST's schema-cache "column not found") is retried without
+// those columns so the cap still counts the call. Any other insert error,
+// including the generation-id check, is retried once without that id so the
+// cost is still saved. The server log records the database code, message,
+// details, hint, and constraint name, plus the id's length and shape. It does
+// not record the API key or the picture. If the retry still fails, the cost
+// is written as generation_cost_unlogged and the caller is told.
 // An image moderation refusal tries the row's fallback tier once, using that
 // row's own settings and ceiling. A refusal is HTTP 200, 400, 403, or 422
 // whose code or message says the provider blocked the prompt. A refused call
@@ -49,7 +55,9 @@ import { getModel, type AssetType, type ModelChoice, type QualityTier } from "./
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 const OPENROUTER_IMAGES_URL = "https://openrouter.ai/api/v1/images";
 const OPENROUTER_GENERATION_URL = "https://openrouter.ai/api/v1/generation";
-const PROVIDER_GENERATION_ID = /^gen-[0-9A-Za-z-]{1,120}$/;
+// OpenRouter GET /api/v1/generation: ^gen-[0-9A-Za-z-]+$ and at most 128
+// characters. "gen-" is 4 characters, so the rest is at most 124.
+const PROVIDER_GENERATION_ID = /^gen-[0-9A-Za-z-]{1,124}$/;
 // Qualities other models may send. GPT Image is limited to "high" below.
 // "max" is never sent.
 const IMAGE_QUALITIES = new Set(["low", "medium", "high", "xhigh"]);
@@ -576,8 +584,9 @@ function acceptProviderId(value: unknown): string {
   return PROVIDER_GENERATION_ID.test(trimmed) ? trimmed : "";
 }
 
-// Header first: that is where Image API calls carry gen-img-.... Then the
-// chat body id, then a generation_id field if a reply uses that name instead.
+// Header first. Image API replies, including a FLUX edit, have no body id.
+// Chat replies put gen-... in the body's id field. A generation_id field is
+// read when a reply uses that name instead.
 function providerGenerationIdOf(payload: unknown, response?: Response): string {
   if (response) {
     const fromHeader = acceptProviderId(response.headers.get("x-generation-id"));
@@ -763,8 +772,82 @@ type GenerationInsert = {
   fallback_from_model_id?: string;
 };
 
-function costColumnsMissing(message: string): boolean {
-  return /provider_generation_id|ceiling_usd|cost_is_actual/i.test(message) && /schema cache|does not exist|column/i.test(message);
+type DbError = {
+  message: string;
+  code: string;
+  details: string;
+  hint: string;
+};
+
+type ProviderIdSave = "stored" | "missing-column" | "dropped";
+
+function dbErrorOf(error: { message?: string; code?: string; details?: string | null; hint?: string | null }): DbError {
+  const text = (value: string | null | undefined) => (typeof value === "string" ? value.trim() : "");
+  return { message: text(error.message), code: text(error.code), details: text(error.details), hint: text(error.hint) };
+}
+
+function constraintName(error: DbError): string | null {
+  const named = /constraint "([^"]+)"/i.exec(`${error.message}\n${error.details}\n${error.hint}`);
+  return named?.[1] ?? null;
+}
+
+const COST_COLUMN_NAME = /provider_generation_id|ceiling_usd|cost_is_actual/i;
+
+// 42703 is a missing column. PGRST204 is PostgREST's schema cache saying the
+// same thing. A check failure is 23514: its message names the constraint, which
+// contains provider_generation_id, and that is not a missing column.
+function missingCostColumn(error: DbError): boolean {
+  const text = `${error.message}\n${error.details}\n${error.hint}`;
+  if (error.code === "23514") return false;
+  if (!COST_COLUMN_NAME.test(text)) return false;
+  if (error.code === "42703") return true;
+  if (error.code === "PGRST204") return /schema cache/i.test(text) && /column/i.test(text);
+  return (
+    /could not find the '[^']+' column of '[^']+' in the schema cache/i.test(text) ||
+    /column ["']?(?:provider_generation_id|ceiling_usd|cost_is_actual)["']? .*\bdoes not exist/i.test(text)
+  );
+}
+
+function providerIdShape(value: string | null): string {
+  if (!value) return "absent";
+  if (PROVIDER_GENERATION_ID.test(value)) return "gen-openrouter";
+  if (!value.startsWith("gen-")) return "no-gen-prefix";
+  if (value.length > 128) return "gen-over-128";
+  if (!/^gen-[0-9A-Za-z-]+$/.test(value)) return "gen-bad-charset";
+  return "gen-rejected";
+}
+
+function providerIdForLog(value: string | null, apiKey: string): string {
+  if (!value) return "";
+  if (apiKey && value.includes(apiKey)) return "[omitted]";
+  if (/data:|iVBORw0KGgo|\/9j\/|R0lGOD|UklGR|authorization|bearer/i.test(value)) return "[omitted]";
+  if (value.length > 200) return "[omitted]";
+  return value;
+}
+
+function redactLogText(value: string, apiKey: string): string {
+  return redactBlobs(scrub(value, apiKey))
+    .replace(/iVBORw0KGgo[A-Za-z0-9+/=]*/g, "[omitted]")
+    .replace(/\/9j\/[A-Za-z0-9+/=]+/g, "[omitted]")
+    .replace(/R0lGOD[A-Za-z0-9+/=]*/g, "[omitted]")
+    .replace(/UklGR[A-Za-z0-9+/=]*/g, "[omitted]")
+    .replace(/authorization\s*[:=]\s*\S+/gi, "authorization:[omitted]")
+    .replace(/bearer\s+\S+/gi, "bearer [omitted]");
+}
+
+function logIdSaveFallback(error: DbError, providerId: string | null, apiKey: string): void {
+  const line = {
+    event: "generation_id_save_failed",
+    code: error.code || null,
+    message: redactLogText(error.message, apiKey).slice(0, 500),
+    details: redactLogText(error.details, apiKey).slice(0, 500),
+    hint: redactLogText(error.hint, apiKey).slice(0, 500),
+    constraint: constraintName(error),
+    providerGenerationId: providerIdForLog(providerId, apiKey),
+    providerGenerationIdLength: providerId ? providerId.length : 0,
+    providerGenerationIdShape: providerIdShape(providerId),
+  };
+  console.error(redactLogText(`generation_id_save_failed ${JSON.stringify(line)}`, apiKey));
 }
 
 function withoutCostColumns(row: GenerationInsert): Omit<GenerationInsert, "provider_generation_id" | "ceiling_usd" | "cost_is_actual"> {
@@ -777,27 +860,38 @@ function withoutCostColumns(row: GenerationInsert): Omit<GenerationInsert, "prov
 
 // Same primary key on every try. A lost response after a successful insert
 // comes back as a duplicate key, which means the cost is already on the ledger.
-// A database that has not picked up the cost columns yet still stores cost_usd.
+// A missing cost column is retried without the new columns, and cost_usd stays.
+// Any other failure is retried without the OpenRouter id, and the cost stays.
 async function saveGeneration(
   supabase: SupabaseClient,
   row: GenerationInsert,
-): Promise<{ id: string; storedProviderId: boolean } | { error: string }> {
+  apiKey: string,
+): Promise<{ id: string; providerId: ProviderIdSave } | { error: string }> {
   let lastError = "The generation log returned no id.";
   let payload: GenerationInsert | Omit<GenerationInsert, "provider_generation_id" | "ceiling_usd" | "cost_is_actual"> = row;
-  let storedProviderId = true;
+  let providerId: ProviderIdSave = "stored";
   for (let attempt = 0; attempt < GENERATION_LOG_ATTEMPTS; attempt += 1) {
     const inserted = await supabase.from("generations").insert(payload).select("id").single();
     if (inserted.error) {
-      if (inserted.error.code === DUPLICATE_KEY) return { id: row.id, storedProviderId };
-      const message = inserted.error.message.trim();
-      if (message) lastError = message;
-      if (storedProviderId && costColumnsMissing(message)) {
-        storedProviderId = false;
+      // A duplicate means the first insert landed, including its OpenRouter id.
+      if (inserted.error.code === DUPLICATE_KEY) return { id: row.id, providerId: "stored" };
+      const dbError = dbErrorOf(inserted.error);
+      if (dbError.message) lastError = dbError.message;
+      if (providerId === "stored" && missingCostColumn(dbError)) {
+        logIdSaveFallback(dbError, row.provider_generation_id, apiKey);
+        providerId = "missing-column";
         payload = withoutCostColumns(row);
+        continue;
+      }
+      if (providerId === "stored" && row.provider_generation_id) {
+        logIdSaveFallback(dbError, row.provider_generation_id, apiKey);
+        providerId = "dropped";
+        payload = { ...row, provider_generation_id: null };
+        continue;
       }
       continue;
     }
-    if (inserted.data?.id) return { id: inserted.data.id, storedProviderId };
+    if (inserted.data?.id) return { id: inserted.data.id, providerId };
   }
   return { error: lastError };
 }
@@ -839,7 +933,14 @@ function logUnrecordedCost(
 const COST_COLUMNS_WARNING =
   "The OpenRouter id was not stored on the cost ledger. Run the latest database update, then make another post for the cost check.";
 
-function resultWarning(charged: number | null, ceiling: number, logged: boolean, actual: boolean, storedProviderId: boolean): string | undefined {
+function resultWarning(
+  charged: number | null,
+  ceiling: number,
+  logged: boolean,
+  actual: boolean,
+  providerId: ProviderIdSave,
+  assetType: AssetType,
+): string | undefined {
   const parts: string[] = [];
   if (actual && charged !== null && charged > ceiling) {
     const over = `OpenRouter charged ${dollars(charged)}, over the ${dollars(ceiling)} ceiling for this model.`;
@@ -857,8 +958,14 @@ function resultWarning(charged: number | null, ceiling: number, logged: boolean,
         ? `This call was paid${amount} but the cost could not be saved to the generation log after ${GENERATION_LOG_ATTEMPTS} tries. It has not been counted toward the monthly cap. Search the server log for generation_cost_unlogged.`
         : `The reserved estimate could not be saved to the generation log after ${GENERATION_LOG_ATTEMPTS} tries. It has not been counted toward the monthly cap. Search the server log for generation_cost_unlogged.`,
     );
-  } else if (!storedProviderId) {
+  } else if (providerId === "missing-column") {
     parts.push(COST_COLUMNS_WARNING);
+  } else if (providerId === "dropped") {
+    parts.push(
+      assetType === "image"
+        ? "The picture's tracking ID wasn't saved, but its cost was recorded."
+        : "The tracking ID wasn't saved, but its cost was recorded.",
+    );
   }
   return parts.length > 0 ? parts.join(" ") : undefined;
 }
@@ -1450,7 +1557,7 @@ async function recordRefusal(model: ModelChoice, attempt: Extract<ModelAttempt, 
     ceiling_usd: attempt.ceilingMicros / MICRO,
     cost_is_actual: attempt.costIsActual,
     refused: true,
-  });
+  }, ctx.apiKey);
   if (!("id" in saved)) {
     logUnrecordedCost(
       {
@@ -1513,7 +1620,7 @@ async function completeCall(
     ceiling_usd: attempt.ceilingMicros / MICRO,
     cost_is_actual: parsed.costIsActual,
     ...(fallbackFromModelId ? { fallback_from_model_id: fallbackFromModelId } : {}),
-  });
+  }, ctx.apiKey);
   const logged = "id" in saved;
   if (!logged) {
     logUnrecordedCost(
@@ -1535,7 +1642,14 @@ async function completeCall(
 
   const charged = toMicros(parsed.costUsd);
   const warning = [
-    resultWarning(charged, attempt.ceilingMicros, logged, parsed.costIsActual, logged ? saved.storedProviderId : true),
+    resultWarning(
+      charged,
+      attempt.ceilingMicros,
+      logged,
+      parsed.costIsActual,
+      logged ? saved.providerId : "stored",
+      ctx.assetType,
+    ),
     chargedRefusalWarning(priorRefusal),
   ]
     .filter((part): part is string => Boolean(part))

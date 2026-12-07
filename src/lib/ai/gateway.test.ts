@@ -81,7 +81,7 @@ function setup(options: {
   spendSequence?: ({ monthly_spend_cap_usd: string; spend_usd: string } | null)[];
   spendError?: string;
   insertError?: string;
-  insertOutcomes?: { error?: string; code?: string; id?: string }[];
+  insertOutcomes?: { error?: string; code?: string; details?: string; hint?: string; id?: string }[];
   apiKey?: string;
   status?: number;
   body?: unknown;
@@ -179,7 +179,14 @@ function setup(options: {
               select: () =>
                 chain({
                   data: failed ? null : { id: scripted?.id ?? "gen-1" },
-                  error: failed ? { message, ...(scripted?.code ? { code: scripted.code } : {}) } : null,
+                  error: failed
+                    ? {
+                        message,
+                        ...(scripted?.code ? { code: scripted.code } : {}),
+                        ...(scripted?.details !== undefined ? { details: scripted.details } : {}),
+                        ...(scripted?.hint !== undefined ? { hint: scripted.hint } : {}),
+                      }
+                    : null,
                 }),
             };
           },
@@ -2377,4 +2384,194 @@ test("a picture edit can turn the fallback off so a refusal is one call", async 
   expect(requestBody(requests[0]).model).toBe("black-forest-labs/flux-3-1-image");
   expect(JSON.stringify(requests)).not.toContain("mai-image");
   expect(JSON.stringify(requests)).not.toContain("gpt-image");
+});
+
+// Documented OpenRouter reply for black-forest-labs/flux-3-1-image, including an
+// edit: the request sends input_references and the reply shape is the same.
+// Recorded from the image generation guide and the model llms.txt on 2026-12-07
+// (https://openrouter.ai/docs/guides/overview/multimodal/image-generation and
+// https://openrouter.ai/black-forest-labs/flux-3-1-image/llms.txt).
+// The JSON body has no generation id. GET /api/v1/generation documents the id as
+// ^gen-[0-9A-Za-z-]+$ and at most 128 characters; its example is used below.
+// Image calls carry that id on the X-Generation-Id header.
+const FLUX_EDIT_REPLY = {
+  created: 1748372400,
+  data: [
+    {
+      url: "https://storage.googleapis.com/openrouter-generated-media-us/v1/example.png",
+      media_type: "image/png",
+    },
+  ],
+  expires_at: 1748458800,
+  usage: { prompt_tokens: 0, completion_tokens: 4175, total_tokens: 4175, cost: 0.04 },
+};
+const FLUX_EDIT_ID = "gen-3bhGkxlo4XFrqiabUM7NDtwDzWwG";
+const FLUX_EDIT_ID_MAX = `gen-${"a".repeat(124)}`;
+
+function fluxEditRow(): ModelRow {
+  return imageApiRow({ max_cost_usd: "0.050000", max_image_usd: "0.050000" });
+}
+
+function openRouterIdAllowed(value: string): boolean {
+  return value === value.trim() && value.length <= 128 && /^gen-[0-9A-Za-z-]+$/.test(value);
+}
+
+const fluxEditRequest: GenerateRequest = {
+  ...request,
+  assetType: "image",
+  qualityTier: "draft",
+  prompt: "make the jar blue",
+  images: [{ mediaType: "image/png", base64: photo }],
+};
+
+test("a FLUX edit id comes from X-Generation-Id and passes the generation check", async () => {
+  const sql = readFileSync(
+    join(import.meta.dirname, "../../../supabase/migrations/20261207190000_provider_generation_id_pattern.sql"),
+    "utf8",
+  );
+  expect(sql).toContain("char_length(provider_generation_id) <= 128");
+  expect(sql).toContain("^gen-[0-9A-Za-z-]+$");
+  expect(sql.toLowerCase()).not.toMatch(/delete\s+from/);
+  expect(openRouterIdAllowed(FLUX_EDIT_ID)).toBe(true);
+  expect(openRouterIdAllowed(FLUX_EDIT_ID_MAX)).toBe(true);
+  expect(FLUX_EDIT_ID_MAX.length).toBe(128);
+  expect(/^gen-[0-9A-Za-z-]{1,120}$/.test(FLUX_EDIT_ID_MAX)).toBe(false);
+  expect(openRouterIdAllowed(`gen-${"a".repeat(125)}`)).toBe(false);
+  expect(openRouterIdAllowed("gen_img_1")).toBe(false);
+
+  const saved = setup({
+    model: fluxEditRow(),
+    spend: { monthly_spend_cap_usd: "1", spend_usd: "0" },
+    responses: [{ headers: { "X-Generation-Id": FLUX_EDIT_ID }, body: FLUX_EDIT_REPLY }],
+  });
+  const result = await generate(fluxEditRequest, saved.deps);
+  expect(saved.requests[0]?.url).toBe("https://openrouter.ai/api/v1/images");
+  expect(requestBody(saved.requests[0]).input_references).toEqual([
+    { type: "image_url", image_url: { url: `data:image/png;base64,${photo}` } },
+  ]);
+  expect(result.providerGenerationId).toBe(FLUX_EDIT_ID);
+  expect(result.warning).toBeUndefined();
+  expect(saved.inserted[0]).toMatchObject({
+    provider_generation_id: FLUX_EDIT_ID,
+    cost_usd: 0.04,
+    cost_is_actual: true,
+    model_id: "black-forest-labs/flux-3-1-image",
+  });
+  expect(openRouterIdAllowed(String(saved.inserted[0]?.provider_generation_id))).toBe(true);
+
+  const longest = setup({
+    model: fluxEditRow(),
+    spend: { monthly_spend_cap_usd: "1", spend_usd: "0" },
+    responses: [{ headers: { "X-Generation-Id": FLUX_EDIT_ID_MAX }, body: FLUX_EDIT_REPLY }],
+  });
+  const longResult = await generate(fluxEditRequest, longest.deps);
+  expect(longResult.providerGenerationId).toBe(FLUX_EDIT_ID_MAX);
+  expect(longest.inserted[0]?.provider_generation_id).toBe(FLUX_EDIT_ID_MAX);
+
+  const missing = setup({
+    model: fluxEditRow(),
+    spend: { monthly_spend_cap_usd: "1", spend_usd: "0" },
+    body: FLUX_EDIT_REPLY,
+  });
+  const noId = await generate(fluxEditRequest, missing.deps);
+  expect(noId.providerGenerationId).toBe("");
+  expect(noId.warning).toBeUndefined();
+  expect(missing.inserted[0]?.provider_generation_id).toBeNull();
+  expect(missing.inserted[0]?.cost_usd).toBe(0.04);
+});
+
+test("a FLUX chat reply keeps the generation id on the JSON body", async () => {
+  const { deps, requests, inserted } = setup({
+    model: imageApiRow({
+      request_api: "chat",
+      max_cost_usd: "1.000000",
+      max_image_usd: "0.050000",
+      max_prompt_usd_per_million: "1.000000",
+      max_completion_usd_per_million: "1.000000",
+      max_output_tokens: 100,
+    }),
+    spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+    body: {
+      id: "gen-abc123",
+      choices: [{ message: { role: "assistant", content: "", images: [{ image_url: { url: imageUrl } }] } }],
+      usage: { prompt_tokens: 12, completion_tokens: 24, total_tokens: 36, cost: 0.02 },
+    },
+  });
+  const result = await generate(fluxEditRequest, deps);
+  expect(requests[0]?.url).toBe("https://openrouter.ai/api/v1/chat/completions");
+  const content = requestBody(requests[0]).messages as { content: { type: string }[] }[];
+  expect(content[0]?.content.some((part) => part.type === "image_url")).toBe(true);
+  expect(result.providerGenerationId).toBe("gen-abc123");
+  expect(inserted[0]).toMatchObject({ provider_generation_id: "gen-abc123", cost_usd: 0.02 });
+  expect(openRouterIdAllowed("gen-abc123")).toBe(true);
+});
+
+test("a missing cost column still asks for the database update", async () => {
+  const { deps, inserted } = setup({
+    model: fluxEditRow(),
+    spend: { monthly_spend_cap_usd: "1", spend_usd: "0" },
+    responses: [{ headers: { "X-Generation-Id": FLUX_EDIT_ID }, body: FLUX_EDIT_REPLY }],
+    insertOutcomes: [
+      {
+        error: 'column "provider_generation_id" of relation "generations" does not exist',
+        code: "42703",
+      },
+      { id: "row-1" },
+    ],
+  });
+  const result = await generate(fluxEditRequest, deps);
+  expect(result.warning).toMatch(/latest database update/);
+  expect(result.warning).not.toMatch(/wasn't saved/);
+  expect(result.costUsd).toBe(0.04);
+  expect(inserted[1]).toMatchObject({ cost_usd: 0.04 });
+  expect(inserted[1]).not.toHaveProperty("provider_generation_id");
+});
+
+test("a generation-id check failure keeps the cost and says so", async () => {
+  const spies = consoleSpies();
+  try {
+    const { deps, inserted } = setup({
+      model: fluxEditRow(),
+      spend: { monthly_spend_cap_usd: "1", spend_usd: "0" },
+      responses: [{ headers: { "X-Generation-Id": FLUX_EDIT_ID, Authorization: `Bearer ${KEY}` }, body: FLUX_EDIT_REPLY }],
+      insertOutcomes: [
+        {
+          error: 'new row for relation "generations" violates check constraint "generations_provider_generation_id_check"',
+          code: "23514",
+          details: `Failing row contains (${KEY}, data:image/png;base64,${photo}, ${photo})`,
+          hint: "Check the column provider_generation_id.",
+        },
+        { id: "row-kept" },
+      ],
+    });
+    const result = await generate(fluxEditRequest, deps);
+    expect(result.warning).toBe("The picture's tracking ID wasn't saved, but its cost was recorded.");
+    expect(result.warning).not.toMatch(/database update/);
+    expect(result.costLogged).toBeUndefined();
+    expect(inserted).toHaveLength(2);
+    expect(inserted[0]?.provider_generation_id).toBe(FLUX_EDIT_ID);
+    expect(inserted[1]).toMatchObject({
+      provider_generation_id: null,
+      cost_usd: 0.04,
+      cost_is_actual: true,
+    });
+    expect(inserted[1]?.ceiling_usd).toBeGreaterThan(0);
+    const logged = spies
+      .flatMap((spy) => spy.mock.calls.map((call) => String(call[0])))
+      .filter((line) => line.includes("generation_id_save_failed"));
+    expect(logged).toHaveLength(1);
+    const line = logged[0] ?? "";
+    expect(line).toContain("23514");
+    expect(line).toContain("generations_provider_generation_id_check");
+    expect(line).toContain(FLUX_EDIT_ID);
+    expect(line).toContain("gen-openrouter");
+    expect(line).toContain(`"providerGenerationIdLength":${FLUX_EDIT_ID.length}`);
+    expect(line).not.toContain(KEY);
+    expect(line).not.toContain(photo);
+    expect(line).not.toContain("data:image");
+    expect(line).not.toContain("iVBORw0KGgo");
+    expect(line.toLowerCase()).not.toContain("bearer");
+  } finally {
+    spies.forEach((spy) => spy.mockRestore());
+  }
 });
