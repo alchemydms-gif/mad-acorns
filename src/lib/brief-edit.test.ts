@@ -23,6 +23,7 @@ import {
   HOOK_REQUIRED_MESSAGE,
   KEY_MESSAGE_LONG_MESSAGE,
   LATER_TYPE_MESSAGE,
+  PICTURE_DIRECTION_LONG_MESSAGE,
   PICTURE_SHAPE_MESSAGE,
   POST_TYPE_MESSAGE,
   TEXT_LONG_MESSAGE,
@@ -109,6 +110,7 @@ function edit(patch: Partial<BriefEdit> = {}): BriefEdit {
     angle: brief.angle,
     keyMessage: brief.keyMessage,
     visualConcept: brief.visualConcept,
+    pictureDirection: brief.pictureDirection,
     ...patch,
   };
 }
@@ -222,6 +224,19 @@ test("a bad edit is rejected and does not change the brief", () => {
   expect(editBrief(current, edit({ angle: "a".repeat(401) }), handles)).toEqual({ error: ANGLE_LONG_MESSAGE });
   expect(editBrief(current, edit({ keyMessage: "a".repeat(221) }), handles)).toEqual({ error: KEY_MESSAGE_LONG_MESSAGE });
   expect(editBrief(current, edit({ visualConcept: "a".repeat(281) }), handles)).toEqual({ error: VISUAL_LONG_MESSAGE });
+  expect(editBrief(current, edit({ pictureDirection: "a".repeat(501) }), handles)).toEqual({
+    error: PICTURE_DIRECTION_LONG_MESSAGE,
+  });
+  const directed = editBrief(current, edit({ pictureDirection: "close-up, warm evening light, no people" }), handles);
+  expect("brief" in directed && directed.brief.pictureDirection).toBe("close-up, warm evening light, no people");
+  const exact = editBrief(current, edit({ pictureDirection: "a".repeat(500) }), handles);
+  expect("brief" in exact && exact.brief.pictureDirection).toHaveLength(500);
+  const omitted = edit({ hook: "Wear gloves. Trust me." });
+  delete omitted.pictureDirection;
+  const keptDirection = editBrief("brief" in directed ? directed.brief : current, omitted, handles);
+  expect("brief" in keptDirection && keptDirection.brief.pictureDirection).toBe("close-up, warm evening light, no people");
+  expect(readBriefEdit(omitted)?.pictureDirection).toBeUndefined();
+  expect(readBriefEdit({ ...edit(), pictureDirection: 4 })).toBeNull();
   expect(editBrief(current, edit({ tones: ["a".repeat(41)] }), handles)).toEqual({ error: TONE_LONG_MESSAGE });
   expect(editBrief(current, edit({ tones: ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"] }), handles)).toEqual({
     error: TONES_LONG_MESSAGE,

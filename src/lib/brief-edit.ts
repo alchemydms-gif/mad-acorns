@@ -14,6 +14,7 @@ import {
   LATER_POST_TYPE,
   LOOKS,
   PICTURE_ASPECT_RATIOS,
+  PICTURE_DIRECTION_MAX,
   POST_TYPES,
   TEXT_MAX,
   TONE_MAX,
@@ -37,6 +38,7 @@ import {
   KEY_MESSAGE_LONG_MESSAGE,
   LATER_TYPE_MESSAGE,
   LOOK_MESSAGE,
+  PICTURE_DIRECTION_LONG_MESSAGE,
   PICTURE_SHAPE_MESSAGE,
   POST_TYPE_MESSAGE,
   SAVE_MESSAGE,
@@ -85,6 +87,8 @@ export type BriefEdit = {
   visualConcept: string;
   // Absent on an older edit payload. Empty uses the first handle's shape.
   imageAspectRatio?: string;
+  // Absent on an older edit payload. The current direction is kept.
+  pictureDirection?: string;
 };
 
 export function estimatePostCost(ceilings: CostCeilings, variations: number, handleCount: number): PostEstimate | null {
@@ -172,6 +176,7 @@ export function readBriefEdit(value: unknown): BriefEdit | null {
   ] as const;
   if (text.some((key) => typeof row[key] !== "string")) return null;
   if ("imageAspectRatio" in row && typeof row.imageAspectRatio !== "string") return null;
+  if ("pictureDirection" in row && typeof row.pictureDirection !== "string") return null;
   return {
     hook: row.hook as string,
     tones: row.tones as string[],
@@ -186,6 +191,7 @@ export function readBriefEdit(value: unknown): BriefEdit | null {
     keyMessage: row.keyMessage as string,
     visualConcept: row.visualConcept as string,
     ...("imageAspectRatio" in row ? { imageAspectRatio: row.imageAspectRatio as string } : {}),
+    ...("pictureDirection" in row ? { pictureDirection: row.pictureDirection as string } : {}),
   };
 }
 
@@ -217,6 +223,8 @@ export function editBrief(
   if ("error" in keyMessage) return keyMessage;
   const visualConcept = strictLine(edit.visualConcept, VISUAL_CONCEPT_MAX, VISUAL_LONG_MESSAGE);
   if ("error" in visualConcept) return visualConcept;
+  const pictureDirection = pictureDirectionOf(edit.pictureDirection, current.pictureDirection ?? "");
+  if ("error" in pictureDirection) return pictureDirection;
   const imageAspectRatio = pictureShapeOf(edit.imageAspectRatio, current.imageAspectRatio ?? "");
   if ("error" in imageAspectRatio) return imageAspectRatio;
   if (edit.handleIds.length > HANDLES_MAX) return { error: HANDLE_MESSAGE };
@@ -251,6 +259,7 @@ export function editBrief(
     angle: angle.text,
     keyMessage: keyMessage.text,
     visualConcept: visualConcept.text,
+    pictureDirection: pictureDirection.text,
     imagePrompt: current.imagePrompt,
     imageAspectRatio: imageAspectRatio.text,
     ownPhoto: current.ownPhoto ? { fileName: current.ownPhoto.fileName, path: current.ownPhoto.path } : null,
@@ -300,6 +309,7 @@ function kept(parsed: CreativeBrief, expected: CreativeBrief): boolean {
     parsed.angle === expected.angle &&
     parsed.keyMessage === expected.keyMessage &&
     parsed.visualConcept === expected.visualConcept &&
+    parsed.pictureDirection === expected.pictureDirection &&
     parsed.imagePrompt === expected.imagePrompt &&
     parsed.imageAspectRatio === expected.imageAspectRatio &&
     parsed.variations === expected.variations &&
@@ -328,6 +338,11 @@ function choice(value: string, allowed: readonly string[], message: string): { t
   if (!text) return { text: "" };
   if (!allowed.includes(text)) return { error: message };
   return { text };
+}
+
+function pictureDirectionOf(value: string | undefined, current: string): { text: string } | { error: string } {
+  if (value === undefined) return { text: current };
+  return strictLine(value, PICTURE_DIRECTION_MAX, PICTURE_DIRECTION_LONG_MESSAGE);
 }
 
 function pictureShapeOf(value: string | undefined, current: string): { text: string } | { error: string } {

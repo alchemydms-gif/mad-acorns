@@ -104,6 +104,7 @@ test("the person's choices win and blanks are filled", () => {
   expect(brief.handles[0]?.learnedStyle).toBe(PLAIN_STYLE);
   expect(brief.variations).toBe(2);
   expect(brief.angle).toBe("A homemade gift feels personal.");
+  expect(brief.pictureDirection).toBe("");
   expect(brief.imagePrompt).toBe(model.imagePrompt);
   expect(parseCreativeBrief(JSON.parse(JSON.stringify(brief)))).toMatchObject({ timing: "this weekend", postType: "Single image" });
 });
@@ -133,11 +134,37 @@ test("an older brief without the direction fields still loads", () => {
   expect(brief?.angle).toBe("");
   expect(brief?.keyMessage).toBe("");
   expect(brief?.visualConcept).toBe("");
+  expect(brief?.pictureDirection).toBe("");
   expect(brief?.imagePrompt).toBe("");
   expect(brief?.imageAspectRatio).toBe("");
   expect(brief?.idea.hook).toBe(idea.hook);
   expect(brief?.handles[0]?.learnedStyle).toBe("Short and jokey.");
   expect(brief?.handles[0]?.wordsToAvoid).toEqual([]);
+});
+
+test("a picture direction is kept up to 500 characters and collapsed to one line", () => {
+  const base = {
+    idea,
+    inspiration: { note: "", items: [] },
+    handles: [],
+    variations: 1,
+  };
+  const kept = "c".repeat(500);
+  expect(parseCreativeBrief({ ...base, pictureDirection: kept })?.pictureDirection).toBe(kept);
+  expect(parseCreativeBrief({ ...base, pictureDirection: ` ${kept} ` })?.pictureDirection).toBe(kept);
+  expect(parseCreativeBrief({ ...base, pictureDirection: "c".repeat(501) })?.pictureDirection).toBe(kept);
+  expect(parseCreativeBrief({ ...base, pictureDirection: "close-up,\n warm   evening light" })?.pictureDirection).toBe(
+    "close-up, warm evening light",
+  );
+  const carried = mergeBrief({
+    idea,
+    inspiration: { note: "", items: [] },
+    handles: [],
+    answers: answers(),
+    model,
+    pictureDirection: "  no people, leave the top third empty  ",
+  });
+  expect(carried.pictureDirection).toBe("no people, leave the top third empty");
 });
 
 test("an untouched tone list can come from the model", () => {

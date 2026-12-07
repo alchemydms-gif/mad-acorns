@@ -30,7 +30,14 @@ const PNG =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
 function brief(
-  patch: { variations?: number; handles?: CreativeBrief["handles"]; postType?: string; imageAspectRatio?: string } = {},
+  patch: {
+    variations?: number;
+    handles?: CreativeBrief["handles"];
+    postType?: string;
+    imageAspectRatio?: string;
+    imagePrompt?: string;
+    pictureDirection?: string;
+  } = {},
 ): CreativeBrief {
   const parsed = parseCreativeBrief({
     idea: {
@@ -62,7 +69,8 @@ function brief(
     angle: "A homemade gift feels personal.",
     keyMessage: "Homemade hot sauce beats a store gift.",
     visualConcept: "A jar of red sauce on a wooden table.",
-    imagePrompt: "A glass jar of red sauce on a wooden table.",
+    imagePrompt: patch.imagePrompt ?? "A glass jar of red sauce on a wooden table.",
+    pictureDirection: patch.pictureDirection,
     imageAspectRatio: patch.imageAspectRatio,
     variations: patch.variations ?? 1,
   });
@@ -221,6 +229,8 @@ test("caption and picture requests use the priced rows and the stored prompts", 
   expect(source).not.toMatch(/claude|gpt-image|flux|mai-image/i);
   expect(source).toContain("CAPTION_COST_ROW");
   expect(source).toContain("IMAGE_COST_ROW");
+  expect(source).toContain("pictureDirection");
+  expect(source).toContain("different take");
   const actions = readFileSync(join(import.meta.dirname, "../app/shape/actions.ts"), "utf8");
   expect(actions).toContain('MAD_ACORNS_POST_FIXTURE !== "1"');
   expect(actions).toContain('NODE_ENV === "production"');
@@ -256,6 +266,51 @@ test("caption and picture requests use the priced rows and the stored prompts", 
   const sentImage = sent.find((request) => request.assetType === "image");
   expect(sentImage?.imageAspectRatio).toBe("4:5");
   expect(sentImage?.prompt).toContain("Aspect ratio: 4:5");
+});
+
+test("make and redo picture send the stored prompt, including the direction, and do not rewrite it", async () => {
+  const direction = "close-up, warm evening light, no people, leave the top third empty";
+  const one = brief({
+    pictureDirection: direction,
+    imagePrompt: `A jar on a wooden table, ${direction}, no words on the picture.`,
+  });
+  const sent: GenerateRequest[] = [];
+  const generateImpl = async (request: GenerateRequest) => {
+    sent.push(request);
+    return request.assetType === "image" ? reply("Image ready.", [PNG]) : reply(captionJson);
+  };
+  await makePost({
+    brief: one,
+    workspaceId,
+    userId,
+    generateImpl,
+    onCaption: async () => undefined,
+    onImage: async () => undefined,
+  });
+  const images = sent.filter((request) => request.assetType === "image");
+  const texts = sent.filter((request) => request.assetType === "text");
+  expect(images).toHaveLength(1);
+  expect(texts).toHaveLength(1);
+  expect(texts[0]?.qualityTier).toBe("best");
+  expect(images[0]?.prompt).toContain(direction);
+  expect(images[0]?.prompt.match(/Aspect ratio:/g)).toHaveLength(1);
+  expect(images[0]?.prompt.endsWith("Aspect ratio: 4:5")).toBe(true);
+  expect(sent.some((request) => request.qualityTier === "draft")).toBe(false);
+
+  sent.length = 0;
+  await redoImagePiece({
+    brief: one,
+    workspaceId,
+    userId,
+    variant: 1,
+    generateImpl,
+    onImage: async () => undefined,
+  });
+  expect(sent).toHaveLength(1);
+  expect(sent[0]?.assetType).toBe("image");
+  expect(sent[0]?.prompt).toContain(direction);
+  expect(sent[0]?.prompt.match(/Aspect ratio:/g)).toHaveLength(1);
+  expect(sent[0]?.qualityTier).not.toBe("draft");
 });
 
 test("the picture shape follows the first handle, the post type, or a saved choice", () => {

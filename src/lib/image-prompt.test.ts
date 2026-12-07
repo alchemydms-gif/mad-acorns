@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { GatewayError, SpendCapError } from "@/lib/ai/gateway";
+import { GatewayError, SpendCapError, type GenerateRequest } from "@/lib/ai/gateway";
 import { BriefSchemaError, parseCreativeBrief, type CreativeBrief } from "@/lib/brief-schema";
 import {
   buildImagePromptRequest,
@@ -67,6 +67,8 @@ test("only the picture fields ask for a rewrite", () => {
   expect(imagePromptNeedsRewrite(current, brief({ look: "Illustration" }))).toBe(true);
   expect(imagePromptNeedsRewrite(current, brief({ postType: "Carousel" }))).toBe(true);
   expect(imagePromptNeedsRewrite(current, brief({ keyMessage: "Bring a jar to the neighbor." }))).toBe(true);
+  expect(imagePromptNeedsRewrite(current, brief({ pictureDirection: "close-up, warm evening light" }))).toBe(true);
+  expect(imagePromptNeedsRewrite(current, brief({ pictureDirection: "" }))).toBe(false);
   expect(imagePromptNeedsRewrite(current, brief({ angle: "Neighbors like a taste." }))).toBe(false);
   expect(imagePromptNeedsRewrite(current, brief({ idea: { ...current.idea, hook: "Wear gloves." } }))).toBe(false);
   expect(imagePromptNeedsRewrite(current, brief({ tones: ["Calm"] }))).toBe(false);
@@ -148,6 +150,54 @@ test("a picture edit rewrites once, and other edits only refresh the aspect rati
   expect(calls).toBe(0);
   expect(shaped).toBe("A glass jar of red sauce on a wooden table. Aspect ratio: 16:9");
   expect(imagePromptNeedsRewrite(current, brief({ imageAspectRatio: "16:9" }))).toBe(false);
+});
+
+test("editing the picture direction rewrites once on the cheap row, and a cap stops it", async () => {
+  const direction = "close-up, warm evening light, no people, leave the top third empty";
+  const current = brief();
+  let calls = 0;
+  let seen: GenerateRequest | undefined;
+  const rewritten = await imagePromptForSavedEdit({
+    before: current,
+    after: brief({ pictureDirection: direction }),
+    workspaceId,
+    userId,
+    generateImpl: async (request) => {
+      calls += 1;
+      seen = request;
+      return reply({
+        imagePrompt: `A close-up of a jar in warm evening light, no people, the top third empty, no words on the image. ${direction}`,
+      });
+    },
+  });
+  expect(calls).toBe(1);
+  expect(seen?.assetType).toBe("text");
+  expect(seen?.qualityTier).toBe("draft");
+  expect(seen?.prompt).toContain(`Picture direction: ${direction}`);
+  expect(seen?.prompt).toContain("wins over the look, the visual concept, the key message");
+  expect(seen?.prompt).toContain("Do not mention aspect ratio. The app adds it.");
+  expect(seen?.prompt.length).toBeLessThanOrEqual(4000);
+  expect(rewritten).toContain(direction);
+  expect(rewritten.match(/Aspect ratio:/g)).toHaveLength(1);
+  expect(rewritten.endsWith("Aspect ratio: 4:5")).toBe(true);
+  expect(imagePromptNeedsRewrite(brief({ pictureDirection: direction }), brief({ pictureDirection: direction, angle: "Neighbors like a taste." }))).toBe(
+    false,
+  );
+
+  calls = 0;
+  await expect(
+    imagePromptForSavedEdit({
+      before: current,
+      after: brief({ pictureDirection: direction }),
+      workspaceId,
+      userId,
+      generateImpl: async () => {
+        calls += 1;
+        throw new SpendCapError("This call could cost up to $0.15 and $0.00 is left this month.");
+      },
+    }),
+  ).rejects.toBeInstanceOf(SpendCapError);
+  expect(calls).toBe(1);
 });
 
 test("a bad picture prompt is tried once, and a cap is not tried again", async () => {

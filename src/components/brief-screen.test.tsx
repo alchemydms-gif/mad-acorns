@@ -42,6 +42,7 @@ const brief: CreativeBrief = {
   angle: "A homemade gift feels personal.",
   keyMessage: "Homemade hot sauce beats a store gift.",
   visualConcept: "A jar of red sauce on a wooden table.",
+  pictureDirection: "",
   imagePrompt: "A glass jar of red sauce on a wooden table.",
   imageAspectRatio: "",
   ownPhoto: { fileName: "kitchen.png", path: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/own.png" },
@@ -93,6 +94,9 @@ test("the brief screen shows every field, the live cost, and a make button", () 
   expect(html).toContain("A homemade gift feels personal.");
   expect(html).toContain("at most 2200 characters");
   expect(html).toContain("hook, then body, then payoff, then call to action");
+  expect(html).toContain("Picture direction");
+  expect(html).toContain("0 / 500");
+  expect(html).toContain("close-up, warm evening light, no people, leave the top third empty");
   expect(html).toContain("Picture shape");
   expect(html).toContain("Aspect ratio: 4:5");
   expect(html).not.toContain("Instagram 4:5");

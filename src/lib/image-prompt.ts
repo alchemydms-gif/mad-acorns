@@ -12,7 +12,9 @@ export const IMAGE_PROMPT_ROW = { assetType: "text" as const, qualityTier: "draf
 
 // Fields the picture prompt is written from. The one picture shape is appended
 // in code, so a handle change or a shape change does not call a model.
-export const IMAGE_PROMPT_INPUTS = ["visualConcept", "look", "postType", "keyMessage"] as const;
+// pictureDirection is the owner's own words. When it is set, it wins over the
+// model's own choices. The aspect-ratio line is still added only by composeImagePrompt.
+export const IMAGE_PROMPT_INPUTS = ["visualConcept", "look", "postType", "keyMessage", "pictureDirection"] as const;
 
 // The cheap text row reserves its whole ceiling at 4,000 characters.
 const REQUEST_MAX = 4000;
@@ -35,11 +37,13 @@ export function buildImagePromptRequest(input: {
     '{"imagePrompt":""}',
     "imagePrompt covers the subject, the setting, the composition, the lighting, and the style.",
     "If words belong on the image, keep them to six words or fewer. Otherwise say there are no words on the image.",
+    "The picture direction is the owner's own words. When it is set, it wins over the look, the visual concept, the key message, and any choice you would make yourself. Follow it in the picture prompt.",
     "Do not mention aspect ratio. The app adds it.",
     `Look: ${brief.look || "not set"}.`,
     `Post type: ${brief.postType || "not set"}.`,
     `Visual concept: ${brief.visualConcept || "not set"}.`,
     `Key message: ${brief.keyMessage || "not set"}.`,
+    `Picture direction: ${brief.pictureDirection || "(not set)"}`,
     `At most ${IMAGE_PROMPT_MAX} characters.`,
   ].join("\n");
   const prefix = input.retry ? "Your previous reply was not valid JSON. Return only the JSON object.\n" : "";
