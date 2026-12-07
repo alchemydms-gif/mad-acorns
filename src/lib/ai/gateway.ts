@@ -7,7 +7,8 @@
 // ceiling and refuses before the call when that amount would exceed the row
 // or the monthly cap. An edit also sends the current picture. A new picture
 // can send reference photos the same way. That does not raise the row ceiling.
-// If the photos would push the reserve over the ceiling, the call is not sent.
+// The reserve is at least the no-photo reserve. If the photo estimate is
+// higher than the row ceiling, the call is not sent.
 // The Image API takes the current picture, and any reference photos, as
 // input_references. A chat image row takes a photo as an image_url part.
 // The bytes and any picture URL stay out of the generation log and out of
@@ -1383,13 +1384,16 @@ async function attemptModel(model: ModelChoice, ctx: CallContext, requestedAspec
   if (rowCeiling === null) throw new GatewayError("The model ceiling is not a valid number.");
   // An edit's ceiling is the row ceiling plus the same input-picture reserve.
   // The output portion is still refused when it alone passes the row ceiling.
-  // A reference photo does not raise that ceiling. Its reserve includes the
-  // input photos, and the call is refused when that total passes the row.
+  // A reference photo does not raise that ceiling. The photo estimate can be
+  // under the flat picture reserve, because that reserve is the whole ceiling.
+  // The cap still holds the larger of the two, so photos never loosen it.
+  // When the photo estimate itself passes the row ceiling, the call is refused.
   let ceiling = editing ? editCallCeilingMicros(rowCeiling, model.modelId, ctx.images.length) : rowCeiling;
   if (referencing) {
-    reserved = referenceCallMicros(model.modelId, ctx.images.length);
+    const photoReserve = referenceCallMicros(model.modelId, ctx.images.length);
     ceiling = rowCeiling;
-    if (reserved > ceiling) throw new CostCeilingError(PHOTO_OVER_CEILING_MESSAGE);
+    if (photoReserve > ceiling) throw new CostCeilingError(PHOTO_OVER_CEILING_MESSAGE);
+    reserved = Math.max(reserved, photoReserve);
   }
   if (reserved > ceiling) {
     throw new CostCeilingError(

@@ -2577,6 +2577,55 @@ test("a generation-id check failure keeps the cost and says so", async () => {
   }
 });
 
+function reservedUsd(error: unknown): number {
+  const message = error instanceof Error ? error.message : "";
+  return Number(/up to \$([0-9.]+)/.exec(message)?.[1] ?? "0");
+}
+
+test("a picture with reference photos never reserves less than the same picture without them", async () => {
+  const one = [{ mediaType: "image/png" as const, base64: photo }];
+  const four = [photo, photo, photo, photo].map((base64) => ({ mediaType: "image/png" as const, base64 }));
+
+  async function capReserve(
+    model: ReturnType<typeof maiRow>,
+    spend: { monthly_spend_cap_usd: string; spend_usd: string },
+    images?: { mediaType: "image/png"; base64: string }[],
+  ): Promise<number> {
+    const run = setup({ model, spend });
+    const tier = model.quality_tier === "best" ? "best" : "standard";
+    try {
+      await generate(
+        {
+          ...request,
+          assetType: "image",
+          qualityTier: tier,
+          prompt: "a jar",
+          ...(images ? { imageInput: "reference" as const, images } : {}),
+        },
+        run.deps,
+      );
+    } catch (error) {
+      expect(error).toBeInstanceOf(SpendCapError);
+      expect(run.requests).toHaveLength(0);
+      return reservedUsd(error);
+    }
+    throw new Error("the monthly cap should have refused this picture");
+  }
+
+  const bare = await capReserve(maiRow(), { monthly_spend_cap_usd: "0.060000", spend_usd: "0" });
+  const withOne = await capReserve(maiRow(), { monthly_spend_cap_usd: "0.060000", spend_usd: "0" }, one);
+  const withFour = await capReserve(maiRow(), { monthly_spend_cap_usd: "0.050000", spend_usd: "0" }, four);
+  expect(withOne).toBeGreaterThanOrEqual(bare);
+  expect(withFour).toBeGreaterThanOrEqual(bare);
+  expect(withOne).toBe(0.07);
+  expect(withFour).toBe(0.07);
+
+  const bestBare = await capReserve(gptImageRow(), { monthly_spend_cap_usd: "0.100000", spend_usd: "0" });
+  const bestPhoto = await capReserve(gptImageRow(), { monthly_spend_cap_usd: "0.100000", spend_usd: "0" }, one);
+  expect(bestPhoto).toBeGreaterThanOrEqual(bestBare);
+  expect(bestPhoto).toBe(0.15);
+});
+
 test("a reference photo is reserved with its input cost and stays out of the log", async () => {
   const spies = consoleSpies();
   try {
@@ -2590,7 +2639,7 @@ test("a reference photo is reserved with its input cost and stays out of the log
         { ...request, assetType: "image", qualityTier: "standard", prompt: "a jar", imageInput: "reference", images: photos },
         tight.deps,
       ),
-    ).rejects.toThrow(/\$0\.066/);
+    ).rejects.toThrow(/up to \$0\.07/);
     expect(tight.requests).toHaveLength(0);
 
     const over = setup({
