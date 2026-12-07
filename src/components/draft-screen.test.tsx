@@ -35,8 +35,8 @@ const view: DraftView = {
           imageUrl: "https://files.example/storage/v1/object/sign/post-draft-images/a/b/picture.png?token=short-lived",
           modelId: "openai/gpt-image-2.6-sunburst",
           prompts: [{ label: "Prompt sent", prompt: "EXACT PICTURE PROMPT" }],
-          switchNote: "Edited with FLUX. The original was made with GPT Image.",
-          retryNote: "",
+          switchNote: "This edit will use FLUX. This picture was made with GPT Image.",
+          versionNote: "",
         },
       ],
       captionAhead: false,
@@ -75,7 +75,8 @@ test("the draft screen shows each redo with its ceiling before the click", () =>
   expect(html).toContain("Change with my notes");
   expect(html).toContain("Change with my notes · up to $0.179");
   expect(html).toContain("Precise edit · up to $0.166");
-  expect(html).toContain("Edited with FLUX. The original was made with GPT Image.");
+  expect(html).toContain("This edit will use FLUX. This picture was made with GPT Image.");
+  expect(html).not.toContain("Edited with FLUX. The original was made with");
   expect(html).toContain("picture-note");
   expect(html).toContain("Redo image · up to $0.15");
   expect(html).toContain("Redo caption · up to $0.18");
@@ -168,8 +169,8 @@ test("earlier picture versions stay selectable", () => {
                 imageUrl: "https://files.example/storage/v1/object/sign/post-draft-images/a/b/second.png?token=short-lived",
                 modelId: "openai/gpt-image-2.6-sunburst",
                 prompts: [{ label: "Prompt sent", prompt: "EDITED PROMPT make the jar blue" }],
-                switchNote: "Edited with FLUX. The original was made with GPT Image.",
-                retryNote: "FLUX declined this edit, so GPT Image made it.",
+                switchNote: "This edit will use FLUX. This picture was made with GPT Image.",
+                versionNote: "FLUX declined this edit, so GPT Image made it.",
               },
             ],
           },
@@ -185,6 +186,8 @@ test("earlier picture versions stay selectable", () => {
   expect(html).toContain("second.png");
   expect(html).toContain("picture.png");
   expect(html).toContain("FLUX declined this edit, so GPT Image made it.");
+  expect(html).toContain("This edit will use FLUX. This picture was made with GPT Image.");
+  expect(html).not.toContain("Edited with FLUX. The original was made with");
   expect(html).toContain("EDITED PROMPT make the jar blue");
 });
 

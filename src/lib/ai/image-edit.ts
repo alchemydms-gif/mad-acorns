@@ -107,13 +107,31 @@ export function editModelFor(currentModelId: string): EditModelChoice {
   };
 }
 
-export function editorDifferenceNote(editorModelId: string, originalModelId: string): string {
-  const original = originalModelId.trim();
-  if (!original || original === editorModelId) return "";
-  return `Edited with ${pictureModelName(editorModelId)}. The original was made with ${pictureModelName(original)}.`;
+// Hint under the notes box, before the click. It describes the edit that
+// will run, not the picture already on screen.
+export function editorDifferenceNote(editorModelId: string, pictureModelId: string): string {
+  const picture = pictureModelId.trim();
+  if (!picture || picture === editorModelId) return "";
+  return `This edit will use ${pictureModelName(editorModelId)}. This picture was made with ${pictureModelName(picture)}.`;
 }
 
+export const EDITED_WITH_FLUX = "Edited with FLUX.";
 export const FLUX_RETRY_NOTE = "FLUX declined this edit, so GPT Image made it.";
+
+const EDIT_INSTRUCTION = "Change only what this note says";
+
+// The note that belongs to one saved picture: who made that version.
+// A first picture, or a redo that was not an edit, has no note.
+export function versionMakerNote(
+  calls: readonly { modelId: string; prompt?: string; refused?: boolean; fallbackFromModelId?: string }[],
+): string {
+  const retry = fluxRetryNote(calls);
+  if (retry) return retry;
+  const success = [...calls].reverse().find((call) => call.modelId.trim() && !call.refused);
+  if (!success || success.modelId !== DEFAULT_IMAGE_EDITOR.modelId) return "";
+  const edited = calls.some((call) => (call.prompt ?? "").includes(EDIT_INSTRUCTION));
+  return edited ? EDITED_WITH_FLUX : "";
+}
 
 export function fluxRetryNote(
   calls: readonly { modelId: string; refused?: boolean; fallbackFromModelId?: string }[],

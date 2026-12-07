@@ -9,7 +9,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { CostCeilingError, GatewayError, SpendCapError } from "@/lib/ai/gateway";
 import type { GenerateImageInput, GenerateRequest, GenerateResult } from "@/lib/ai/gateway";
-import { DEFAULT_IMAGE_EDITOR, editorDifferenceNote, fluxRetryNote } from "@/lib/ai/image-edit";
+import { DEFAULT_IMAGE_EDITOR, editorDifferenceNote, versionMakerNote } from "@/lib/ai/image-edit";
 import { getModel } from "@/lib/ai/models";
 import { CAPTION_COST_ROW, IMAGE_COST_ROW } from "@/lib/brief-edit";
 import { IMAGE_PROMPT_ROW } from "@/lib/image-prompt";
@@ -782,7 +782,7 @@ async function versionViews(
       modelId,
       prompts: piecePrompts(source.calls),
       switchNote: editorDifferenceNote(DEFAULT_IMAGE_EDITOR.modelId, modelId),
-      retryNote: fluxRetryNote(source.calls),
+      versionNote: versionMakerNote(source.calls),
     });
   }
   return views;

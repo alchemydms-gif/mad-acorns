@@ -97,7 +97,7 @@ export function DraftScreen({
               modelId: "",
               prompts: variant.imagePrompts,
               switchNote: "",
-              retryNote: "",
+              versionNote: "",
             },
           ]
         : [];
@@ -324,9 +324,9 @@ export function DraftScreen({
               </div>
             </div>
           ) : null}
-          {selected?.retryNote ? (
+          {selected?.versionNote ? (
             <p role="status" className="mt-3 text-sm text-ink">
-              {selected.retryNote}
+              {selected.versionNote}
             </p>
           ) : null}
           {variant ? <p className="mt-2 text-sm text-muted">Picture shape {variant.ratio}</p> : null}

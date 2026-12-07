@@ -106,7 +106,7 @@ export type PictureVersionView = {
   modelId: string;
   prompts: PiecePrompt[];
   switchNote: string;
-  retryNote: string;
+  versionNote: string;
 };
 
 export type DraftCaptionView = {

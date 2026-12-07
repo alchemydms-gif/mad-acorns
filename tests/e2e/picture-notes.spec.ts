@@ -36,7 +36,8 @@ test("change with my notes edits the picture, retries once, and can go back a ve
   await expect(draft.getByLabel("Change with my notes")).toBeVisible();
   await expect(draft.getByRole("button", { name: "Change with my notes · up to $0.179" })).toBeVisible();
   await expect(draft.getByRole("button", { name: "Precise edit · up to $0.166" })).toBeVisible();
-  await expect(draft.getByText("Edited with FLUX. The original was made with GPT Image.")).toBeVisible();
+  await expect(draft.getByText("This edit will use FLUX. This picture was made with GPT Image.")).toBeVisible();
+  await expect(draft.getByText("Edited with FLUX.")).toHaveCount(0);
   await expect(draft.getByText("Picture shape 4:5")).toBeVisible();
   await draft.getByLabel("Change with my notes").fill("make the jar blue");
   await expect(draft.getByLabel("Change with my notes")).toHaveValue("make the jar blue");
@@ -47,6 +48,8 @@ test("change with my notes edits the picture, retries once, and can go back a ve
   await expect(page.getByRole("heading", { name: "Review the draft" })).toBeVisible();
   const retried = page.locator("main").filter({ has: page.getByRole("heading", { name: "Review the draft" }) });
   await expect(retried.getByText("FLUX declined this edit, so GPT Image made it.")).toBeVisible();
+  await expect(retried.getByText("This edit will use FLUX. This picture was made with GPT Image.")).toBeVisible();
+  await expect(retried.getByText("Edited with FLUX. The original was made with GPT Image.")).toHaveCount(0);
   await expect(retried.getByText("Version 2 of 2")).toBeVisible();
   await expect(retried.getByRole("button", { name: "Try a precise edit" })).toHaveCount(0);
   await retried.getByText("Prompt sent for the picture").click();
@@ -93,6 +96,8 @@ test("change with my notes edits the picture, retries once, and can go back a ve
   await stayed.getByText("Prompt sent for the picture").click();
   await expect(stayed.getByText("add a blue ribbon")).toBeVisible();
   await expect(stayed.getByText("Aspect ratio: 4:5")).toHaveCount(1);
+  await expect(stayed.getByText("Edited with FLUX.")).toBeVisible();
+  await expect(stayed.getByText("This edit will use FLUX.")).toHaveCount(0);
   await page.screenshot({ path: `${artifacts}/notes-reopened-draft.png`, fullPage: true });
 
   const draftId = href?.slice("/draft/".length) ?? "";

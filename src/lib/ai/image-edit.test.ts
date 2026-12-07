@@ -3,10 +3,12 @@ import {
   IMAGE_EDIT_MODELS,
   editCallCeilingMicros,
   editModelFor,
+  EDITED_WITH_FLUX,
   editorDifferenceNote,
   fluxRetryNote,
   inputImageReserveMicros,
   modelCanEdit,
+  versionMakerNote,
 } from "./image-edit";
 
 const flux = "black-forest-labs/flux-3-1-image";
@@ -37,13 +39,15 @@ test("editModelFor switches a model that cannot edit, including MAI, to FLUX", (
     qualityTier: "draft",
     switched: true,
   });
-  expect(editorDifferenceNote(flux, gpt)).toBe("Edited with FLUX. The original was made with GPT Image.");
-  expect(editorDifferenceNote(flux, mai)).toBe("Edited with FLUX. The original was made with MAI.");
-  expect(editorDifferenceNote(gpt, flux)).toBe("Edited with GPT Image. The original was made with FLUX.");
+  expect(editorDifferenceNote(flux, gpt)).toBe("This edit will use FLUX. This picture was made with GPT Image.");
+  expect(editorDifferenceNote(flux, mai)).toBe("This edit will use FLUX. This picture was made with MAI.");
   expect(editorDifferenceNote(flux, flux)).toBe("");
-  expect(fluxRetryNote([{ modelId: gpt, fallbackFromModelId: flux }])).toBe(
-    "FLUX declined this edit, so GPT Image made it.",
-  );
+  expect(editorDifferenceNote(flux, "")).toBe("");
+  const decline = [{ modelId: gpt, fallbackFromModelId: flux, prompt: "make it blue. Change only what this note says." }];
+  expect(fluxRetryNote(decline)).toBe("FLUX declined this edit, so GPT Image made it.");
+  expect(versionMakerNote(decline)).toBe("FLUX declined this edit, so GPT Image made it.");
+  expect(versionMakerNote([{ modelId: flux, prompt: "navy. Change only what this note says." }])).toBe(EDITED_WITH_FLUX);
+  expect(versionMakerNote([{ modelId: flux, prompt: "A glass jar. Aspect ratio: 4:5" }])).toBe("");
   expect(fluxRetryNote([{ modelId: flux }])).toBe("");
 });
 
