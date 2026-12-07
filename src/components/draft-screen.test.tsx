@@ -16,6 +16,7 @@ const view: DraftView = {
   pictureNote: "",
   captionRedoLabel: "Redo caption · up to $0.18",
   imageRedoLabel: "Redo image · up to $0.15",
+  redoBothLabel: "Redo both · up to $0.33",
   variants: [
     {
       draftId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
@@ -26,6 +27,7 @@ const view: DraftView = {
       imageUrl: "https://files.example/storage/v1/object/sign/post-draft-images/a/b/picture.png?token=short-lived",
       ratio: "4:5",
       imagePrompts: [{ label: "Prompt sent", prompt: "EXACT PICTURE PROMPT" }],
+      captionAhead: false,
       captions: [
         {
           handleId: "22222222-2222-4222-8222-222222222222",
@@ -66,6 +68,8 @@ test("the draft screen shows each redo with its ceiling before the click", () =>
   expect(html).toContain("Prompt sent for the caption");
   expect(html).not.toContain("Approve");
   expect(html).not.toContain("This is a saved post.");
+  expect(html).not.toContain("may no longer match");
+  expect(html).not.toContain("Redo both");
 });
 
 test("a reopened post shows the saved prompts and does not offer to finish the open post", () => {
@@ -113,6 +117,22 @@ test("the picture frame stays on the picture's ratio when another handle is sele
   expect(html).toContain("Picture shape 16:9");
   expect(html).not.toContain("4:5");
   expect(html).not.toContain("for X");
+});
+
+test("redoing only the caption warns and offers to redo both", () => {
+  const html = renderToStaticMarkup(
+    <DraftScreen
+      workspaceId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+      view={{
+        ...view,
+        variants: [{ ...view.variants[0], captionAhead: true }],
+      }}
+    />,
+  );
+  expect(html).toContain("This caption was rewritten, so the picture may no longer match it.");
+  expect(html).toContain("Redo caption · up to $0.18");
+  expect(html).toContain("Redo both · up to $0.33");
+  expect(html).toContain("Redo image · up to $0.15");
 });
 
 test("a redo control stays hidden until that row's ceiling is known", () => {

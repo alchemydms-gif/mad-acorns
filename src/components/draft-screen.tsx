@@ -6,6 +6,7 @@ import { makePostAction, redoPostAction } from "@/app/shape/actions";
 import { COST_UNAVAILABLE_MESSAGE } from "@/lib/brief-view";
 import {
   BACK_TO_HISTORY,
+  CAPTION_PICTURE_DRIFT,
   CAPTION_PROMPT_SENT,
   CHANGE_BRIEF,
   COPY_CAPTION,
@@ -19,6 +20,8 @@ import {
   PARTIAL_MESSAGE,
   PICTURE_PROMPT_SENT,
   PROMPT_NOT_SAVED,
+  REDO_BOTH_HINT,
+  REDO_BOTH_TITLE,
   REDO_CAPTION_HINT,
   REDO_CAPTION_TITLE,
   REDO_IMAGE_HINT,
@@ -67,7 +70,7 @@ export function DraftScreen({
   const [copied, setCopied] = useState("");
   const [copyError, setCopyError] = useState("");
   const [error, setError] = useState("");
-  const [pendingPiece, setPendingPiece] = useState<"image" | "caption" | "finish" | null>(null);
+  const [pendingPiece, setPendingPiece] = useState<"image" | "caption" | "both" | "finish" | null>(null);
   const variant = view.variants[Math.min(variantIndex, view.variants.length - 1)] ?? view.variants[0];
   const captionIndex = variant ? Math.min(tabIndex, Math.max(variant.captions.length - 1, 0)) : 0;
   const caption = variant?.captions[captionIndex];
@@ -120,7 +123,7 @@ export function DraftScreen({
     });
   }
 
-  function redo(piece: "image" | "caption") {
+  function redo(piece: "image" | "caption" | "both") {
     if (!variant) return;
     setError("");
     setPendingPiece(piece);
@@ -132,8 +135,22 @@ export function DraftScreen({
   }
 
   if (pending) {
-    const title = pendingPiece === "image" ? REDO_IMAGE_TITLE : pendingPiece === "caption" ? REDO_CAPTION_TITLE : GENERATING_TITLE;
-    const hint = pendingPiece === "image" ? REDO_IMAGE_HINT : pendingPiece === "caption" ? REDO_CAPTION_HINT : GENERATING_HINT;
+    const title =
+      pendingPiece === "image"
+        ? REDO_IMAGE_TITLE
+        : pendingPiece === "caption"
+          ? REDO_CAPTION_TITLE
+          : pendingPiece === "both"
+            ? REDO_BOTH_TITLE
+            : GENERATING_TITLE;
+    const hint =
+      pendingPiece === "image"
+        ? REDO_IMAGE_HINT
+        : pendingPiece === "caption"
+          ? REDO_CAPTION_HINT
+          : pendingPiece === "both"
+            ? REDO_BOTH_HINT
+            : GENERATING_HINT;
     return (
       <main className="mx-auto flex w-full max-w-[720px] flex-col items-center gap-3 px-[max(1rem,3vw)] pt-16 pb-16 text-center">
         <h1>{title}</h1>
@@ -266,10 +283,20 @@ export function DraftScreen({
             onChange={(event) => editAlt(event.target.value)}
             className="mt-1 min-h-16 w-full rounded-[10px] border border-line bg-bg px-3 py-[11px] text-base text-ink"
           />
-          <div className="mt-4 flex flex-wrap gap-2">
+          {variant?.captionAhead ? (
+            <p role="status" className="mt-4 text-sm text-danger">
+              {CAPTION_PICTURE_DRIFT}
+            </p>
+          ) : null}
+          <div className={`flex flex-wrap gap-2 ${variant?.captionAhead ? "mt-3" : "mt-4"}`}>
             {caption && view.captionRedoLabel ? (
               <button type="button" className={button} onClick={() => redo("caption")}>
                 {view.captionRedoLabel}
+              </button>
+            ) : null}
+            {caption && variant?.captionAhead ? (
+              <button type="button" className={button} onClick={() => redo("both")}>
+                {view.redoBothLabel}
               </button>
             ) : null}
             <button type="button" className={button} onClick={() => void copy()} disabled={!text.trim()}>

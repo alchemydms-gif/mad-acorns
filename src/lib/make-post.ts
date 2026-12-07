@@ -1,9 +1,12 @@
-// Makes a post from a saved brief, and can redo one piece of it.
+// Makes a post from a saved brief, and can redo one piece or the caption and the picture together.
 // One caption per handle, on the top text row. One picture per version, on the admin-selected image row.
 // Those are the rows the brief's cost line already prices. Model ids stay in model_configs.
 // Every call goes through generate(), which checks the monthly cap and writes the generations row.
 // A caption that is not usable JSON is asked once more. That second call is logged too.
-// Making the post skips pieces already stored. Redo asks for one piece and leaves the rest.
+// The first handle's caption is written first and names any on-image text and the main subject.
+// Those two fields ride along in that same caption call. There is no extra model call.
+// The picture prompt sent is the stored brief prompt plus those fields. The stored prompt is not replaced.
+// Making the post skips pieces already stored. Redo caption leaves the picture. Redo both does caption, then picture.
 
 import { Buffer } from "node:buffer";
 import {
@@ -18,8 +21,8 @@ import { CAPTION_COST_ROW, IMAGE_COST_ROW } from "@/lib/brief-edit";
 import { type PictureTier } from "@/lib/picture-tier";
 import { VARIATIONS_MAX, VARIATIONS_MIN, type CreativeBrief } from "@/lib/brief-schema";
 import { PICK_HANDLE_MESSAGE, POST_CAP_MESSAGE } from "@/lib/brief-view";
-import { pieceCall, type HistoryCall } from "@/lib/piece-calls";
-import { composeImagePrompt, pictureAspectRatio } from "@/lib/platform-norms";
+import { callsPayload, pieceCall, type HistoryCall } from "@/lib/piece-calls";
+import { ASPECT_RATIO_MARK, composeImagePrompt, pictureAspectRatio } from "@/lib/platform-norms";
 import { compileCaptionPrompt, type KeptPostExamples } from "@/lib/prompt-compiler";
 import {
   CAPTION_BAD_MESSAGE,
@@ -56,6 +59,29 @@ const INSTRUCTION = [
   "Follow this brief:",
 ].join("\n");
 
+// The first handle's caption also names what the picture must show.
+// The caption text the user sees stays the caption field alone.
+const DRIVING_INSTRUCTION = [
+  "Return JSON only, no markdown.",
+  '{"caption":"","hashtags":[],"altText":"","onImageText":"","subject":""}',
+  "caption is the post text without a trailing hashtag line, within the length below.",
+  "hashtags is the list of tags, each starting with #, within the count below.",
+  "altText is one short sentence describing the picture for someone who cannot see it.",
+  "onImageText is the exact short text that must appear on the picture, or an empty string if the picture should have no text.",
+  "subject is the main thing in the picture, in a few words.",
+  "Do not mention onImageText or subject inside the caption.",
+  "Follow this brief:",
+].join("\n");
+
+const ON_IMAGE_MAX = 80;
+const SUBJECT_MAX = 200;
+const NONE_TEXT = /^(none|no text|n\/a|na|null|nil|-|—|\(none\)|no words|nothing)$/i;
+
+export type PictureMatch = {
+  onImageText: string;
+  subject: string;
+};
+
 export type MadeCaption = {
   variant: number;
   handleId: string;
@@ -64,6 +90,7 @@ export type MadeCaption = {
   caption: string;
   hashtags: string[];
   altText: string;
+  pictureMatch: PictureMatch | null;
   calls: HistoryCall[];
 };
 
@@ -82,6 +109,8 @@ export type StoredPiece = {
   variant: number;
   handleIds: readonly string[];
   hasImage: boolean;
+  // The first handle's saved on-image text and subject, when that caption already exists.
+  drivingMatch?: PictureMatch | null;
 };
 
 export type MakeResult = {
@@ -121,7 +150,8 @@ export function buildCaptionRequest(input: {
 }): GenerateRequest {
   const handle = input.brief.handles[input.handleIndex];
   const compiled = handle ? compileCaptionPrompt(input.brief, handle, NO_KEPT_POSTS) : "";
-  const body = `${INSTRUCTION}\n${compiled}`;
+  const instruction = input.handleIndex === 0 ? DRIVING_INSTRUCTION : INSTRUCTION;
+  const body = `${instruction}\n${compiled}`;
   const prefix = input.retry ? "Your previous reply was not valid JSON. Return only the JSON object.\n" : "";
   return {
     workspaceId: input.workspaceId,
@@ -132,23 +162,104 @@ export function buildCaptionRequest(input: {
   };
 }
 
+function cleanField(value: unknown, max: number): string {
+  const raw = typeof value === "string" ? value : Array.isArray(value) && typeof value[0] === "string" ? value[0] : "";
+  return clip(raw.replace(/Aspect ratio:/gi, "aspect").replace(/\s+/g, " ").trim(), max);
+}
+
+function subjectFromCaption(caption: string): string {
+  const line = caption.replace(/\s+/g, " ").trim();
+  if (!line) return "";
+  const sentence = line.split(/(?<=[.!?])\s/u)[0] ?? line;
+  const withoutTags = sentence.replace(/#[\p{L}\p{N}_]+/gu, "").replace(/\s+/g, " ").trim();
+  return clip(withoutTags.replace(/Aspect ratio:/gi, "aspect"), SUBJECT_MAX);
+}
+
+export function normalizePictureMatch(onImageText: unknown, subject: unknown, caption: string): PictureMatch {
+  let text = cleanField(onImageText, ON_IMAGE_MAX).replace(/^["'“”]+|["'“”]+$/g, "").trim();
+  if (NONE_TEXT.test(text)) text = "";
+  const named = cleanField(subject, SUBJECT_MAX);
+  return { onImageText: text, subject: named || subjectFromCaption(caption) };
+}
+
+export function parsePictureMatch(reply: string, caption: string): PictureMatch {
+  const parsed = jsonObject(reply);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return normalizePictureMatch("", "", caption);
+  }
+  const record = parsed as Record<string, unknown>;
+  return normalizePictureMatch(
+    record.onImageText ?? record.on_image_text ?? record.textOnImage ?? record.overlayText,
+    record.subject ?? record.mainSubject ?? record.main_subject,
+    caption,
+  );
+}
+
+export function alignmentInstruction(match: PictureMatch): string {
+  const text = match.onImageText.trim();
+  const subject = match.subject.trim();
+  const textLine = text
+    ? `Text on the picture: render exactly this and no other words: ${text}. Ignore any different words the description above tells you to put on the picture. This text rule wins over any words named earlier.`
+    : "Text on the picture: do not render any words, letters, or numbers. Ignore any words the description above tells you to put on the picture. This text rule wins over any words named earlier.";
+  const subjectLine = subject
+    ? `Main subject: the picture's main subject must be ${subject}.`
+    : "Main subject: the picture's main subject must match the caption.";
+  return `${textLine} ${subjectLine}`;
+}
+
+// The stored brief prompt stays intact, including the owner's picture direction.
+// The caption's text rule is added after it, and exactly one aspect-ratio line stays at the end.
+export function alignImagePrompt(stored: string, ratio: string, match: PictureMatch | null): string {
+  const composed = composeImagePrompt(stored, ratio);
+  if (!composed || !match) return composed;
+  const instruction = alignmentInstruction(match);
+  const at = composed.lastIndexOf(ASPECT_RATIO_MARK);
+  if (at < 0) return `${composed} ${instruction}`;
+  const body = composed.slice(0, at).trim();
+  const shape = composed.slice(at).trim();
+  return `${body} ${instruction} ${shape}`;
+}
+
+export function callsWithPictureMatch(calls: readonly HistoryCall[], match: PictureMatch | null): unknown[] {
+  const payload = callsPayload(calls);
+  if (!match) return payload;
+  return [...payload, { pictureMatch: { onImageText: match.onImageText, subject: match.subject } }];
+}
+
+export function pictureMatchFromStored(calls: unknown, caption: string): PictureMatch {
+  if (Array.isArray(calls)) {
+    for (let index = calls.length - 1; index >= 0; index -= 1) {
+      const item = calls[index];
+      if (!item || typeof item !== "object") continue;
+      const marker = (item as { pictureMatch?: unknown }).pictureMatch;
+      if (!marker || typeof marker !== "object") continue;
+      const row = marker as { onImageText?: unknown; subject?: unknown };
+      return normalizePictureMatch(row.onImageText, row.subject, caption);
+    }
+  }
+  return normalizePictureMatch("", "", caption);
+}
+
 export function buildImageRequest(input: {
   brief: CreativeBrief;
   workspaceId: string;
   userId: string;
   pictureTier?: PictureTier;
+  match?: PictureMatch | null;
 }): GenerateRequest {
   const ratio = pictureAspectRatio(input.brief);
   // The stored picture prompt already includes the owner's picture direction
   // when they set one. Make and redo send that prompt. They do not call the
   // text model again to fold the direction in. composeImagePrompt still adds
-  // exactly one aspect-ratio line.
+  // exactly one aspect-ratio line. When a caption match is passed, the
+  // caption's on-image text and subject are added in front of that line.
+  // This does not write back onto the brief's stored imagePrompt.
   return {
     workspaceId: input.workspaceId,
     userId: input.userId,
     assetType: IMAGE_COST_ROW.assetType,
     qualityTier: input.pictureTier === "standard" ? "standard" : IMAGE_COST_ROW.qualityTier,
-    prompt: composeImagePrompt(input.brief.imagePrompt, ratio),
+    prompt: alignImagePrompt(input.brief.imagePrompt, ratio, input.match ?? null),
     imageAspectRatio: ratio,
   };
 }
@@ -357,7 +468,9 @@ function callsFor(result: GenerateResult, prompt: string): HistoryCall[] {
   return calls;
 }
 
-type ProducedCaption = { parts: CaptionParts; warning: string; calls: HistoryCall[] } | { error: string };
+type ProducedCaption =
+  | { parts: CaptionParts; pictureMatch: PictureMatch; warning: string; calls: HistoryCall[] }
+  | { error: string };
 type ProducedImage = { file: ImageFile; warning: string; calls: HistoryCall[] } | { error: string };
 
 async function produceCaption(input: {
@@ -370,6 +483,7 @@ async function produceCaption(input: {
 }): Promise<ProducedCaption> {
   let warning = input.warning;
   let parts: CaptionParts | null = null;
+  let pictureMatch = normalizePictureMatch("", "", "");
   const calls: HistoryCall[] = [];
   try {
     const firstRequest = buildCaptionRequest({
@@ -383,6 +497,7 @@ async function produceCaption(input: {
     warning = remembered(warning, first);
     calls.push(...callsFor(first, firstRequest.prompt));
     parts = parseCaptionReply(first.reply);
+    if (parts) pictureMatch = parsePictureMatch(first.reply, parts.caption);
     if (!parts) {
       const retryRequest = buildCaptionRequest({
         brief: input.brief,
@@ -395,12 +510,13 @@ async function produceCaption(input: {
       warning = remembered(warning, second);
       calls.push(...callsFor(second, retryRequest.prompt));
       parts = parseCaptionReply(second.reply);
+      if (parts) pictureMatch = parsePictureMatch(second.reply, parts.caption);
     }
   } catch (error) {
     return { error: modelProblem(error, "caption") };
   }
   if (!parts) return { error: CAPTION_BAD_MESSAGE };
-  return { parts, warning, calls };
+  return { parts, pictureMatch, warning, calls };
 }
 
 async function produceImage(input: {
@@ -450,6 +566,8 @@ export async function makePost(input: {
 
   for (let variant = 1; variant <= versions; variant += 1) {
     const stored = pieceFor(existing, variant);
+    let match: PictureMatch | null = null;
+    let wroteDriving = false;
     for (let handleIndex = 0; handleIndex < brief.handles.length; handleIndex += 1) {
       const handle = brief.handles[handleIndex];
       if (!handle) continue;
@@ -464,6 +582,10 @@ export async function makePost(input: {
       });
       if ("error" in produced) return { error: produced.error, complete: false };
       warning = produced.warning;
+      if (handleIndex === 0) {
+        match = produced.pictureMatch;
+        wroteDriving = true;
+      }
       try {
         await input.onCaption({
           variant,
@@ -471,6 +593,7 @@ export async function makePost(input: {
           handleName: handle.name,
           platform: handle.platform,
           ...produced.parts,
+          pictureMatch: handleIndex === 0 ? produced.pictureMatch : null,
           calls: produced.calls,
         });
       } catch (error) {
@@ -479,9 +602,10 @@ export async function makePost(input: {
     }
 
     if (stored?.hasImage) continue;
+    if (!wroteDriving) match = stored?.drivingMatch ?? null;
     const image = await produceImage({
       call,
-      request: buildImageRequest(pictureRequest),
+      request: buildImageRequest({ ...pictureRequest, match }),
       fetchImpl,
       warning,
     });
@@ -526,6 +650,7 @@ export async function redoCaptionPiece(input: {
       handleName: handle.name,
       platform: handle.platform,
       ...produced.parts,
+      pictureMatch: handleIndex === 0 ? produced.pictureMatch : null,
       calls: produced.calls,
     });
   } catch (error) {
@@ -540,20 +665,23 @@ export async function redoImagePiece(input: {
   userId: string;
   variant: number;
   pictureTier?: PictureTier;
+  match?: PictureMatch | null;
   generateImpl?: GenerateFn;
   fetchImpl?: typeof fetch;
   onImage: (image: MadeImage) => Promise<void>;
 }): Promise<MakeResult> {
   // Redo picture sends the stored prompt, which already includes the owner's
-  // picture direction. No extra text call. A later "different take" redo must
-  // keep honoring brief.pictureDirection: any new prompt it writes still
-  // follows that direction, and the one aspect-ratio line stays the only shape line.
+  // picture direction, plus the caption currently on the draft. No extra text
+  // call. A later "different take" redo must keep honoring brief.pictureDirection:
+  // any new prompt it writes still follows that direction, and the one
+  // aspect-ratio line stays the only shape line.
   const call = input.generateImpl ?? ((request: GenerateRequest) => generate(request));
   const request = buildImageRequest({
     brief: input.brief,
     workspaceId: input.workspaceId,
     userId: input.userId,
     pictureTier: input.pictureTier,
+    match: input.match ?? null,
   });
   if (!request.prompt) return { error: NO_IMAGE_PROMPT_MESSAGE, complete: false };
   const image = await produceImage({
@@ -569,4 +697,69 @@ export async function redoImagePiece(input: {
     return { error: modelProblem(error, "image"), complete: false };
   }
   return { error: image.warning || null, complete: true };
+}
+
+export type RedoBothResult = {
+  error: string | null;
+  captionSaved: boolean;
+  imageSaved: boolean;
+};
+
+// New caption first, then a picture aligned to that caption when it is the first handle.
+// A later handle's new caption is saved, and the picture still follows the first handle.
+export async function redoCaptionAndImage(input: {
+  brief: CreativeBrief;
+  workspaceId: string;
+  userId: string;
+  variant: number;
+  handleId: string;
+  priorMatch: PictureMatch | null;
+  pictureTier?: PictureTier;
+  generateImpl?: GenerateFn;
+  fetchImpl?: typeof fetch;
+  onCaption: (caption: MadeCaption) => Promise<void>;
+  onImage: (image: MadeImage) => Promise<void>;
+}): Promise<RedoBothResult> {
+  const handleIndex = input.brief.handles.findIndex((handle) => handle.id === input.handleId);
+  const handle = input.brief.handles[handleIndex];
+  if (!handle) return { error: REDO_MISSING_MESSAGE, captionSaved: false, imageSaved: false };
+  const call = input.generateImpl ?? ((request: GenerateRequest) => generate(request));
+  const produced = await produceCaption({
+    call,
+    brief: input.brief,
+    handleIndex,
+    workspaceId: input.workspaceId,
+    userId: input.userId,
+    warning: "",
+  });
+  if ("error" in produced) return { error: produced.error, captionSaved: false, imageSaved: false };
+  const driving = handleIndex === 0;
+  try {
+    await input.onCaption({
+      variant: input.variant,
+      handleId: handle.id,
+      handleName: handle.name,
+      platform: handle.platform,
+      ...produced.parts,
+      pictureMatch: driving ? produced.pictureMatch : null,
+      calls: produced.calls,
+    });
+  } catch (error) {
+    return { error: modelProblem(error, "caption"), captionSaved: false, imageSaved: false };
+  }
+  const match = driving ? produced.pictureMatch : input.priorMatch;
+  const image = await redoImagePiece({
+    brief: input.brief,
+    workspaceId: input.workspaceId,
+    userId: input.userId,
+    variant: input.variant,
+    pictureTier: input.pictureTier,
+    match,
+    generateImpl: call,
+    fetchImpl: input.fetchImpl,
+    onImage: input.onImage,
+  });
+  if (!image.complete) return { error: image.error, captionSaved: true, imageSaved: false };
+  const notice = image.error || produced.warning || null;
+  return { error: notice, captionSaved: true, imageSaved: true };
 }
