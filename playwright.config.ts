@@ -22,6 +22,8 @@ export default defineConfig({
       MAD_ACORNS_STYLE_FIXTURE: "1",
       // Browser tests never call OpenRouter. The dev server substitutes a canned post.
       MAD_ACORNS_POST_FIXTURE: "1",
+      // Browser tests never call OpenRouter. The test-edits page substitutes canned pictures.
+      MAD_ACORNS_EDIT_FIXTURE: "1",
     },
   },
 });

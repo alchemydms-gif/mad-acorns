@@ -5,7 +5,12 @@
 // request_api = images use the Image API. That API has no max_price field, so
 // the ceiling is enforced here: a per-image row reserves the stored per-image
 // ceiling and refuses before the call when that amount would exceed the row
-// or the monthly cap. Image draft stores 25 percent above its published price.
+// or the monthly cap. An edit also sends the current picture. The Image API
+// takes it as input_references. A chat image row takes it as an image_url
+// part. The bytes and any picture URL stay out of the generation log and
+// out of server logs. The reserve and the ceiling add that input picture's
+// listed price, plus a margin, on top of the row ceiling. Image draft stores
+// 25 percent above its published price.
 // Image standard and best store a temporary flat ceiling until a measured
 // call replaces it. The cap check still reserves that estimate. It does not
 // reserve the measured charge, which is only known after the call.
@@ -38,6 +43,7 @@
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { ASPECT_RATIO_MARK } from "@/lib/platform-norms";
+import { editCallCeilingMicros, editModelFor, inputImageReserveMicros, modelCanEdit } from "./image-edit";
 import { getModel, type AssetType, type ModelChoice, type QualityTier } from "./models";
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
@@ -72,10 +78,17 @@ const ASPECT_RATIO_STAND_INS: Record<string, Readonly<Record<string, string>>> =
     "4:5": "3:4",
   },
 };
-// Image API models whose endpoint lists seed, checked 2026-12-07.
-// These current rows do not, so a seed is left off and the call still goes:
-// openai/gpt-image-2.6-sunburst, microsoft/mai-image-2.7, black-forest-labs/flux-3-1-image.
-const IMAGE_SEED_MODELS = new Set(["bytedance-seed/seedream-4.5"]);
+// Image API models whose GET /api/v1/models/<id>/endpoints listing includes seed.
+// Checked 2026-12-07 with an unauthenticated GET. A seed is sent only for these.
+// openai/gpt-image-2.6-sunburst: seed
+// black-forest-labs/flux-3-1-image: seed
+// microsoft/mai-image-2.7: no seed
+// bytedance-seed/seedream-4.5: seed, and it is not a current row
+const IMAGE_SEED_MODELS = new Set([
+  "openai/gpt-image-2.6-sunburst",
+  "black-forest-labs/flux-3-1-image",
+  "bytedance-seed/seedream-4.5",
+]);
 const IMAGE_SEED_MAX = 2_147_483_647;
 // Unknown image models get the ratios all three current models accept.
 const SHARED_IMAGE_ASPECT_RATIOS = ["1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3"] as const;
@@ -168,6 +181,9 @@ export type GenerateResult = {
   // Set when a fallback model made the image after the chosen model declined it.
   fallbackFromModelId?: string;
   fallbackNote?: string;
+  // Set on an edit. True when the picture's model cannot edit, so another model ran.
+  editSwitched?: boolean;
+  editSwitchedFromModelId?: string;
   // A moderation refusal that reported a charge, kept so the post total includes it.
   chargedRefusal?: ChargedRefusal;
 };
@@ -369,11 +385,19 @@ function normalizedImageSeed(value: number | undefined): number | null {
   return value;
 }
 
+function imageReference(image: GenerateImageInput): Record<string, unknown> {
+  return {
+    type: "image_url",
+    image_url: { url: `data:${image.mediaType};base64,${image.base64}` },
+  };
+}
+
 function imageRequestBody(
   model: ModelChoice,
   prompt: string,
   aspectRatio: string | null,
   seed: number | null,
+  images: readonly GenerateImageInput[],
 ): Record<string, unknown> {
   const quality = imageQualityToSend(model);
   const resolution = imageResolutionToSend(model);
@@ -386,6 +410,7 @@ function imageRequestBody(
     ...(aspectRatio ? { aspect_ratio: aspectRatio } : {}),
     ...(quality ? { quality } : {}),
     ...(seed !== null ? { seed } : {}),
+    ...(images.length > 0 ? { input_references: images.map(imageReference) } : {}),
   };
 }
 
@@ -1209,9 +1234,15 @@ async function attemptModel(model: ModelChoice, ctx: CallContext, requestedAspec
     throw new CostCeilingError("This image model has no per-image price ceiling, so the call was not sent.");
   }
 
-  const reserved = reservationMicros(model, ctx.prompt, ctx.assetType === "text" ? ctx.images.length : 0);
-  const ceiling = toMicros(model.maxCostUsd);
-  if (ceiling === null) throw new GatewayError("The model ceiling is not a valid number.");
+  const editing = ctx.assetType === "image" && ctx.images.length > 0;
+  const outputReserved = reservationMicros(model, ctx.prompt, ctx.assetType === "text" ? ctx.images.length : 0);
+  const inputReserved = editing ? inputImageReserveMicros(model.modelId, ctx.images.length) : 0;
+  const reserved = outputReserved + inputReserved;
+  const rowCeiling = toMicros(model.maxCostUsd);
+  if (rowCeiling === null) throw new GatewayError("The model ceiling is not a valid number.");
+  // An edit's ceiling is the row ceiling plus the same input-picture reserve.
+  // The output portion is still refused when it alone passes the row ceiling.
+  const ceiling = editing ? editCallCeilingMicros(rowCeiling, model.modelId, ctx.images.length) : rowCeiling;
   if (reserved > ceiling) {
     throw new CostCeilingError(
       `This call could cost up to ${dollars(reserved)}, over the ${dollars(ceiling)} ceiling for this model.`,
@@ -1242,7 +1273,7 @@ async function attemptModel(model: ModelChoice, ctx: CallContext, requestedAspec
   const endpoint = imageApi ? OPENROUTER_IMAGES_URL : OPENROUTER_URL;
   const seed = imageApi && imageModelAcceptsSeed(model.modelId) ? ctx.imageSeed : null;
   const requestBody = imageApi
-    ? imageRequestBody(model, ctx.prompt, sentAspect, seed)
+    ? imageRequestBody(model, ctx.prompt, sentAspect, seed, ctx.images)
     : chatRequestBody(model, ctx.prompt, ctx.assetType, ctx.images);
   let response: Response;
   try {
@@ -1445,6 +1476,7 @@ async function completeCall(
   ctx: CallContext,
   fallbackFromModelId: string | null,
   priorRefusal: RefusalRecord | null,
+  switchedFrom: string | null,
 ): Promise<GenerateResult> {
   const parsed = attempt.parsed;
   const calledAt = new Date().toISOString();
@@ -1526,7 +1558,67 @@ async function completeCall(
     ...(fallbackFromModelId ? { fallbackFromModelId } : {}),
     ...(fallbackNote ? { fallbackNote: scrub(fallbackNote, ctx.apiKey) } : {}),
     ...(chargedRefusal ? { chargedRefusal } : {}),
+    ...(ctx.assetType === "image" && ctx.images.length > 0
+      ? {
+          editSwitched: Boolean(switchedFrom),
+          ...(switchedFrom ? { editSwitchedFromModelId: switchedFrom } : {}),
+        }
+      : {}),
   };
+}
+
+async function findEditModel(supabase: SupabaseClient, skip: ReadonlySet<string>): Promise<ModelChoice | null> {
+  for (const tier of ["best", "standard", "draft"] as const) {
+    let row: ModelChoice;
+    try {
+      row = await getModel(supabase, "image", tier);
+    } catch {
+      continue;
+    }
+    if (skip.has(row.modelId) || !modelCanEdit(row.modelId)) continue;
+    return row;
+  }
+  return null;
+}
+
+async function modelForEdit(
+  supabase: SupabaseClient,
+  model: ModelChoice,
+  editing: boolean,
+): Promise<{ model: ModelChoice; switchedFrom: string | null }> {
+  if (!editing || modelCanEdit(model.modelId)) return { model, switchedFrom: null };
+  const choice = editModelFor(model.modelId);
+  try {
+    const preferred = await getModel(supabase, "image", choice.qualityTier);
+    if (modelCanEdit(preferred.modelId) && preferred.modelId !== model.modelId) {
+      return { model: preferred, switchedFrom: model.modelId };
+    }
+  } catch {
+    // The preferred row is missing. Another editor on the list can still run.
+  }
+  const other = await findEditModel(supabase, new Set([model.modelId]));
+  if (!other) throw new GatewayError("No picture editor is available.", 400);
+  return { model: other, switchedFrom: model.modelId };
+}
+
+async function imageFallback(
+  supabase: SupabaseClient,
+  model: ModelChoice,
+  editing: boolean,
+): Promise<{ kind: "model"; model: ModelChoice } | { kind: "none" } | { kind: "missing" }> {
+  const tier = model.fallbackQualityTier;
+  if (!tier) return { kind: "none" };
+  let configured: ModelChoice;
+  try {
+    configured = await getModel(supabase, "image", tier);
+  } catch {
+    return { kind: "missing" };
+  }
+  if (configured.modelId === model.modelId) return { kind: "none" };
+  if (!editing || modelCanEdit(configured.modelId)) return { kind: "model", model: configured };
+  const other = await findEditModel(supabase, new Set([model.modelId, configured.modelId]));
+  if (other) return { kind: "model", model: other };
+  return { kind: "none" };
 }
 
 export async function generate(request: GenerateRequest, deps: GatewayDeps = {}): Promise<GenerateResult> {
@@ -1538,14 +1630,19 @@ export async function generate(request: GenerateRequest, deps: GatewayDeps = {})
   }
 
   const images = normalizeImages(request.images);
-  if (images.length > 0 && request.assetType !== "text") {
+  if (images.length > 0 && request.assetType !== "text" && request.assetType !== "image") {
     throw new GatewayError("Photos can only be read by a text model.", 400);
+  }
+  if (request.assetType === "image" && images.length > 1) {
+    throw new GatewayError("An edit takes one picture.", 400);
   }
   const requestedAspect = request.assetType === "image" ? request.imageAspectRatio?.trim() || null : null;
   const supabase = deps.supabase ?? (await serviceClient());
   const fetchImpl = deps.fetchImpl ?? fetch;
   const apiKey = deps.apiKey !== undefined ? deps.apiKey : await openRouterKey();
-  const model = await getModel(supabase, request.assetType, request.qualityTier);
+  const lookedUp = await getModel(supabase, request.assetType, request.qualityTier);
+  const chosen = await modelForEdit(supabase, lookedUp, request.assetType === "image" && images.length > 0);
+  const model = chosen.model;
   const ctx: CallContext = {
     prompt,
     images,
@@ -1559,36 +1656,31 @@ export async function generate(request: GenerateRequest, deps: GatewayDeps = {})
   };
 
   const first = await attemptModel(model, ctx, requestedAspect);
-  if (first.kind === "ok") return completeCall(model, first, ctx, null, null);
+  if (first.kind === "ok") return completeCall(model, first, ctx, null, null, chosen.switchedFrom);
 
   const priorRefusal = await recordRefusal(model, first, ctx);
-  const fallbackTier = request.assetType === "image" ? model.fallbackQualityTier : null;
-  if (!fallbackTier) throw declined(model.modelId, apiKey);
-
-  let fallback: ModelChoice;
-  try {
-    fallback = await getModel(supabase, request.assetType, fallbackTier);
-  } catch {
+  const editing = request.assetType === "image" && images.length > 0;
+  const fallback = await imageFallback(supabase, model, editing);
+  if (fallback.kind === "none") throw declined(model.modelId, apiKey);
+  if (fallback.kind === "missing") {
     throw new GatewayError(
       scrub(`${model.modelId} declined this prompt, and the fallback model is not available.`, apiKey),
       422,
     );
   }
   // One retry, and never the same model. The fallback row's own fallback is ignored.
-  // The fallback keeps the requested picture shape. Each model maps it onto a
-  // ratio it accepts, so a stand-in is not dropped and is not the row's default.
-  if (fallback.modelId === model.modelId) throw declined(model.modelId, apiKey);
-
-  const second = await attemptModel(fallback, ctx, requestedAspect);
+  // An edit retries only a model that can edit. The fallback keeps the requested
+  // picture shape. Each model maps it onto a ratio it accepts.
+  const second = await attemptModel(fallback.model, ctx, requestedAspect);
   if (second.kind === "refused") {
-    await recordRefusal(fallback, second, ctx);
+    await recordRefusal(fallback.model, second, ctx);
     throw new GatewayError(
       scrub(
-        `${model.modelId} declined this prompt, and ${fallback.modelId} declined it too. No image was made.`,
+        `${model.modelId} declined this prompt, and ${fallback.model.modelId} declined it too. No image was made.`,
         apiKey,
       ),
       422,
     );
   }
-  return completeCall(fallback, second, ctx, model.modelId, priorRefusal);
+  return completeCall(fallback.model, second, ctx, model.modelId, priorRefusal, chosen.switchedFrom);
 }
