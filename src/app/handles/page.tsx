@@ -6,8 +6,10 @@ import { redirect } from "next/navigation";
 import { signOut } from "@/app/sign-in/actions";
 import { AppShell } from "@/components/app-shell";
 import { HandlesScreen, type ScreenshotCard } from "@/components/handles-screen";
+import type { LogoPreview } from "@/components/logos-panel";
 import { listHandleScreenshots, signedUrlForHandleScreenshot } from "@/lib/handle-screenshots";
 import { listHandles, type Handle } from "@/lib/handles";
+import { listWorkspaceLogos, signedUrlForLogo, type LogoFile } from "@/lib/logos";
 import { createClient } from "@/lib/supabase/server";
 import { parseWorkspaceId, routeAfterSignIn, WORKSPACE_COOKIE } from "@/lib/workspace-choice";
 import { listMyWorkspaces, viewerIsAdmin } from "@/lib/workspaces";
@@ -32,6 +34,42 @@ async function screenshotsFor(
     return { shots, error };
   } catch {
     return { shots: [], error: "Couldn't load screenshots. Try again." };
+  }
+}
+
+async function signLogo(supabase: Awaited<ReturnType<typeof createClient>>, file: LogoFile | null) {
+  if (!file) return null;
+  try {
+    return await signedUrlForLogo(supabase, file.path);
+  } catch {
+    return null;
+  }
+}
+
+async function logosFor(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  workspaceId: string,
+  handles: readonly Handle[],
+): Promise<{ logos: LogoPreview[]; error: string }> {
+  try {
+    const rows = await listWorkspaceLogos(supabase, workspaceId);
+    const logos: LogoPreview[] = [];
+    for (const row of rows) {
+      if (row.workspaceId !== workspaceId) continue;
+      logos.push({
+        id: row.id,
+        name: row.name,
+        mainUrl: await signLogo(supabase, row.main),
+        lightUrl: await signLogo(supabase, row.light),
+        darkUrl: await signLogo(supabase, row.dark),
+        usedBy: handles
+          .filter((handle) => handle.defaultLogoId === row.id)
+          .map((handle) => ({ id: handle.id, name: handle.name })),
+      });
+    }
+    return { logos, error: "" };
+  } catch {
+    return { logos: [], error: "Couldn't load logos. Try again." };
   }
 }
 
@@ -122,6 +160,7 @@ async function HandlesGate({
   const pictures = selected
     ? await screenshotsFor(supabase, current.id, selected.id)
     : { shots: [], error: "" };
+  const library = await logosFor(supabase, current.id, handles);
 
   return (
     <>
@@ -134,6 +173,8 @@ async function HandlesGate({
         screenshots={pictures.shots}
         screenshotError={pictures.error}
         removeFailed={params.notice === "remove"}
+        logos={library.logos}
+        logoError={library.error}
       />
     </>
   );

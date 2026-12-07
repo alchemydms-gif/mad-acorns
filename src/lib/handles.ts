@@ -2,6 +2,15 @@
 // Callers pass a Supabase client. This module does not call a platform or a model.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import {
+  DEFAULT_LOGO_CORNER,
+  DEFAULT_LOGO_MARGIN,
+  DEFAULT_LOGO_SIZE,
+  type LogoCorner,
+  parseLogoCorner,
+  parseLogoMargin,
+  parseLogoSize,
+} from "@/lib/logo-copy";
 import { parseWorkspaceId } from "@/lib/workspace-choice";
 
 export const PLATFORMS = [
@@ -56,6 +65,10 @@ export type Handle = {
   examples: string;
   lastLearnedAt: string | null;
   learnedFrom: string;
+  defaultLogoId: string | null;
+  logoCorner: LogoCorner;
+  logoSizePercent: number;
+  logoMarginPercent: number;
   createdAt: string;
   updatedAt: string;
 };
@@ -77,6 +90,10 @@ export type HandleChanges = {
   examples?: string;
   lastLearnedAt?: string;
   learnedFrom?: string;
+  defaultLogoId?: string | null;
+  logoCorner?: string;
+  logoSizePercent?: number;
+  logoMarginPercent?: number;
 };
 
 export class HandleDataError extends Error {
@@ -87,7 +104,7 @@ export class HandleDataError extends Error {
 }
 
 const columns =
-  "id, workspace_id, platform, name, learned_summary, kept_post_count, default_tones, audience, words_to_avoid, examples, last_learned_at, learned_from, created_at, updated_at";
+  "id, workspace_id, platform, name, learned_summary, kept_post_count, default_tones, audience, words_to_avoid, examples, last_learned_at, learned_from, default_logo_id, logo_corner, logo_size_percent, logo_margin_percent, created_at, updated_at";
 
 function isPlatform(value: string): value is Platform {
   return (PLATFORMS as readonly string[]).includes(value);
@@ -200,6 +217,10 @@ type HandleRow = {
   examples?: unknown;
   last_learned_at?: unknown;
   learned_from?: unknown;
+  default_logo_id?: unknown;
+  logo_corner?: unknown;
+  logo_size_percent?: unknown;
+  logo_margin_percent?: unknown;
   created_at?: unknown;
   updated_at?: unknown;
 };
@@ -225,6 +246,33 @@ function wholeNumber(value: unknown): number | null {
   return numeric;
 }
 
+function optionalLogoId(value: unknown): string | null | undefined {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string") return undefined;
+  return parseWorkspaceId(value) ?? undefined;
+}
+
+function logoCornerFromRow(value: unknown): LogoCorner | null {
+  if (value === undefined || value === null) return DEFAULT_LOGO_CORNER;
+  if (typeof value !== "string") return null;
+  try {
+    return parseLogoCorner(value);
+  } catch {
+    return null;
+  }
+}
+
+function logoPercentFromRow(value: unknown, fallback: number, parse: (value: number) => number): number | null {
+  if (value === undefined || value === null) return fallback;
+  const numeric = typeof value === "string" && value.trim() ? Number(value) : value;
+  if (typeof numeric !== "number" || !Number.isFinite(numeric)) return null;
+  try {
+    return parse(numeric);
+  } catch {
+    return null;
+  }
+}
+
 function handleFromRow(value: unknown): Handle {
   if (!value || typeof value !== "object") throw new HandleDataError("Handle row was incomplete.");
   const row = value as HandleRow;
@@ -242,6 +290,10 @@ function handleFromRow(value: unknown): Handle {
   const keptPostCount = wholeNumber(row.kept_post_count);
   const defaultToneValues = stringList(row.default_tones);
   const wordsToAvoid = stringList(row.words_to_avoid);
+  const defaultLogoId = optionalLogoId(row.default_logo_id);
+  const logoCorner = logoCornerFromRow(row.logo_corner);
+  const logoSizePercent = logoPercentFromRow(row.logo_size_percent, DEFAULT_LOGO_SIZE, parseLogoSize);
+  const logoMarginPercent = logoPercentFromRow(row.logo_margin_percent, DEFAULT_LOGO_MARGIN, parseLogoMargin);
   const parsedId = id ? parseWorkspaceId(id) : null;
   const parsedWorkspaceId = workspaceId ? parseWorkspaceId(workspaceId) : null;
   if (
@@ -259,7 +311,11 @@ function handleFromRow(value: unknown): Handle {
     !updatedAt ||
     keptPostCount === null ||
     !defaultToneValues ||
-    !wordsToAvoid
+    !wordsToAvoid ||
+    defaultLogoId === undefined ||
+    !logoCorner ||
+    logoSizePercent === null ||
+    logoMarginPercent === null
   ) {
     throw new HandleDataError("Handle row was incomplete.");
   }
@@ -276,6 +332,10 @@ function handleFromRow(value: unknown): Handle {
     examples,
     lastLearnedAt,
     learnedFrom,
+    defaultLogoId,
+    logoCorner,
+    logoSizePercent,
+    logoMarginPercent,
     createdAt,
     updatedAt,
   };
@@ -328,7 +388,7 @@ export async function updateHandle(
   changes: HandleChanges,
 ): Promise<Handle> {
   const id = uuidOf(handleId, "handle");
-  const row: Record<string, string | number | string[]> = {};
+  const row: Record<string, string | number | string[] | null> = {};
   if (changes.platform !== undefined) row.platform = parsePlatform(changes.platform);
   if (changes.name !== undefined) row.name = parseHandleName(changes.name);
   if (changes.learnedSummary !== undefined) row.learned_summary = parseLearnedSummary(changes.learnedSummary);
@@ -339,6 +399,18 @@ export async function updateHandle(
   if (changes.defaultTones !== undefined) row.default_tones = parseDefaultTones(changes.defaultTones);
   if (changes.wordsToAvoid !== undefined) row.words_to_avoid = parseWordsToAvoid(changes.wordsToAvoid);
   if (changes.keptPostCount !== undefined) row.kept_post_count = parseKeptPostCount(changes.keptPostCount);
+  if (changes.defaultLogoId !== undefined) {
+    if (changes.defaultLogoId === null) {
+      row.default_logo_id = null;
+    } else {
+      const logoId = parseWorkspaceId(changes.defaultLogoId);
+      if (!logoId) throw new HandleDataError("Pick a logo from this workspace.");
+      row.default_logo_id = logoId;
+    }
+  }
+  if (changes.logoCorner !== undefined) row.logo_corner = parseLogoCorner(changes.logoCorner);
+  if (changes.logoSizePercent !== undefined) row.logo_size_percent = parseLogoSize(changes.logoSizePercent);
+  if (changes.logoMarginPercent !== undefined) row.logo_margin_percent = parseLogoMargin(changes.logoMarginPercent);
   if (Object.keys(row).length === 0) throw new HandleDataError("Nothing to save.");
 
   const { data, error } = await supabase

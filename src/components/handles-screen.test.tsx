@@ -20,6 +20,10 @@ function handle(overrides: Partial<Handle> = {}): Handle {
     examples: "A past post",
     lastLearnedAt: null,
     learnedFrom: "",
+    defaultLogoId: null,
+    logoCorner: "bottom-right",
+    logoSizePercent: 12,
+    logoMarginPercent: 3,
     createdAt: "2026-12-05T00:00:00.000Z",
     updatedAt: "2026-12-05T00:00:00.000Z",
     ...overrides,
@@ -43,6 +47,17 @@ function page(handles: Handle[]) {
       ]}
       screenshotError=""
       removeFailed={false}
+      logos={[
+        {
+          id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+          name: "Garden mark",
+          mainUrl: "https://files.example/storage/v1/object/sign/workspace-logos/a/b/main.png?token=short",
+          lightUrl: null,
+          darkUrl: null,
+          usedBy: [{ id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", name: "@dave.grows" }],
+        },
+      ]}
+      logoError=""
     />,
   );
 }
@@ -69,7 +84,14 @@ test("draws the handles list, the profile, and a private screenshot", () => {
   expect(html).toContain("Learn from these");
   expect(html).toContain("One learn reads up to 6 posts and the 2 newest screenshots.");
   expect(html).not.toContain(EXAMPLES_CHANGED);
-  expect(html).not.toContain("Logo");
+  expect(html).toContain("Logos");
+  expect(html).toContain("Garden mark");
+  expect(html).toContain("Usual logo");
+  expect(html).toContain("Bottom right");
+  expect(html).toContain("/object/sign/workspace-logos/");
+  expect(html).not.toContain("/object/public/");
+  expect(html).toContain("Garden mark is the usual logo for @dave.grows");
+  expect(html).not.toContain("Logo or profile picture");
   expect(html).not.toContain("+ Color");
 });
 

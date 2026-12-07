@@ -33,6 +33,10 @@ const stored = {
   examples: "Past post\nhttps://example.com/one",
   last_learned_at: null,
   learned_from: "",
+  default_logo_id: null,
+  logo_corner: "bottom-right",
+  logo_size_percent: "12.00",
+  logo_margin_percent: "3.00",
   created_at: "2026-12-05T00:00:00.000Z",
   updated_at: "2026-12-05T00:00:00.000Z",
 };
@@ -50,6 +54,10 @@ const mapped = {
   examples: "Past post\nhttps://example.com/one",
   lastLearnedAt: null,
   learnedFrom: "",
+  defaultLogoId: null,
+  logoCorner: "bottom-right",
+  logoSizePercent: 12,
+  logoMarginPercent: 3,
   createdAt: "2026-12-05T00:00:00.000Z",
   updatedAt: "2026-12-05T00:00:00.000Z",
 };
@@ -108,7 +116,8 @@ test("lists handles for one workspace, oldest first", async () => {
   expect(trace).toContain(`eq:workspace_id=${workspaceId}`);
   expect(trace).toContain("order:created_at:asc");
   expect(trace).toContain("order:name:asc");
-  expect(trace.join(" ")).not.toMatch(/token|secret|password|logo|color/i);
+  expect(trace.join(" ")).toContain("default_logo_id");
+  expect(trace.join(" ")).not.toMatch(/token|secret|password|color/i);
 });
 
 test("reads one handle and treats a hidden row as missing", async () => {
@@ -154,6 +163,50 @@ test("saves only the profile fields that changed", async () => {
     })}`,
   );
   expect(update).not.toContain("workspace_id");
+  expect(update).not.toContain("default_logo_id");
+});
+
+test("keeps the starting logo placement when a handle has never chosen one", async () => {
+  const unset: Record<string, unknown> = { ...stored };
+  delete unset.default_logo_id;
+  delete unset.logo_corner;
+  delete unset.logo_size_percent;
+  delete unset.logo_margin_percent;
+  const [handle] = await listHandles(fakeClient({ data: [unset], error: null }), workspaceId);
+  expect(handle?.defaultLogoId).toBeNull();
+  expect(handle?.logoCorner).toBe("bottom-right");
+  expect(handle?.logoSizePercent).toBe(12);
+  expect(handle?.logoMarginPercent).toBe(3);
+});
+
+test("saves a usual logo and its placement", async () => {
+  const logoId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const trace: string[] = [];
+  const saved = await updateHandle(fakeClient({ data: { ...stored, default_logo_id: logoId }, error: null }, trace), handleId, {
+    defaultLogoId: logoId,
+    logoCorner: "top-left",
+    logoSizePercent: 18,
+    logoMarginPercent: 5,
+  });
+  expect(saved.defaultLogoId).toBe(logoId);
+  const update = trace.find((line) => line.startsWith("update:"));
+  expect(update).toBe(
+    `update:${JSON.stringify({
+      default_logo_id: logoId,
+      logo_corner: "top-left",
+      logo_size_percent: 18,
+      logo_margin_percent: 5,
+    })}`,
+  );
+  await expect(updateHandle(fakeClient({ data: stored, error: null }), handleId, { logoCorner: "middle" })).rejects.toThrow(
+    /corner/i,
+  );
+  await expect(updateHandle(fakeClient({ data: stored, error: null }), handleId, { logoSizePercent: 2 })).rejects.toThrow(
+    /4 to 40/,
+  );
+  await expect(updateHandle(fakeClient({ data: stored, error: null }), handleId, { defaultLogoId: null })).resolves.toMatchObject({
+    defaultLogoId: null,
+  });
 });
 
 test("does not query when the id or the change is unusable", async () => {

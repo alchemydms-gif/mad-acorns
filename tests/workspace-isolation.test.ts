@@ -1,6 +1,7 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import ws from "ws";
+import { createWorkspaceLogo, deleteWorkspaceLogo, LOGO_BUCKET } from "../src/lib/logos";
 
 // supabase-js always builds a realtime client. Keep a fallback for runtimes without a global WebSocket.
 if (typeof globalThis.WebSocket === "undefined") {
@@ -1861,5 +1862,159 @@ test("only an app admin can change the picture tier, and members can read it", a
     expect(anon.data ?? []).toEqual([]);
   } finally {
     await appAdmin.client.from("app_settings").update({ value: "best" }).eq("key", key);
+  }
+});
+
+test("a logo stays in its workspace, and deleting it clears the handle and the file", async () => {
+  const admin = sessions.admin;
+  const memberA = sessions.memberA;
+  const ownerB = sessions.ownerB;
+  const appAdmin = sessions.appAdmin;
+  if (!admin || !memberA || !ownerB || !appAdmin) throw new Error("logo setup missing");
+
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  const bucket = LOGO_BUCKET;
+  let logoA = "";
+  let logoB = "";
+  let pathA = "";
+  const anon = userClient();
+
+  try {
+    const created = await createWorkspaceLogo(memberA.client, {
+      workspaceId: sessions.workspaceA,
+      name: "Workspace A mark",
+      bytes: new Uint8Array(png),
+    });
+    logoA = created.id;
+    pathA = created.main?.path ?? "";
+    expect(pathA).toBe(`${sessions.workspaceA}/${logoA}/main.png`);
+    expect(created.main?.width).toBeGreaterThan(0);
+
+    const other = await createWorkspaceLogo(ownerB.client, {
+      workspaceId: sessions.workspaceB,
+      name: "Workspace B mark",
+      bytes: new Uint8Array(png),
+    });
+    logoB = other.id;
+
+    const mine = await memberA.client.from("workspace_logos").select("name").eq("id", logoA);
+    expect(mine.data?.map((row) => row.name)).toEqual(["Workspace A mark"]);
+    const hiddenLogos = await ownerB.client.from("workspace_logos").select("id, name");
+    expect(hiddenLogos.data?.map((row) => row.id)).toEqual([logoB]);
+    expect(JSON.stringify(hiddenLogos.data ?? [])).not.toContain(logoA);
+    const hiddenFiles = await ownerB.client.from("workspace_logo_files").select("path");
+    expect(JSON.stringify(hiddenFiles.data ?? [])).not.toContain(pathA);
+    const adminRows = await appAdmin.client.from("workspace_logos").select("name");
+    expect(adminRows.data ?? []).toEqual([]);
+    const anonRows = await anon.from("workspace_logos").select("name");
+    expect(anonRows.data ?? []).toEqual([]);
+
+    const signed = await memberA.client.storage.from(bucket).createSignedUrl(pathA, 60);
+    expect(signed.error).toBeNull();
+    expect(signed.data?.signedUrl ?? "").toContain(`/object/sign/${bucket}/`);
+    expect(signed.data?.signedUrl ?? "").toContain("token=");
+    expect(signed.data?.signedUrl ?? "").not.toContain(".svg");
+    const hiddenSign = await ownerB.client.storage.from(bucket).createSignedUrl(pathA, 60);
+    expect(hiddenSign.data?.signedUrl ?? null).toBeNull();
+    const downloaded = await memberA.client.storage.from(bucket).download(pathA);
+    expect(downloaded.data?.size).toBeGreaterThan(0);
+    const hiddenFile = await ownerB.client.storage.from(bucket).download(pathA);
+    expect(hiddenFile.data).toBeNull();
+    const listed = await memberA.client.storage.from(bucket).list(`${sessions.workspaceA}/${logoA}`);
+    expect(listed.data?.map((file) => file.name)).toContain("main.png");
+    expect(listed.data?.map((file) => file.name).join(" ")).not.toContain(".svg");
+    const hiddenList = await ownerB.client.storage.from(bucket).list(`${sessions.workspaceA}/${logoA}`);
+    expect(JSON.stringify(hiddenList.data ?? [])).not.toContain("main.png");
+
+    const sneaky = await ownerB.client.storage.from(bucket).upload(pathA, png, { contentType: "image/png" });
+    expect(sneaky.error).not.toBeNull();
+    const renamed = await ownerB.client.from("workspace_logos").update({ name: "Stolen" }).eq("id", logoA).select("id");
+    expect(renamed.data ?? []).toEqual([]);
+    const removedByOther = await ownerB.client.from("workspace_logos").delete().eq("id", logoA).select("id");
+    expect(removedByOther.data ?? []).toEqual([]);
+    const stillNamed = await memberA.client.from("workspace_logos").select("name").eq("id", logoA).single();
+    expect(stillNamed.data?.name).toBe("Workspace A mark");
+    const stolenInsert = await ownerB.client
+      .from("workspace_logos")
+      .insert({ workspace_id: sessions.workspaceA, name: "Sneaky mark" })
+      .select("id");
+    expect(stolenInsert.error?.code).toBe("42501");
+
+    const svg = await memberA.client.storage.from(bucket).upload(`${sessions.workspaceA}/${logoA}/mark.svg`, Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'/>"), {
+      contentType: "image/svg+xml",
+    });
+    expect(svg.error).not.toBeNull();
+    const svgAsPng = await memberA.client.storage
+      .from(bucket)
+      .upload(`${sessions.workspaceA}/${logoA}/main.svg`, Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'/>"), {
+        contentType: "image/png",
+      });
+    expect(svgAsPng.error).not.toBeNull();
+    const jpeg = await memberA.client.storage.from(bucket).upload(`${sessions.workspaceA}/${logoA}/light.png`, Buffer.from([0xff, 0xd8, 0xff]), {
+      contentType: "image/jpeg",
+    });
+    expect(jpeg.error).not.toBeNull();
+
+    const fresh = await memberA.client
+      .from("handles")
+      .insert({ workspace_id: sessions.workspaceA, platform: "X", name: "@logo.defaults" })
+      .select("default_logo_id, logo_corner, logo_size_percent, logo_margin_percent")
+      .single();
+    expect(fresh.error).toBeNull();
+    expect(fresh.data?.default_logo_id).toBeNull();
+    expect(fresh.data?.logo_corner).toBe("bottom-right");
+    expect(Number(fresh.data?.logo_size_percent)).toBe(12);
+    expect(Number(fresh.data?.logo_margin_percent)).toBe(3);
+    await memberA.client.from("handles").delete().eq("name", "@logo.defaults");
+
+    const crossed = await memberA.client.from("handles").update({ default_logo_id: logoB }).eq("id", sessions.handleA).select("id");
+    expect(crossed.data ?? []).toEqual([]);
+    const badCorner = await memberA.client.from("handles").update({ logo_corner: "middle" }).eq("id", sessions.handleA);
+    expect(badCorner.error).not.toBeNull();
+    const chosen = await memberA.client
+      .from("handles")
+      .update({
+        default_logo_id: logoA,
+        logo_corner: "top-left",
+        logo_size_percent: 18,
+        logo_margin_percent: 5,
+      })
+      .eq("id", sessions.handleA)
+      .select("default_logo_id, logo_corner, logo_size_percent, logo_margin_percent")
+      .single();
+    expect(chosen.error).toBeNull();
+    expect(chosen.data?.default_logo_id).toBe(logoA);
+    expect(chosen.data?.logo_corner).toBe("top-left");
+    expect(Number(chosen.data?.logo_size_percent)).toBe(18);
+    expect(Number(chosen.data?.logo_margin_percent)).toBe(5);
+
+    await deleteWorkspaceLogo(memberA.client, logoA);
+    logoA = "";
+    const cleared = await memberA.client.from("handles").select("default_logo_id, logo_corner").eq("id", sessions.handleA).single();
+    expect(cleared.data?.default_logo_id).toBeNull();
+    expect(cleared.data?.logo_corner).toBe("top-left");
+    const gone = await admin.storage.from(bucket).download(pathA);
+    expect(gone.data).toBeNull();
+    const rowGone = await admin.from("workspace_logos").select("id").eq("id", created.id);
+    expect(rowGone.data ?? []).toEqual([]);
+    const filesGone = await admin.from("workspace_logo_files").select("path").eq("path", pathA);
+    expect(filesGone.data ?? []).toEqual([]);
+  } finally {
+    if (logoA) await deleteWorkspaceLogo(memberA.client, logoA).catch(() => undefined);
+    if (logoB) await deleteWorkspaceLogo(ownerB.client, logoB).catch(() => undefined);
+    if (pathA) await admin.storage.from(bucket).remove([pathA]);
+    await admin.from("handles").delete().eq("name", "@logo.defaults");
+    await admin
+      .from("handles")
+      .update({
+        default_logo_id: null,
+        logo_corner: "bottom-right",
+        logo_size_percent: 12,
+        logo_margin_percent: 3,
+      })
+      .eq("id", sessions.handleA);
   }
 });
