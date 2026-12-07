@@ -102,6 +102,7 @@ export function DraftScreen({
               prompts: variant.imagePrompts,
               switchNote: "",
               versionNote: "",
+              photoNote: "",
               altText: "",
               altStale: false,
             },
@@ -355,6 +356,7 @@ export function DraftScreen({
               {selected.versionNote}
             </p>
           ) : null}
+          {selected?.photoNote ? <p className="mt-2 text-sm text-ink">{selected.photoNote}</p> : null}
           {variant ? <p className="mt-2 text-sm text-muted">Picture shape {variant.ratio}</p> : null}
           {variant ? <SavedPrompt title={PICTURE_PROMPT_SENT} prompts={shownPrompts} missing={variant.hasImage} /> : null}
           {variant?.hasImage ? (

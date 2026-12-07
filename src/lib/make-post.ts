@@ -46,6 +46,17 @@ import {
   POST_TOO_BIG_MESSAGE,
   REDO_MISSING_MESSAGE,
 } from "@/lib/post-view";
+import {
+  PHOTO_FALLBACK_DROPPED,
+  PHOTO_OVER_CEILING_MESSAGE,
+  PHOTO_REFUSED_MESSAGE,
+  attachReferenceImages,
+  postPhotoProblem,
+  referencePhotosFromBrief,
+  storedReferencePhotos,
+  type ReferenceImage,
+  type ReferencePhoto,
+} from "@/lib/reference-photos";
 
 const NO_KEPT_POSTS: KeptPostExamples = [];
 const PROMPT_MAX = 16_000;
@@ -111,6 +122,7 @@ export type MadeImage = {
   contentType: ImageContentType;
   extension: ImageExtension;
   calls: HistoryCall[];
+  referencePhotos?: readonly ReferencePhoto[];
 };
 
 export type StoredPiece = {
@@ -254,6 +266,7 @@ export function buildImageRequest(input: {
   userId: string;
   pictureTier?: PictureTier;
   match?: PictureMatch | null;
+  referenceImages?: readonly ReferenceImage[];
 }): GenerateRequest {
   const ratio = pictureAspectRatio(input.brief);
   // The stored picture prompt already includes the owner's picture direction
@@ -263,14 +276,17 @@ export function buildImageRequest(input: {
   // exactly one aspect-ratio line. When a caption match is passed, the
   // caption's on-image text and subject are added in front of that line.
   // This does not write back onto the brief's stored imagePrompt.
-  return {
-    workspaceId: input.workspaceId,
-    userId: input.userId,
-    assetType: IMAGE_COST_ROW.assetType,
-    qualityTier: input.pictureTier === "standard" ? "standard" : IMAGE_COST_ROW.qualityTier,
-    prompt: alignImagePrompt(input.brief.imagePrompt, ratio, input.match ?? null),
-    imageAspectRatio: ratio,
-  };
+  return attachReferenceImages(
+    {
+      workspaceId: input.workspaceId,
+      userId: input.userId,
+      assetType: IMAGE_COST_ROW.assetType,
+      qualityTier: input.pictureTier === "standard" ? "standard" : IMAGE_COST_ROW.qualityTier,
+      prompt: alignImagePrompt(input.brief.imagePrompt, ratio, input.match ?? null),
+      imageAspectRatio: ratio,
+    },
+    input.referenceImages,
+  );
 }
 
 function jsonObject(reply: string): unknown | null {
@@ -430,12 +446,15 @@ export async function imageFileFromSrc(src: string, fetchImpl: typeof fetch): Pr
   return null;
 }
 
-export function modelProblem(error: unknown, piece: "caption" | "image"): string {
+export function modelProblem(error: unknown, piece: "caption" | "image", referencePhoto = false): string {
   if (error instanceof SpendCapError) {
     return /monthly cap is \$0/.test(error.message) ? POST_CAP_OFF_MESSAGE : POST_CAP_MESSAGE;
   }
-  if (error instanceof CostCeilingError) return POST_TOO_BIG_MESSAGE;
+  if (error instanceof CostCeilingError) {
+    return error.message === PHOTO_OVER_CEILING_MESSAGE ? error.message : POST_TOO_BIG_MESSAGE;
+  }
   if (error instanceof GatewayError && MODERATION.test(error.message)) {
+    if (piece === "image" && referencePhoto) return PHOTO_REFUSED_MESSAGE;
     return piece === "caption" ? CAPTION_MODERATION_MESSAGE : PICTURE_MODERATION_MESSAGE;
   }
   if (error instanceof GatewayError) return piece === "caption" ? CAPTION_PROVIDER_MESSAGE : IMAGE_PROVIDER_MESSAGE;
@@ -543,8 +562,12 @@ async function produceImage(input: {
     calls = callsFor(result, input.request.prompt);
     const src = result.images?.[0] ?? "";
     file = src ? await imageFileFromSrc(src, input.fetchImpl) : null;
+    if (result.fallbackNote?.includes(PHOTO_FALLBACK_DROPPED)) {
+      warning = warning ? `${warning} ${PHOTO_FALLBACK_DROPPED}` : PHOTO_FALLBACK_DROPPED;
+    }
   } catch (error) {
-    return { error: modelProblem(error, "image") };
+    const referencePhoto = input.request.imageInput === "reference" && (input.request.images?.length ?? 0) > 0;
+    return { error: modelProblem(error, "image", referencePhoto) };
   }
   if (!file) return { error: PICTURE_FORMAT_MESSAGE };
   return { file, warning, calls };
@@ -556,6 +579,7 @@ export async function makePost(input: {
   userId: string;
   existing?: readonly StoredPiece[];
   pictureTier?: PictureTier;
+  referenceImages?: readonly ReferenceImage[];
   generateImpl?: GenerateFn;
   fetchImpl?: typeof fetch;
   onCaption: (caption: MadeCaption) => Promise<void>;
@@ -565,8 +589,16 @@ export async function makePost(input: {
   const existing = input.existing ?? [];
   const call = input.generateImpl ?? ((request: GenerateRequest) => generate(request));
   const fetchImpl = input.fetchImpl ?? fetch;
+  const photoProblem = postPhotoProblem(referencePhotosFromBrief(brief.inspiration.items));
+  if (photoProblem) return { error: photoProblem, complete: false };
   if (brief.handles.length === 0) return { error: PICK_HANDLE_MESSAGE, complete: false };
-  const pictureRequest = { brief, workspaceId: input.workspaceId, userId: input.userId, pictureTier: input.pictureTier };
+  const pictureRequest = {
+    brief,
+    workspaceId: input.workspaceId,
+    userId: input.userId,
+    pictureTier: input.pictureTier,
+    referenceImages: input.referenceImages,
+  };
   const picture = buildImageRequest(pictureRequest).prompt;
   if (!picture) return { error: NO_IMAGE_PROMPT_MESSAGE, complete: false };
 
@@ -621,7 +653,12 @@ export async function makePost(input: {
     if ("error" in image) return { error: image.error, complete: false };
     warning = image.warning;
     try {
-      await input.onImage({ variant, ...image.file, calls: image.calls });
+      await input.onImage({
+        variant,
+        ...image.file,
+        calls: image.calls,
+        referencePhotos: storedReferencePhotos(input.referenceImages),
+      });
     } catch (error) {
       return { error: modelProblem(error, "image"), complete: false };
     }
@@ -677,6 +714,7 @@ export async function redoImagePiece(input: {
   match?: PictureMatch | null;
   pictureTakes?: PictureTakes;
   imageSeed?: number;
+  referenceImages?: readonly ReferenceImage[];
   generateImpl?: GenerateFn;
   fetchImpl?: typeof fetch;
   onImage: (image: MadeImage) => Promise<void>;
@@ -685,6 +723,8 @@ export async function redoImagePiece(input: {
   // brief prompt is not replaced. The prompt saved on the picture is the one
   // sent. Picture direction stays in the description. Caption match sits
   // after it. Exactly one aspect-ratio line stays last.
+  const photoProblem = postPhotoProblem(input.referenceImages ?? []);
+  if (photoProblem) return { error: photoProblem, complete: false };
   const call = input.generateImpl ?? ((request: GenerateRequest) => generate(request));
   const ratio = pictureAspectRatio(input.brief);
   const match = input.match ?? null;
@@ -703,15 +743,18 @@ export async function redoImagePiece(input: {
   });
   const prompt = rewritten ? alignImagePrompt(rewritten, ratio, match) : withDifferentComposition(aligned, current);
   if (!prompt) return { error: NO_IMAGE_PROMPT_MESSAGE, complete: false };
-  const request: GenerateRequest = {
-    workspaceId: input.workspaceId,
-    userId: input.userId,
-    assetType: IMAGE_COST_ROW.assetType,
-    qualityTier: input.pictureTier === "standard" ? "standard" : IMAGE_COST_ROW.qualityTier,
-    prompt,
-    imageAspectRatio: ratio,
-    imageSeed: input.imageSeed ?? freshImageSeed(),
-  };
+  const request: GenerateRequest = attachReferenceImages(
+    {
+      workspaceId: input.workspaceId,
+      userId: input.userId,
+      assetType: IMAGE_COST_ROW.assetType,
+      qualityTier: input.pictureTier === "standard" ? "standard" : IMAGE_COST_ROW.qualityTier,
+      prompt,
+      imageAspectRatio: ratio,
+      imageSeed: input.imageSeed ?? freshImageSeed(),
+    },
+    input.referenceImages,
+  );
   const image = await produceImage({
     call,
     request,
@@ -720,7 +763,12 @@ export async function redoImagePiece(input: {
   });
   if ("error" in image) return { error: image.error, complete: false };
   try {
-    await input.onImage({ variant: input.variant, ...image.file, calls: image.calls });
+    await input.onImage({
+      variant: input.variant,
+      ...image.file,
+      calls: image.calls,
+      referencePhotos: storedReferencePhotos(input.referenceImages),
+    });
   } catch (error) {
     return { error: modelProblem(error, "image"), complete: false };
   }
@@ -744,6 +792,7 @@ export async function redoCaptionAndImage(input: {
   priorMatch: PictureMatch | null;
   pictureTier?: PictureTier;
   pictureTakes?: PictureTakes;
+  referenceImages?: readonly ReferenceImage[];
   generateImpl?: GenerateFn;
   fetchImpl?: typeof fetch;
   onCaption: (caption: MadeCaption) => Promise<void>;
@@ -752,6 +801,8 @@ export async function redoCaptionAndImage(input: {
   const handleIndex = input.brief.handles.findIndex((handle) => handle.id === input.handleId);
   const handle = input.brief.handles[handleIndex];
   if (!handle) return { error: REDO_MISSING_MESSAGE, captionSaved: false, imageSaved: false };
+  const photoProblem = postPhotoProblem(input.referenceImages ?? []);
+  if (photoProblem) return { error: photoProblem, captionSaved: false, imageSaved: false };
   const call = input.generateImpl ?? ((request: GenerateRequest) => generate(request));
   const produced = await produceCaption({
     call,
@@ -785,6 +836,7 @@ export async function redoCaptionAndImage(input: {
     pictureTier: input.pictureTier,
     match,
     pictureTakes: input.pictureTakes,
+    referenceImages: input.referenceImages,
     generateImpl: call,
     fetchImpl: input.fetchImpl,
     onImage: input.onImage,

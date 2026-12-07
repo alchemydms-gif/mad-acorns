@@ -41,6 +41,15 @@ import {
   type DraftProgress,
 } from "@/lib/post-view";
 import { DEFAULT_TONES } from "@/lib/handles";
+import {
+  CONSENT_LABEL,
+  CONSENT_MESSAGE,
+  EXACT_OPTION,
+  INSPIRATION_OPTION,
+  LIKENESS_OPTION,
+  PHOTO_USE_LABEL,
+  choosePhotoUse,
+} from "@/lib/reference-photos";
 import { formatUsd, spendMeterPercent } from "@/lib/workspace-choice";
 
 const control = "w-full rounded-[10px] border border-line bg-bg px-3 py-[11px] text-base text-ink";
@@ -50,6 +59,8 @@ const ghost =
   "inline-flex min-h-11 cursor-pointer items-center justify-center rounded-[10px] px-3 py-2.5 text-sm font-semibold text-oak disabled:cursor-not-allowed disabled:opacity-50";
 
 type HandleChoice = { id: string; name: string; platform: string; defaultTones: readonly string[] };
+
+type PhotoChoice = { id: string; use: "inspiration" | "likeness"; consent: boolean };
 
 type Draft = {
   hook: string;
@@ -69,6 +80,14 @@ type Draft = {
 };
 
 const NO_KEPT_POSTS: KeptPostExamples = [];
+
+function photosFromBrief(brief: CreativeBrief): PhotoChoice[] {
+  return brief.inspiration.items.flatMap((item) => {
+    if (item.kind !== "image" || !item.id) return [];
+    const use = item.use === "likeness" ? "likeness" : "inspiration";
+    return [{ id: item.id, use, consent: use === "likeness" && item.consent === true }];
+  });
+}
 
 function chipClass(on: boolean) {
   return `inline-flex min-h-11 cursor-pointer items-center rounded-full border px-4 py-2 font-medium disabled:cursor-not-allowed disabled:opacity-50 ${
@@ -186,6 +205,8 @@ function Editor({
   const [visualConcept, setVisualConcept] = useState(brief.visualConcept);
   const [pictureDirection, setPictureDirection] = useState(brief.pictureDirection ?? "");
   const [imageAspectRatio, setImageAspectRatio] = useState(brief.imageAspectRatio ?? "");
+  const [photoChoices, setPhotoChoices] = useState(() => photosFromBrief(brief));
+  const [photoError, setPhotoError] = useState("");
   const directionCount = Array.from(pictureDirection.replace(/\s+/g, " ").trim()).length;
   const defaults = new Set(handles.filter((handle) => handleIds.includes(handle.id)).flatMap((handle) => handle.defaultTones));
   const customTones = tones.filter((tone) => !(DEFAULT_TONES as readonly string[]).includes(tone));
@@ -258,6 +279,52 @@ function Editor({
     setVisualConcept(brief.visualConcept);
     setPictureDirection(brief.pictureDirection ?? "");
     setImageAspectRatio(brief.imageAspectRatio ?? "");
+    setPhotoChoices(photosFromBrief(brief));
+    setPhotoError("");
+  }
+
+  function changePhoto(id: string, use: "inspiration" | "likeness", consent?: boolean) {
+    const chosen = choosePhotoUse(photoChoices, id, use, consent);
+    if ("error" in chosen) {
+      setPhotoError(chosen.error);
+      return;
+    }
+    setPhotoError("");
+    setPhotoChoices(chosen.photos);
+    const next = draft();
+    enqueue(async () => {
+      const body = new FormData();
+      body.set("workspaceId", workspaceId);
+      const line = (value: string) => value.replace(/\s+/g, " ").trim();
+      body.set(
+        "edit",
+        JSON.stringify({
+          hook: next.hook,
+          tones: next.tones,
+          goal: line(next.goal),
+          takeaway: next.takeaway,
+          handleIds: next.handleIds,
+          postType: line(next.postType),
+          look: line(next.look),
+          mustInclude: next.mustInclude,
+          callToAction: next.callToAction,
+          angle: next.angle,
+          keyMessage: next.keyMessage,
+          visualConcept: next.visualConcept,
+          pictureDirection: next.pictureDirection,
+          imageAspectRatio: next.imageAspectRatio,
+          photoUses: chosen.photos,
+        }),
+      );
+      const result = await briefEditAction(body);
+      if (result.error) {
+        revert();
+        onDone(result);
+        return;
+      }
+      onDone(result);
+      if (result.notice) router.refresh();
+    });
   }
 
   function payload(next: Draft) {
@@ -281,6 +348,7 @@ function Editor({
         visualConcept: next.visualConcept,
         pictureDirection: next.pictureDirection,
         imageAspectRatio: next.imageAspectRatio,
+        ...(photoChoices.length > 0 ? { photoUses: photoChoices } : {}),
       }),
     );
     return body;
@@ -400,11 +468,60 @@ function Editor({
           {brief.inspiration.items.length === 0 && !brief.inspiration.note.trim() ? (
             <p className="text-sm">None</p>
           ) : (
-            <div className="text-sm">
-              {brief.inspiration.items.map((item) => (
-                <p key={`${item.kind}:${item.label}`}>{item.label}</p>
-              ))}
+            <div className="space-y-3 text-sm">
+              {brief.inspiration.items.map((item) => {
+                const choice = item.kind === "image" ? photoChoices.find((photo) => photo.id === item.id) : undefined;
+                return (
+                  <div key={item.id ?? `${item.kind}:${item.label}`}>
+                    <p>{item.label}</p>
+                    {choice ? (
+                      <div className="mt-2">
+                        <label className="font-semibold" htmlFor={`photo-use-${choice.id}`}>
+                          {PHOTO_USE_LABEL}
+                        </label>
+                        <select
+                          id={`photo-use-${choice.id}`}
+                          className={`${control} mt-1`}
+                          value={choice.use}
+                          disabled={pending}
+                          onChange={(event) => {
+                            const value = event.target.value === "likeness" ? "likeness" : "inspiration";
+                            changePhoto(choice.id, value);
+                          }}
+                        >
+                          <option value="inspiration">{INSPIRATION_OPTION}</option>
+                          <option value="likeness">{LIKENESS_OPTION}</option>
+                          <option value="exact" disabled>
+                            {EXACT_OPTION}
+                          </option>
+                        </select>
+                        {choice.use === "likeness" ? (
+                          <label className="mt-2 flex min-h-11 items-center gap-2">
+                            <input
+                              type="checkbox"
+                              checked={choice.consent}
+                              disabled={pending}
+                              onChange={(event) => changePhoto(choice.id, "likeness", event.target.checked)}
+                            />
+                            {CONSENT_LABEL}
+                          </label>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
               {brief.inspiration.note.trim() ? <p>Note: {brief.inspiration.note}</p> : null}
+              {photoError ? (
+                <p role="alert" className="text-danger">
+                  {photoError}
+                </p>
+              ) : null}
+              {photoChoices.some((photo) => photo.use === "likeness" && !photo.consent) ? (
+                <p role="alert" className="text-danger">
+                  {CONSENT_MESSAGE}
+                </p>
+              ) : null}
             </div>
           )}
         </Field>

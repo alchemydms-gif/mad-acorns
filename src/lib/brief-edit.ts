@@ -27,6 +27,7 @@ import {
   type CreativeBrief,
   type ShapeAnswers,
 } from "@/lib/brief-schema";
+import { applyPhotoUses } from "@/lib/reference-photos";
 import { formatUsd } from "@/lib/workspace-choice";
 import {
   ANGLE_LONG_MESSAGE,
@@ -89,6 +90,8 @@ export type BriefEdit = {
   imageAspectRatio?: string;
   // Absent on an older edit payload. The current direction is kept.
   pictureDirection?: string;
+  // Absent when the brief has no photo choice yet. Each id is one uploaded photo.
+  photoUses?: readonly { id: string; use: "inspiration" | "likeness"; consent: boolean }[];
 };
 
 export function estimatePostCost(ceilings: CostCeilings, variations: number, handleCount: number): PostEstimate | null {
@@ -177,6 +180,8 @@ export function readBriefEdit(value: unknown): BriefEdit | null {
   if (text.some((key) => typeof row[key] !== "string")) return null;
   if ("imageAspectRatio" in row && typeof row.imageAspectRatio !== "string") return null;
   if ("pictureDirection" in row && typeof row.pictureDirection !== "string") return null;
+  const photoUses = readPhotoUses(row.photoUses);
+  if (photoUses === null) return null;
   return {
     hook: row.hook as string,
     tones: row.tones as string[],
@@ -192,7 +197,24 @@ export function readBriefEdit(value: unknown): BriefEdit | null {
     visualConcept: row.visualConcept as string,
     ...("imageAspectRatio" in row ? { imageAspectRatio: row.imageAspectRatio as string } : {}),
     ...("pictureDirection" in row ? { pictureDirection: row.pictureDirection as string } : {}),
+    ...(photoUses ? { photoUses } : {}),
   };
+}
+
+const PHOTO_USE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function readPhotoUses(value: unknown): BriefEdit["photoUses"] | null {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) return null;
+  const uses: { id: string; use: "inspiration" | "likeness"; consent: boolean }[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") return null;
+    const row = item as { id?: unknown; use?: unknown; consent?: unknown };
+    if (typeof row.id !== "string" || !PHOTO_USE_ID.test(row.id)) return null;
+    if (row.use !== "inspiration" && row.use !== "likeness") return null;
+    uses.push({ id: row.id, use: row.use, consent: row.consent === true });
+  }
+  return uses;
 }
 
 export function editBrief(
@@ -227,6 +249,8 @@ export function editBrief(
   if ("error" in pictureDirection) return pictureDirection;
   const imageAspectRatio = pictureShapeOf(edit.imageAspectRatio, current.imageAspectRatio ?? "");
   if ("error" in imageAspectRatio) return imageAspectRatio;
+  const inspirationItems = applyPhotoUses(current.inspiration.items, edit.photoUses);
+  if ("error" in inspirationItems) return inspirationItems;
   if (edit.handleIds.length > HANDLES_MAX) return { error: HANDLE_MESSAGE };
   const known = new Map(handles.map((handle) => [handle.id, handle]));
   const chosen: BriefHandleChoice[] = [];
@@ -239,7 +263,7 @@ export function editBrief(
     idea: { ...current.idea, hook: hook.text },
     inspiration: {
       note: current.inspiration.note,
-      items: current.inspiration.items.map((item) => ({ kind: item.kind, label: item.label })),
+      items: inspirationItems.items,
     },
     handles: chosen.map((handle) => ({
       id: handle.id,
@@ -291,6 +315,14 @@ export function sameBrief(left: CreativeBrief, right: CreativeBrief): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
+function inspirationKey(brief: CreativeBrief): string {
+  return brief.inspiration.items
+    .map((item) =>
+      [item.kind, item.label, item.id ?? "", item.path ?? "", item.contentType ?? "", item.use ?? "", item.consent === true ? "1" : "0"].join(":"),
+    )
+    .join("\n");
+}
+
 function kept(parsed: CreativeBrief, expected: CreativeBrief): boolean {
   const photo = (brief: CreativeBrief) => brief.ownPhoto?.path ?? "";
   const handles = (brief: CreativeBrief) => brief.handles.map((handle) => `${handle.id}:${handle.learnedStyle}:${handle.wordsToAvoid.join(",")}`).join("\n");
@@ -314,6 +346,7 @@ function kept(parsed: CreativeBrief, expected: CreativeBrief): boolean {
     parsed.imageAspectRatio === expected.imageAspectRatio &&
     parsed.variations === expected.variations &&
     parsed.inspiration.note === expected.inspiration.note &&
+    inspirationKey(parsed) === inspirationKey(expected) &&
     photo(parsed) === photo(expected) &&
     handles(parsed) === handles(expected)
   );

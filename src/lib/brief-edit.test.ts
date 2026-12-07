@@ -32,6 +32,7 @@ import {
   VISUAL_LONG_MESSAGE,
 } from "@/lib/brief-view";
 import { PLAIN_STYLE, emptyAnswers, parseCreativeBrief, type CreativeBrief } from "@/lib/brief-schema";
+import { SECOND_PERSON_MESSAGE } from "@/lib/reference-photos";
 
 const handleId = "22222222-2222-4222-8222-222222222222";
 const otherId = "33333333-3333-4333-8333-333333333333";
@@ -272,4 +273,30 @@ test("saving copies the edited choices back onto the shaping answers", () => {
   expect(answers.variations).toBe(2);
   expect(answers.timing).toBe("this weekend");
   expect(answers.postTypeSuggested).toBe(false);
+});
+
+test("a second keep-likeness photo is refused and the OK box is stored with the choice", () => {
+  const current = saved();
+  const first = "55555555-5555-4555-8555-555555555555";
+  const second = "66666666-6666-4666-8666-666666666666";
+  const path = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/headshot.png";
+  current.inspiration.items = [
+    { kind: "image", label: "headshot.png", id: first, path, contentType: "image/png", use: "inspiration" },
+    { kind: "image", label: "friend.png", id: second, path: path.replace("headshot", "friend"), contentType: "image/png", use: "inspiration" },
+  ];
+  const blocked = editBrief(
+    current,
+    edit({
+      photoUses: [
+        { id: first, use: "likeness", consent: true },
+        { id: second, use: "likeness", consent: true },
+      ],
+    }),
+    handles,
+  );
+  expect(blocked).toEqual({ error: SECOND_PERSON_MESSAGE });
+  const savedChoice = editBrief(current, edit({ photoUses: [{ id: first, use: "likeness", consent: true }] }), handles);
+  if (!("brief" in savedChoice)) throw new Error("expected a brief");
+  expect(savedChoice.brief.inspiration.items[0]).toMatchObject({ use: "likeness", consent: true });
+  expect(savedChoice.brief.inspiration.items[1]).toMatchObject({ use: "inspiration" });
 });

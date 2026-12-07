@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { expect, test, vi } from "vitest";
 import { CostCeilingError, GatewayError, SpendCapError, generate, type GenerateRequest } from "./gateway";
+import { PHOTO_FALLBACK_DROPPED, PHOTO_OVER_CEILING_MESSAGE } from "../reference-photos";
 
 const KEY = "unit-test-openrouter-key";
 const workspaceId = "11111111-1111-4111-8111-111111111111";
@@ -2571,6 +2572,160 @@ test("a generation-id check failure keeps the cost and says so", async () => {
     expect(line).not.toContain("data:image");
     expect(line).not.toContain("iVBORw0KGgo");
     expect(line.toLowerCase()).not.toContain("bearer");
+  } finally {
+    spies.forEach((spy) => spy.mockRestore());
+  }
+});
+
+function reservedUsd(error: unknown): number {
+  const message = error instanceof Error ? error.message : "";
+  return Number(/up to \$([0-9.]+)/.exec(message)?.[1] ?? "0");
+}
+
+test("a picture with reference photos never reserves less than the same picture without them", async () => {
+  const one = [{ mediaType: "image/png" as const, base64: photo }];
+  const four = [photo, photo, photo, photo].map((base64) => ({ mediaType: "image/png" as const, base64 }));
+
+  async function capReserve(
+    model: ReturnType<typeof maiRow>,
+    spend: { monthly_spend_cap_usd: string; spend_usd: string },
+    images?: { mediaType: "image/png"; base64: string }[],
+  ): Promise<number> {
+    const run = setup({ model, spend });
+    const tier = model.quality_tier === "best" ? "best" : "standard";
+    try {
+      await generate(
+        {
+          ...request,
+          assetType: "image",
+          qualityTier: tier,
+          prompt: "a jar",
+          ...(images ? { imageInput: "reference" as const, images } : {}),
+        },
+        run.deps,
+      );
+    } catch (error) {
+      expect(error).toBeInstanceOf(SpendCapError);
+      expect(run.requests).toHaveLength(0);
+      return reservedUsd(error);
+    }
+    throw new Error("the monthly cap should have refused this picture");
+  }
+
+  const bare = await capReserve(maiRow(), { monthly_spend_cap_usd: "0.060000", spend_usd: "0" });
+  const withOne = await capReserve(maiRow(), { monthly_spend_cap_usd: "0.060000", spend_usd: "0" }, one);
+  const withFour = await capReserve(maiRow(), { monthly_spend_cap_usd: "0.050000", spend_usd: "0" }, four);
+  expect(withOne).toBeGreaterThanOrEqual(bare);
+  expect(withFour).toBeGreaterThanOrEqual(bare);
+  expect(withOne).toBe(0.07);
+  expect(withFour).toBe(0.07);
+
+  const bestBare = await capReserve(gptImageRow(), { monthly_spend_cap_usd: "0.100000", spend_usd: "0" });
+  const bestPhoto = await capReserve(gptImageRow(), { monthly_spend_cap_usd: "0.100000", spend_usd: "0" }, one);
+  expect(bestPhoto).toBeGreaterThanOrEqual(bestBare);
+  expect(bestPhoto).toBe(0.15);
+});
+
+test("a reference photo is reserved with its input cost and stays out of the log", async () => {
+  const spies = consoleSpies();
+  try {
+    const photos = [photo, photo, photo, photo].map((base64) => ({ mediaType: "image/png" as const, base64 }));
+    const tight = setup({
+      model: maiRow(),
+      spend: { monthly_spend_cap_usd: "0.050000", spend_usd: "0" },
+    });
+    await expect(
+      generate(
+        { ...request, assetType: "image", qualityTier: "standard", prompt: "a jar", imageInput: "reference", images: photos },
+        tight.deps,
+      ),
+    ).rejects.toThrow(/up to \$0\.07/);
+    expect(tight.requests).toHaveLength(0);
+
+    const over = setup({
+      model: maiRow(),
+      spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+    });
+    await expect(
+      generate(
+        {
+          ...request,
+          assetType: "image",
+          qualityTier: "standard",
+          prompt: "a jar",
+          imageInput: "reference",
+          images: [...photos, photos[0]],
+        },
+        over.deps,
+      ),
+    ).rejects.toThrow(PHOTO_OVER_CEILING_MESSAGE);
+    expect(over.requests).toHaveLength(0);
+
+    const { deps, requests, inserted } = setup({
+      model: maiRow(),
+      spend: { monthly_spend_cap_usd: "1", spend_usd: "0" },
+      body: imageApiBody,
+    });
+    const result = await generate(
+      { ...request, assetType: "image", qualityTier: "standard", prompt: "a jar", imageInput: "reference", images: photos },
+      deps,
+    );
+    expect(result.modelId).toBe("microsoft/mai-image-2.7");
+    expect(result.editSwitched).toBeUndefined();
+    const body = requestBody(requests[0]);
+    expect(body.model).toBe("microsoft/mai-image-2.7");
+    expect(body.input_references).toHaveLength(4);
+    expect(JSON.stringify(inserted)).not.toContain(photo);
+    expect(outcomeLines(spies).join("\n")).not.toContain(photo);
+  } finally {
+    spies.forEach((spy) => spy.mockRestore());
+  }
+});
+
+test("a reference-photo refusal keeps the charge, and a fallback drops a photo it cannot take", async () => {
+  const spies = consoleSpies();
+  try {
+    const one = [{ mediaType: "image/png" as const, base64: photo }];
+    const charged = setup({
+      model: maiRow({ fallback_quality_tier: null }),
+      spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+      responses: [{ status: 400, body: refusalBody({}, 0.02) }],
+    });
+    await expect(
+      generate(
+        { ...request, assetType: "image", qualityTier: "standard", prompt: "a child in the garden", imageInput: "reference", images: one },
+        charged.deps,
+      ),
+    ).rejects.toThrow(/declined this prompt/);
+    expect(charged.inserted.some((row) => row.refused === true && row.cost_usd === 0.02)).toBe(true);
+    expect(JSON.stringify(charged.inserted)).not.toContain(photo);
+
+    const dropped = setup({
+      models: [maiRow({ fallback_quality_tier: "draft" }), imageApiRow()],
+      spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+      responses: [{ status: 403, body: refusalBody({}, 0.01) }, { body: imageApiBody }],
+    });
+    const made = await generate(
+      { ...request, assetType: "image", qualityTier: "standard", prompt: "a jar", imageInput: "reference", images: one },
+      dropped.deps,
+    );
+    expect(requestBody(dropped.requests[0]).input_references).toHaveLength(1);
+    expect(requestBody(dropped.requests[1]).input_references).toBeUndefined();
+    expect(requestBody(dropped.requests[1]).model).toBe("black-forest-labs/flux-3-1-image");
+    expect(made.fallbackNote).toContain(PHOTO_FALLBACK_DROPPED);
+
+    const kept = setup({
+      models: imagePair,
+      spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+      responses: [{ status: 403, body: refusalBody({}, 0.01) }, { body: imageApiBody }],
+    });
+    const retry = await generate(
+      { ...request, assetType: "image", qualityTier: "standard", prompt: "a jar", imageInput: "reference", images: one },
+      kept.deps,
+    );
+    expect(requestBody(kept.requests[1]).input_references).toHaveLength(1);
+    expect(requestBody(kept.requests[1]).model).toBe("openai/gpt-image-2.6-sunburst");
+    expect(retry.fallbackNote).not.toContain(PHOTO_FALLBACK_DROPPED);
   } finally {
     spies.forEach((spy) => spy.mockRestore());
   }

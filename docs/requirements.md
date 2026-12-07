@@ -240,7 +240,7 @@ Sources: [Buffer, best social media APIs, May 2026](https://buffer.com/resources
 - **Crowded market.** Tools like Canva, Buffer, Hootsuite, Predis.ai and Ocoya already offer AI post generation (high confidence they exist; I haven't reviewed their Dec 2026 features). Since this won't be sold, a moat doesn't matter. The real question is whether building beats subscribing to one of them, and Phase 0 should answer it.
 - **Model churn.** Rankings move every few months; hard-coding a model guarantees decay.
 - **Video cost and quality.** See the tools section: a few dollars to over $10 per finished clip, with frequent re-takes.
-- **Rights and disclosure.** Likeness, trademark, and music rights, plus platform AI-labeling rules. Generated content can also resemble existing works.
+- **Rights and disclosure.** Likeness, trademark, and music rights, plus platform AI-labeling rules. Generated content can also resemble existing works. Decided 7 Dec 2026: a photo used to keep someone's likeness requires a checkbox that the owner has that person's OK. One such photo per post. Kids are allowed once the box is checked. The picture model is the Admin Best / Standard switch (GPT Image or MAI). Gemini is not used for reference photos. Using a logo exactly as-is is a later step and is not sent to a model.
 - **Platform API risk.** Posting APIs change terms and prices (X moved to pay-per-request in 2026).
 
 **Alternatives worth considering**

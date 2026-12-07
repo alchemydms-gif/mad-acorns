@@ -5,11 +5,15 @@
 // request_api = images use the Image API. That API has no max_price field, so
 // the ceiling is enforced here: a per-image row reserves the stored per-image
 // ceiling and refuses before the call when that amount would exceed the row
-// or the monthly cap. An edit also sends the current picture. The Image API
-// takes it as input_references. A chat image row takes it as an image_url
-// part. The bytes and any picture URL stay out of the generation log and
-// out of server logs. The reserve and the ceiling add that input picture's
-// listed price, plus a margin, on top of the row ceiling. Image draft stores
+// or the monthly cap. An edit also sends the current picture. A new picture
+// can send reference photos the same way. That does not raise the row ceiling.
+// The reserve is at least the no-photo reserve. If the photo estimate is
+// higher than the row ceiling, the call is not sent.
+// The Image API takes the current picture, and any reference photos, as
+// input_references. A chat image row takes a photo as an image_url part.
+// The bytes and any picture URL stay out of the generation log and out of
+// server logs. An edit adds that input picture's listed price, plus a margin,
+// on top of the row ceiling. A reference photo does not. Image draft stores
 // 25 percent above its published price.
 // Image standard and best store a temporary flat ceiling until a measured
 // call replaces it. The cap check still reserves that estimate. It does not
@@ -50,6 +54,12 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { ASPECT_RATIO_MARK } from "@/lib/platform-norms";
 import { editCallCeilingMicros, editModelFor, inputImageReserveMicros, modelCanEdit } from "./image-edit";
+import {
+  PHOTO_FALLBACK_DROPPED,
+  PHOTO_OVER_CEILING_MESSAGE,
+  modelAcceptsReferenceImages,
+  referenceCallMicros,
+} from "../reference-photos";
 import { getModel, type AssetType, type ModelChoice, type QualityTier } from "./models";
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
@@ -154,8 +164,12 @@ export type GenerateRequest = {
   // Image calls only. Sent as seed when that model's Image API lists seed.
   // Omitted for every other model so an unsupported seed cannot reject the call.
   imageSeed?: number;
-  // Read by a text model, or the picture an edit changes. Omitted from the logged prompt.
+  // Read by a text model, the picture an edit changes, or reference photos for a
+  // new picture. Omitted from the logged prompt. imageInput "reference" is not
+  // an edit: the chosen model stays, more than one photo is allowed, and the
+  // row ceiling is not raised.
   images?: readonly GenerateImageInput[];
+  imageInput?: "edit" | "reference";
   // Image calls only. False skips the moderation fallback. Picture edits set
   // this so a refusal is not tried on another model inside generate().
   retryImageFallback?: boolean;
@@ -1286,6 +1300,8 @@ type CallContext = {
   fetchImpl: typeof fetch;
   apiKey: string;
   imageSeed: number | null;
+  imageInput: "edit" | "reference" | "none";
+  referenceDropped: boolean;
 };
 
 type ModelAttempt =
@@ -1359,15 +1375,26 @@ async function attemptModel(model: ModelChoice, ctx: CallContext, requestedAspec
     throw new CostCeilingError("This image model has no per-image price ceiling, so the call was not sent.");
   }
 
-  const editing = ctx.assetType === "image" && ctx.images.length > 0;
+  const editing = ctx.assetType === "image" && ctx.images.length > 0 && ctx.imageInput !== "reference";
+  const referencing = ctx.imageInput === "reference" && ctx.images.length > 0;
   const outputReserved = reservationMicros(model, ctx.prompt, ctx.assetType === "text" ? ctx.images.length : 0);
   const inputReserved = editing ? inputImageReserveMicros(model.modelId, ctx.images.length) : 0;
-  const reserved = outputReserved + inputReserved;
+  let reserved = outputReserved + inputReserved;
   const rowCeiling = toMicros(model.maxCostUsd);
   if (rowCeiling === null) throw new GatewayError("The model ceiling is not a valid number.");
   // An edit's ceiling is the row ceiling plus the same input-picture reserve.
   // The output portion is still refused when it alone passes the row ceiling.
-  const ceiling = editing ? editCallCeilingMicros(rowCeiling, model.modelId, ctx.images.length) : rowCeiling;
+  // A reference photo does not raise that ceiling. The photo estimate can be
+  // under the flat picture reserve, because that reserve is the whole ceiling.
+  // The cap still holds the larger of the two, so photos never loosen it.
+  // When the photo estimate itself passes the row ceiling, the call is refused.
+  let ceiling = editing ? editCallCeilingMicros(rowCeiling, model.modelId, ctx.images.length) : rowCeiling;
+  if (referencing) {
+    const photoReserve = referenceCallMicros(model.modelId, ctx.images.length);
+    ceiling = rowCeiling;
+    if (photoReserve > ceiling) throw new CostCeilingError(PHOTO_OVER_CEILING_MESSAGE);
+    reserved = Math.max(reserved, photoReserve);
+  }
   if (reserved > ceiling) {
     throw new CostCeilingError(
       `This call could cost up to ${dollars(reserved)}, over the ${dollars(ceiling)} ceiling for this model.`,
@@ -1655,9 +1682,11 @@ async function completeCall(
     .filter((part): part is string => Boolean(part))
     .join(" ");
   const images = parsed.images.map((src) => scrub(src, ctx.apiKey)).filter((src) => src.length > 0);
-  const fallbackNote = fallbackFromModelId
+  const madeBy = fallbackFromModelId
     ? `Made by ${model.modelId} because ${fallbackFromModelId} declined this prompt.`
-    : undefined;
+    : "";
+  const dropped = ctx.referenceDropped ? PHOTO_FALLBACK_DROPPED : "";
+  const fallbackNote = [madeBy, dropped].filter(Boolean).join(" ") || undefined;
   const chargedRefusal =
     priorRefusal && priorRefusal.costMicros > 0
       ? {
@@ -1690,7 +1719,7 @@ async function completeCall(
     ...(fallbackFromModelId ? { fallbackFromModelId } : {}),
     ...(fallbackNote ? { fallbackNote: scrub(fallbackNote, ctx.apiKey) } : {}),
     ...(chargedRefusal ? { chargedRefusal } : {}),
-    ...(ctx.assetType === "image" && ctx.images.length > 0
+    ...(ctx.assetType === "image" && ctx.images.length > 0 && ctx.imageInput !== "reference"
       ? {
           editSwitched: Boolean(switchedFrom),
           ...(switchedFrom ? { editSwitchedFromModelId: switchedFrom } : {}),
@@ -1763,10 +1792,11 @@ export async function generate(request: GenerateRequest, deps: GatewayDeps = {})
   }
 
   const images = normalizeImages(request.images);
+  const reference = request.assetType === "image" && request.imageInput === "reference";
   if (images.length > 0 && request.assetType !== "text" && request.assetType !== "image") {
     throw new GatewayError("Photos can only be read by a text model.", 400);
   }
-  if (request.assetType === "image" && images.length > 1) {
+  if (request.assetType === "image" && images.length > 1 && !reference) {
     throw new GatewayError("An edit takes one picture.", 400);
   }
   const requestedAspect = request.assetType === "image" ? request.imageAspectRatio?.trim() || null : null;
@@ -1774,7 +1804,7 @@ export async function generate(request: GenerateRequest, deps: GatewayDeps = {})
   const fetchImpl = deps.fetchImpl ?? fetch;
   const apiKey = deps.apiKey !== undefined ? deps.apiKey : await openRouterKey();
   const lookedUp = await getModel(supabase, request.assetType, request.qualityTier);
-  const chosen = await modelForEdit(supabase, lookedUp, request.assetType === "image" && images.length > 0);
+  const chosen = await modelForEdit(supabase, lookedUp, request.assetType === "image" && images.length > 0 && !reference);
   const model = chosen.model;
   const ctx: CallContext = {
     prompt,
@@ -1786,13 +1816,15 @@ export async function generate(request: GenerateRequest, deps: GatewayDeps = {})
     fetchImpl,
     apiKey,
     imageSeed: request.assetType === "image" ? normalizedImageSeed(request.imageSeed) : null,
+    imageInput: reference ? "reference" : request.assetType === "image" && images.length > 0 ? "edit" : "none",
+    referenceDropped: false,
   };
 
   const first = await attemptModel(model, ctx, requestedAspect);
   if (first.kind === "ok") return completeCall(model, first, ctx, null, null, chosen.switchedFrom);
 
   const priorRefusal = await recordRefusal(model, first, ctx);
-  const editing = request.assetType === "image" && images.length > 0;
+  const editing = request.assetType === "image" && images.length > 0 && !reference;
   const fallback =
     request.retryImageFallback === false ? { kind: "none" as const } : await imageFallback(supabase, model, editing);
   if (fallback.kind === "none") throw declined(model.modelId, apiKey, priorRefusal);
@@ -1801,6 +1833,10 @@ export async function generate(request: GenerateRequest, deps: GatewayDeps = {})
       scrub(`${model.modelId} declined this prompt, and the fallback model is not available.`, apiKey),
       422,
     );
+  }
+  if (reference && !modelAcceptsReferenceImages(fallback.model.modelId)) {
+    ctx.images = [];
+    ctx.referenceDropped = true;
   }
   // One retry, and never the same model. The fallback row's own fallback is ignored.
   // An edit retries only a model that can edit. The fallback keeps the requested

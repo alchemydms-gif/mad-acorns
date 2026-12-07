@@ -110,6 +110,8 @@ export type PictureVersionView = {
   prompts: PiecePrompt[];
   switchNote: string;
   versionNote: string;
+  // Which uploaded photos, and which choice, this picture version used.
+  photoNote: string;
   // Empty on the first picture, which still uses the caption's alt text.
   altText: string;
   altStale: boolean;

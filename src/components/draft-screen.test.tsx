@@ -38,6 +38,7 @@ const view: DraftView = {
           prompts: [{ label: "Prompt sent", prompt: "EXACT PICTURE PROMPT" }],
           switchNote: "This edit will use FLUX. This picture was made with GPT Image.",
           versionNote: "",
+          photoNote: "Photos used: headshot.png (Keep likeness).",
           altText: "",
           altStale: false,
         },
@@ -83,6 +84,7 @@ test("the draft screen shows each redo with its ceiling before the click", () =>
   expect(html).toContain("picture-note");
   expect(html).toContain("Redo image · up to $0.15");
   expect(html).toContain("Redo caption · up to $0.18");
+  expect(html).toContain("Photos used: headshot.png (Keep likeness).");
   expect(html).toContain("EXACT PICTURE PROMPT");
   expect(html).toContain("EXACT CAPTION PROMPT");
   expect(html).toContain("Prompt sent for the picture");
@@ -174,6 +176,7 @@ test("earlier picture versions stay selectable", () => {
                 prompts: [{ label: "Prompt sent", prompt: "EDITED PROMPT make the jar blue" }],
                 switchNote: "This edit will use FLUX. This picture was made with GPT Image.",
                 versionNote: "FLUX declined this edit, so GPT Image made it.",
+                photoNote: "",
                 altText: "A blue glass jar of hot sauce on a wooden table.",
                 altStale: true,
               },

@@ -110,9 +110,24 @@ export type BriefIdea = {
   remix: string;
 };
 
+export type BriefPhotoUse = "inspiration" | "likeness" | "exact";
+
+export type BriefInspirationItem = {
+  kind: "image" | "link";
+  label: string;
+  // Set on a photo from What's on your mind. Older briefs have the label only.
+  id?: string;
+  path?: string;
+  contentType?: "image/png" | "image/jpeg" | "image/webp";
+  // Missing means Inspiration. exact is stored only so it is never sent.
+  use?: BriefPhotoUse;
+  // The "I have this person's OK" box. Stored with a Keep likeness choice.
+  consent?: boolean;
+};
+
 export type BriefInspiration = {
   note: string;
-  items: { kind: "image" | "link"; label: string }[];
+  items: BriefInspirationItem[];
 };
 
 export type BriefHandle = {
@@ -465,7 +480,7 @@ export function mergeBrief(input: {
     idea: input.idea,
     inspiration: {
       note: input.inspiration.note,
-      items: input.inspiration.items.map((item) => ({ kind: item.kind, label: item.label })),
+      items: input.inspiration.items.map((item) => ({ ...item })),
     },
     handles: input.handles.map((handle) => ({
       id: handle.id,
@@ -514,6 +529,31 @@ function briefPhoto(value: unknown): { fileName: string; path: string } | null {
   return { fileName, path };
 }
 
+function inspirationItem(value: unknown): BriefInspirationItem | null {
+  if (!value || typeof value !== "object") return null;
+  const entry = value as Record<string, unknown>;
+  if (entry.kind !== "image" && entry.kind !== "link") return null;
+  const label = briefText(entry.label, 200);
+  if (!label) return null;
+  if (entry.kind === "link") return { kind: "link", label };
+  const item: BriefInspirationItem = { kind: "image", label };
+  const id = typeof entry.id === "string" && UUID.test(entry.id) ? entry.id : "";
+  const photo = briefPhoto({ path: entry.path, fileName: label });
+  const contentType =
+    entry.contentType === "image/png" || entry.contentType === "image/jpeg" || entry.contentType === "image/webp"
+      ? entry.contentType
+      : "";
+  const use = entry.use === "inspiration" || entry.use === "likeness" || entry.use === "exact" ? entry.use : "";
+  if (id && photo && contentType) {
+    item.id = id;
+    item.path = photo.path;
+    item.contentType = contentType;
+    if (use) item.use = use;
+    if (use === "likeness") item.consent = entry.consent === true;
+  }
+  return item;
+}
+
 export function parseCreativeBrief(value: unknown): CreativeBrief | null {
   if (!value || typeof value !== "object") return null;
   const row = value as Record<string, unknown>;
@@ -557,11 +597,8 @@ export function parseCreativeBrief(value: unknown): CreativeBrief | null {
     inspiration: {
       note: briefText(inspiration.note, 2000),
       items: items.flatMap((item) => {
-        if (!item || typeof item !== "object") return [];
-        const entry = item as { kind?: unknown; label?: unknown };
-        if (entry.kind !== "image" && entry.kind !== "link") return [];
-        const label = briefText(entry.label, 200);
-        return label ? [{ kind: entry.kind, label }] : [];
+        const parsed = inspirationItem(item);
+        return parsed ? [parsed] : [];
       }),
     },
     handles: parsedHandles,
