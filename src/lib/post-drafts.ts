@@ -6,6 +6,7 @@
 // and its own brief version. Redo on that post does not read the open post input.
 // This module calls makePost for the model work. It does not call OpenRouter itself.
 
+import { Buffer } from "node:buffer";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { CostCeilingError, GatewayError, SpendCapError } from "@/lib/ai/gateway";
 import type { GenerateImageInput, GenerateRequest, GenerateResult } from "@/lib/ai/gateway";
@@ -18,7 +19,18 @@ import { briefErrorMessage, loadShapeScreen } from "@/lib/brief-shape";
 import { parseCreativeBrief, type CreativeBrief } from "@/lib/brief-schema";
 import { COST_UNAVAILABLE_MESSAGE, POST_CAP_MESSAGE } from "@/lib/brief-view";
 import { captionNorm, pictureAspectRatio } from "@/lib/platform-norms";
-import { openPostInput } from "@/lib/post-inputs";
+import { INSPIRATION_BUCKET, PHOTO_MAX_BYTES, openPostInput } from "@/lib/post-inputs";
+import {
+  PHOTO_MISSING_MESSAGE,
+  callsWithReferencePhotos,
+  photoSetupLine,
+  photosForModel,
+  postPhotoProblem,
+  referencePhotosFromBrief,
+  referencePhotosFromCalls,
+  type ReferenceImage,
+  type ReferencePhoto,
+} from "@/lib/reference-photos";
 import {
   callsWithPictureMatch,
   makePost,
@@ -97,6 +109,7 @@ type DraftRow = {
   notice: string;
   image_path: string | null;
   calls: HistoryCall[];
+  referencePhotos: ReferencePhoto[];
 };
 
 type CaptionRow = {
@@ -123,6 +136,7 @@ type PictureRow = {
   image_path: string;
   created_at: string;
   calls: HistoryCall[];
+  referencePhotos: ReferencePhoto[];
   alt_text: string;
   alt_stale: boolean;
 };
@@ -264,6 +278,7 @@ async function draftRows(supabase: SupabaseClient, located: Located): Promise<Dr
       notice: typeof item.notice === "string" ? item.notice : "",
       image_path: typeof item.image_path === "string" ? item.image_path : null,
       calls: parseCalls(item.calls),
+      referencePhotos: referencePhotosFromCalls(item.calls),
     });
   }
   return rows;
@@ -351,6 +366,7 @@ async function pictureRows(supabase: SupabaseClient, located: Located, draftIds:
         image_path: item.image_path,
         created_at: typeof item.created_at === "string" ? item.created_at : "",
         calls: parseCalls(item.calls),
+        referencePhotos: referencePhotosFromCalls(item.calls),
         alt_text: typeof item.alt_text === "string" ? item.alt_text : "",
         alt_stale: item.alt_stale === true,
       },
@@ -517,7 +533,11 @@ async function persistImage(supabase: SupabaseClient, located: Located, image: M
     if (uploaded.error) throw saveError(uploaded.error);
     const saved = await supabase
       .from("post_drafts")
-      .update({ image_path: path, image_content_type: image.contentType, calls: callsPayload(image.calls) })
+      .update({
+        image_path: path,
+        image_content_type: image.contentType,
+        calls: callsWithReferencePhotos(callsPayload(image.calls), image.referencePhotos ?? []),
+      })
       .eq("workspace_id", located.workspaceId)
       .eq("id", draftId)
       .select("id");
@@ -712,6 +732,7 @@ async function readPinnedDraft(supabase: SupabaseClient, workspaceId: string, dr
     notice: typeof data.notice === "string" ? data.notice : "",
     image_path: typeof data.image_path === "string" ? data.image_path : null,
     calls: parseCalls(data.calls),
+    referencePhotos: referencePhotosFromCalls(data.calls),
   } satisfies DraftRow;
   if (!briefId || !postInputId || !Number.isInteger(row.variant) || !Number.isInteger(version) || version < 1) return null;
   const versionRow = await supabase
@@ -779,12 +800,13 @@ async function versionViews(
     .sort((left, right) => left.created_at.localeCompare(right.created_at) || left.id.localeCompare(right.id));
   const sources = [
     ...(row.image_path
-      ? [{ id: ORIGINAL_PICTURE_ID, path: row.image_path, calls: row.calls, altText: "", altStale: false }]
+      ? [{ id: ORIGINAL_PICTURE_ID, path: row.image_path, calls: row.calls, photos: row.referencePhotos, altText: "", altStale: false }]
       : []),
     ...later.map((picture) => ({
       id: picture.id,
       path: picture.image_path,
       calls: picture.calls,
+      photos: picture.referencePhotos,
       altText: picture.alt_text,
       altStale: picture.alt_stale,
     })),
@@ -799,6 +821,7 @@ async function versionViews(
       prompts: piecePrompts(source.calls),
       switchNote: editorDifferenceNote(DEFAULT_IMAGE_EDITOR.modelId, modelId),
       versionNote: versionMakerNote(source.calls),
+      photoNote: photoSetupLine(source.photos),
       altText: source.altText,
       altStale: source.altStale,
     });
@@ -1143,6 +1166,33 @@ export async function loadRedoCeilings(
   return { captionUsd, imageUsd, rewriteUsd };
 }
 
+function shownReferencePhotos(original: readonly ReferencePhoto[], pictures: readonly PictureRow[]): ReferencePhoto[] {
+  const ordered = [...pictures].sort(
+    (left, right) => right.created_at.localeCompare(left.created_at) || right.id.localeCompare(left.id),
+  );
+  for (const picture of ordered) {
+    if (picture.referencePhotos.length > 0) return picture.referencePhotos;
+  }
+  return [...original];
+}
+
+async function referenceImagesFor(
+  supabase: SupabaseClient,
+  workspaceId: string,
+  photos: readonly ReferencePhoto[],
+): Promise<{ images: ReferenceImage[] } | { error: string }> {
+  const images: ReferenceImage[] = [];
+  for (const photo of photos) {
+    if (!photo.path.startsWith(`${workspaceId}/`) || photo.path.includes("..")) return { error: PHOTO_MISSING_MESSAGE };
+    const downloaded = await supabase.storage.from(INSPIRATION_BUCKET).download(photo.path);
+    if (downloaded.error || !downloaded.data) return { error: PHOTO_MISSING_MESSAGE };
+    const bytes = new Uint8Array(await downloaded.data.arrayBuffer());
+    if (bytes.byteLength < 1 || bytes.byteLength > PHOTO_MAX_BYTES) return { error: PHOTO_MISSING_MESSAGE };
+    images.push({ ...photo, base64: Buffer.from(bytes).toString("base64") });
+  }
+  return { images };
+}
+
 export async function makeCurrentPost(
   supabase: SupabaseClient,
   input: { workspaceId: string; userId: string; generateImpl?: GenerateFn },
@@ -1157,6 +1207,11 @@ export async function makeCurrentPost(
   );
   const existing = piecesFrom(rows, captions, located.brief.handles[0]?.id ?? "");
   let saved = existing.some((piece) => piece.handleIds.length > 0 || piece.hasImage);
+  const chosenPhotos = referencePhotosFromBrief(located.brief.inspiration.items);
+  const photoProblem = postPhotoProblem(chosenPhotos);
+  if (photoProblem) return { error: photoProblem, hasDraft: saved };
+  const prepared = await referenceImagesFor(supabase, input.workspaceId, photosForModel(chosenPhotos));
+  if ("error" in prepared) return { error: prepared.error, hasDraft: saved };
   let result;
   try {
     result = await makePost({
@@ -1165,6 +1220,7 @@ export async function makeCurrentPost(
       userId: input.userId,
       existing,
       pictureTier: await readPictureTier(supabase),
+      referenceImages: prepared.images,
       generateImpl: input.generateImpl,
       onCaption: async (caption) => {
         await persistCaption(supabase, located, caption);
@@ -1228,7 +1284,7 @@ async function saveRedoImage(
       post_draft_id: draftId,
       image_path: path,
       image_content_type: image.contentType,
-      calls: callsPayload(image.calls),
+      calls: callsWithReferencePhotos(callsPayload(image.calls), image.referencePhotos ?? []),
       alt_text: clipField(alt.text, 500),
       alt_stale: alt.stale,
     })
@@ -1252,6 +1308,7 @@ export async function applyDraftRedo(
     priorMatch: PictureMatch | null;
     previousAlt?: string;
     pictureTakes?: PictureTakes;
+    referenceImages?: readonly ReferenceImage[];
     noticeDraftId?: string;
     userId: string;
     pictureTier: PictureTier;
@@ -1287,6 +1344,7 @@ export async function applyDraftRedo(
       priorMatch: input.priorMatch,
       pictureTier: input.pictureTier,
       pictureTakes: input.pictureTakes,
+      referenceImages: input.referenceImages,
       generateImpl: input.generateImpl,
       onCaption: async (caption) => {
         await saveCaptionTake(supabase, located, input.draftId, caption);
@@ -1329,6 +1387,7 @@ export async function applyDraftRedo(
     pictureTier: input.pictureTier,
     match: input.priorMatch,
     pictureTakes: input.pictureTakes,
+    referenceImages: input.referenceImages,
     generateImpl: input.generateImpl,
     onImage: async (image) => {
       await saveDescribed(image);
@@ -1362,6 +1421,11 @@ export async function redoDraftById(
   const captions = await captionRows(supabase, pinned.located, [pinned.row.id]);
   const takes = await takeRows(supabase, pinned.located, [pinned.row.id]);
   const pictures = await pictureRows(supabase, pinned.located, [pinned.row.id]);
+  const references =
+    input.piece === "caption"
+      ? { images: [] as ReferenceImage[] }
+      : await referenceImagesFor(supabase, input.workspaceId, shownReferencePhotos(pinned.row.referencePhotos, pictures));
+  if ("error" in references) return { error: references.error, saved: false };
   return applyDraftRedo(supabase, {
     located: pinned.located,
     draftId: pinned.row.id,
@@ -1373,6 +1437,7 @@ export async function redoDraftById(
     priorMatch: shownDrivingMatch(pinned.located.brief, captions, takes, pinned.row.id),
     previousAlt: newestPictureAlt(pictures) || firstCaptionAlt(pinned.located.brief, captions, takes, pinned.row.id),
     pictureTakes: takesForDraft(pinned.row.calls, pictures, pinned.row.id),
+    referenceImages: references.images,
     noticeDraftId: pinned.row.id,
     userId: input.userId,
     pictureTier: await readPictureTier(supabase),
@@ -1402,6 +1467,11 @@ export async function redoCurrentPiece(
   const captions = await captionRows(supabase, located, [row.id]);
   const takes = await takeRows(supabase, located, [row.id]);
   const pictures = await pictureRows(supabase, located, [row.id]);
+  const references =
+    input.piece === "caption"
+      ? { images: [] as ReferenceImage[] }
+      : await referenceImagesFor(supabase, input.workspaceId, shownReferencePhotos(row.referencePhotos, pictures));
+  if ("error" in references) return { error: references.error, saved: false };
   return applyDraftRedo(supabase, {
     located,
     draftId: row.id,
@@ -1413,6 +1483,7 @@ export async function redoCurrentPiece(
     priorMatch: shownDrivingMatch(located.brief, captions, takes, row.id),
     previousAlt: newestPictureAlt(pictures) || firstCaptionAlt(located.brief, captions, takes, row.id),
     pictureTakes: takesForDraft(row.calls, pictures, row.id),
+    referenceImages: references.images,
     userId: input.userId,
     pictureTier: await readPictureTier(supabase),
     generateImpl: input.generateImpl,
@@ -1461,7 +1532,7 @@ export async function rewritePictureAlt(
     .update({
       alt_text: clipField(described.alt.text, 500),
       alt_stale: described.alt.stale,
-      calls: described.calls,
+      calls: callsWithReferencePhotos(described.calls, picture.referencePhotos),
     })
     .eq("workspace_id", pinned.located.workspaceId)
     .eq("id", picture.id)

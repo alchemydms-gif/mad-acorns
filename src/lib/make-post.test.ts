@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { expect, test, vi } from "vitest";
-import { SpendCapError, generate, type GenerateRequest, type GenerateResult } from "@/lib/ai/gateway";
+import { CostCeilingError, GatewayError, SpendCapError, generate, type GenerateRequest, type GenerateResult } from "@/lib/ai/gateway";
 import { parseCreativeBrief, type CreativeBrief } from "@/lib/brief-schema";
 import {
   alignImagePrompt,
@@ -10,6 +10,7 @@ import {
   buildImageRequest,
   imageFileFromDataUrl,
   makePost,
+  modelProblem,
   parseCaptionReply,
   parsePictureMatch,
   pictureMatchFromStored,
@@ -24,6 +25,14 @@ import {
   IMAGE_PROVIDER_MESSAGE,
   POST_CAP_OFF_MESSAGE,
 } from "@/lib/post-view";
+import {
+  CONSENT_MESSAGE,
+  LIKENESS_LINE,
+  PHOTO_OVER_CEILING_MESSAGE,
+  PHOTO_REFUSED_MESSAGE,
+  SECOND_PERSON_MESSAGE,
+  type ReferenceImage,
+} from "@/lib/reference-photos";
 
 const workspaceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const userId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -1076,4 +1085,168 @@ test("a picture redo still uses the moderation fallback and does not ask for a c
   } finally {
     for (const spy of spies) spy.mockRestore();
   }
+});
+
+const photoId = "55555555-5555-4555-8555-555555555555";
+const otherPhotoId = "66666666-6666-4666-8666-666666666666";
+const inputId = "77777777-7777-4777-8777-777777777777";
+const tinyPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+function reference(patch: Partial<ReferenceImage> & { id?: string; fileName?: string } = {}): ReferenceImage {
+  const fileName = patch.fileName ?? "headshot.png";
+  return {
+    id: patch.id ?? photoId,
+    path: `${workspaceId}/${inputId}/${fileName}`,
+    fileName,
+    contentType: "image/png",
+    use: patch.use ?? "inspiration",
+    consent: patch.consent === true,
+    base64: tinyPng,
+  };
+}
+
+function withPhotos(items: ReferenceImage[]): CreativeBrief {
+  const next = brief();
+  next.inspiration = {
+    note: "",
+    items: items.map((item) => ({
+      kind: "image" as const,
+      label: item.fileName,
+      id: item.id,
+      path: item.path,
+      contentType: item.contentType,
+      use: item.use,
+      consent: item.consent,
+    })),
+  };
+  return next;
+}
+
+test("inspiration sends the photo without the likeness line, and keep likeness sends the line", async () => {
+  const sent: GenerateRequest[] = [];
+  await makePost({
+    brief: withPhotos([reference({ use: "likeness", consent: true })]),
+    workspaceId,
+    userId,
+    referenceImages: [reference({ use: "likeness", consent: true })],
+    generateImpl: async (request) => {
+      sent.push(request);
+      if (request.assetType === "image") return reply("Image ready.", [PNG]);
+      return reply(captionJson);
+    },
+    onCaption: async () => undefined,
+    onImage: async (image) => {
+      expect(image.referencePhotos).toEqual([
+        expect.objectContaining({ fileName: "headshot.png", use: "likeness", consent: true }),
+      ]);
+      expect(JSON.stringify(image.referencePhotos)).not.toContain(tinyPng);
+    },
+  });
+  const picture = sent.find((request) => request.assetType === "image");
+  expect(picture?.imageInput).toBe("reference");
+  expect(picture?.images).toEqual([{ mediaType: "image/png", base64: tinyPng }]);
+  expect(picture?.prompt).toContain(LIKENESS_LINE);
+
+  const looseSent: GenerateRequest[] = [];
+  await makePost({
+    brief: withPhotos([reference()]),
+    workspaceId,
+    userId,
+    referenceImages: [reference()],
+    generateImpl: async (request) => {
+      looseSent.push(request);
+      if (request.assetType === "image") return reply("Image ready.", [PNG]);
+      return reply(captionJson);
+    },
+    onCaption: async () => undefined,
+    onImage: async () => undefined,
+  });
+  const loose = looseSent.find((request) => request.assetType === "image");
+  expect(loose?.images).toHaveLength(1);
+  expect(loose?.prompt).not.toContain(LIKENESS_LINE);
+});
+
+test("as-is never reaches the picture model, a second person is blocked, and likeness needs the OK", async () => {
+  const sent: GenerateRequest[] = [];
+  await makePost({
+    brief: withPhotos([reference({ use: "exact" })]),
+    workspaceId,
+    userId,
+    referenceImages: [reference({ use: "exact" })],
+    generateImpl: async (request) => {
+      sent.push(request);
+      if (request.assetType === "image") return reply("Image ready.", [PNG]);
+      return reply(captionJson);
+    },
+    onCaption: async () => undefined,
+    onImage: async () => undefined,
+  });
+  const picture = sent.find((request) => request.assetType === "image");
+  expect(picture?.images).toBeUndefined();
+  expect(picture?.imageInput).toBeUndefined();
+
+  const calls: string[] = [];
+  const blocked = async (photos: ReferenceImage[]) =>
+    makePost({
+      brief: withPhotos(photos),
+      workspaceId,
+      userId,
+      referenceImages: photos,
+      generateImpl: async () => {
+        calls.push("called");
+        return reply(captionJson);
+      },
+      onCaption: async () => undefined,
+      onImage: async () => undefined,
+    });
+  expect((await blocked([reference({ use: "likeness", consent: false })])).error).toBe(CONSENT_MESSAGE);
+  expect(
+    (
+      await blocked([
+        reference({ use: "likeness", consent: true }),
+        reference({ id: otherPhotoId, fileName: "friend.png", use: "likeness", consent: true }),
+      ])
+    ).error,
+  ).toBe(SECOND_PERSON_MESSAGE);
+  expect(calls).toEqual([]);
+});
+
+test("redo reuses the saved photos, and a refusal says so in plain words", async () => {
+  const saved = reference({ use: "likeness", consent: true });
+  const sent: GenerateRequest[] = [];
+  const image = await redoImagePiece({
+    brief: brief(),
+    workspaceId,
+    userId,
+    variant: 1,
+    referenceImages: [saved],
+    generateImpl: async (request) => {
+      sent.push(request);
+      if (request.assetType === "image") return reply("Image ready.", [PNG]);
+      throw new Error("rewrite failed");
+    },
+    onImage: async (made) => {
+      expect(made.referencePhotos?.[0]).toMatchObject({ id: photoId, use: "likeness", consent: true });
+    },
+  });
+  expect(image.complete).toBe(true);
+  const picture = sent.find((request) => request.assetType === "image");
+  expect(picture?.images).toEqual([{ mediaType: "image/png", base64: tinyPng }]);
+  expect(picture?.prompt).toContain(LIKENESS_LINE);
+  expect(picture?.imageInput).toBe("reference");
+
+  const refused = await redoImagePiece({
+    brief: brief(),
+    workspaceId,
+    userId,
+    variant: 1,
+    referenceImages: [saved],
+    generateImpl: async (request) => {
+      if (request.assetType === "image") throw new GatewayError("the model declined this prompt. No image was made.", 422);
+      throw new Error("rewrite failed");
+    },
+    onImage: async () => undefined,
+  });
+  expect(refused.error).toBe(PHOTO_REFUSED_MESSAGE);
+  expect(modelProblem(new CostCeilingError(PHOTO_OVER_CEILING_MESSAGE), "image", true)).toBe(PHOTO_OVER_CEILING_MESSAGE);
 });

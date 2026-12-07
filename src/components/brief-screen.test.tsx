@@ -68,6 +68,61 @@ function htmlFor(handles = brief.handles, capUsd = 0, typicalPerVersionUsd: numb
   );
 }
 
+test("each photo on the brief offers how to use it, with likeness and a coming-soon as-is choice", () => {
+  const photoId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const otherId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+  const path = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/headshot.png";
+  const html = renderToStaticMarkup(
+    <BriefScreen
+      workspaceId={workspaceId}
+      workspaceName="Dave"
+      spendUsd={0}
+      capUsd={0}
+      updatedAt="2026-12-05T00:00:00.000Z"
+      version={1}
+      brief={{
+        ...brief,
+        inspiration: {
+          note: "",
+          items: [
+            {
+              kind: "image",
+              label: "headshot.png",
+              id: photoId,
+              path,
+              contentType: "image/png",
+              use: "likeness",
+              consent: false,
+            },
+            {
+              kind: "image",
+              label: "logo.png",
+              id: otherId,
+              path: path.replace("headshot", "logo"),
+              contentType: "image/png",
+              use: "inspiration",
+              consent: false,
+            },
+          ],
+        },
+      }}
+      answers={{ ...emptyAnswers(), variations: 1, handleIds: [handleId] }}
+      handles={[{ id: handleId, name: "@dave.grows", platform: "Instagram", defaultTones: ["Funny"] }]}
+      estimate={{ perVersionUsd: 0.33, totalUsd: 0.33 }}
+      typicalPerVersionUsd={null}
+      draftState="none"
+    />,
+  );
+  expect(html).toContain("How to use this photo");
+  expect(html).toContain("Inspiration");
+  expect(html).toContain("Keep likeness (people)");
+  expect(html).toContain("Use exactly as-is (logos)");
+  expect(html).toContain("Coming soon");
+  expect(html).toContain("disabled");
+  expect(html).toContain("I have this person&#x27;s OK to use their photo");
+  expect(html).toContain("Check “I have this person&#x27;s OK to use their photo” before this post can be made.");
+});
+
 test("the brief screen shows every field, the live cost, and a make button", () => {
   const html = htmlFor();
   expect(html).toContain("Check the brief");

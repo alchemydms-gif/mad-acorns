@@ -73,6 +73,7 @@ import {
   parsePhotoContentType,
   parsePhotoFileName,
   type PhotoContentType,
+  type PostImage,
 } from "@/lib/post-inputs";
 
 const PROMPT_MAX = 6000;
@@ -400,12 +401,27 @@ export async function loadShapeScreen(supabase: SupabaseClient, workspaceId: str
   };
 }
 
+function imageInspiration(image: PostImage, previous: BriefInspiration["items"]): BriefInspiration["items"][number] {
+  const prior = previous.find((item) => item.kind === "image" && item.id === image.id);
+  const use = prior?.use === "likeness" || prior?.use === "exact" ? prior.use : "inspiration";
+  return {
+    kind: "image",
+    label: image.fileName,
+    id: image.id,
+    path: image.path,
+    contentType: image.contentType,
+    use,
+    consent: use === "likeness" && prior?.consent === true,
+  };
+}
+
 async function factsFor(
   supabase: SupabaseClient,
   workspaceId: string,
   userId: string,
   working: Working,
   answers: ShapeAnswers,
+  previousItems: BriefInspiration["items"] = [],
 ): Promise<BriefFacts> {
   const idea = await pickedIdea(supabase, workspaceId, working.postInputId);
   if (!idea || idea.id !== working.postIdeaId) throw new BriefFlowError(NO_IDEA_MESSAGE);
@@ -418,7 +434,7 @@ async function factsFor(
   }
   const chosen = new Set(answers.handleIds);
   const items: BriefInspiration["items"] = draft.items.map((item) =>
-    item.kind === "image" ? { kind: "image", label: item.fileName } : { kind: "link", label: item.label },
+    item.kind === "image" ? imageInspiration(item, previousItems) : { kind: "link", label: item.label },
   );
   const inspiration: BriefInspiration = { note: draft.note, items };
   return {
@@ -442,10 +458,11 @@ async function compileStored(
   if (!open) throw new BriefFlowError(NO_IDEA_MESSAGE);
   const working = await readWorking(supabase, workspaceId, open.id);
   if (!working) throw new BriefFlowError(NO_IDEA_MESSAGE);
-  const facts = await factsFor(supabase, workspaceId, userId, working, working.answers);
   // Change the brief writes a new version. A picture direction already stored
   // on the latest version is carried into this call and onto the new brief.
+  // Photo choices are carried by photo id so a rewrite does not reset them.
   const previous = await latestBrief(supabase, working);
+  const facts = await factsFor(supabase, workspaceId, userId, working, working.answers, previous?.inspiration.items ?? []);
   const brief = await fillBrief({
     facts,
     answers: working.answers,
