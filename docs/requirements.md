@@ -38,6 +38,8 @@ Dave decided the brief grows three editable fields the model fills in the same b
 
 Recorded 7 December 2026. A post in History can be opened again on the draft screen. That screen uses the brief version the post was made from, and shows the prompt that was sent for each piece. Redoing a piece stays on that post and does not change the post currently being written. `/draft` with no id is still the latest post.
 
+Recorded 7 December 2026. Changing a picture with the owner's notes is a true edit, replacing a text-guided first pass. The current picture and the note go to a model that can edit, so the picture stays and only the note changes. The models that can edit are GPT Image 2.6 Sunburst, MAI-Image 2.7, and FLUX 3.1 Image. That list is one place in the code, so one model can be taken off it. If the picture's model is not on the list, the edit uses GPT Image and the result says which model ran and that it switched. A moderation refusal during an edit also retries only a model on the list. The one aspect-ratio line, the monthly cap, and the row price ceilings stay. An edit's ceiling also includes the input picture's listed price, plus a margin, and the call is refused before it is sent when that would pass the ceiling or the cap. GPT Image and FLUX accept a seed. MAI does not. The owner tries one edit on each model from **Test edits** in the top bar, or from Admin → Test picture editing (`/settings/test-edits`). That page is only for the app admin. The results stay on the page and are not posted. The draft-screen control comes in the next change.
+
 *User flow: interview to publish. One editable brief drives every asset; nothing posts without approval.*
 
 ```mermaid
@@ -219,7 +221,7 @@ Sources: [Buffer, best social media APIs, May 2026](https://buffer.com/resources
 - [ ] Prompt compiler that writes model-specific prompts from the brief
 - [ ] Router with a configurable model table (asset type, quality tier, cost cap)
 - [ ] Per-platform package: sized assets, caption, hashtags, alt text, AI-content flag
-- [ ] Regenerate one asset without redoing the rest. Redoing only the caption warns that the picture may no longer match and offers Redo both: a new caption, then a new picture aligned to it. Redoing only the picture aligns it to the caption on screen and asks for a different take: a new composition, keeping the same subject, on-image text, picture direction, and the one aspect-ratio line. Redo both's picture is a different take too. The brief's stored picture prompt is left as it is.
+- [ ] Regenerate one asset without redoing the rest. Redoing only the caption warns that the picture may no longer match and offers Redo both: a new caption, then a new picture aligned to it. Redoing only the picture aligns it to the caption on screen and asks for a different take: a new composition, keeping the same subject, on-image text, picture direction, and the one aspect-ratio line. Redo both's picture is a different take too. The brief's stored picture prompt is left as it is. Changing the picture with the owner's notes is a true edit of the current picture, not a new picture written from a rewritten prompt. The owner test page for that edit is in place. The draft-screen control comes next.
 - [ ] Spend cap per post and per month, shown before generating video
 - [ ] Approve, then export or schedule; no auto-publish by default
 - [ ] Library of every post with its brief, prompts, model versions and results

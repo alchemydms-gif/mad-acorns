@@ -623,14 +623,13 @@ test("MAI sends aspect ratio 1:1 and no resolution or quality", async () => {
   expect(body.seed).toBeUndefined();
 });
 
-test("a seed is sent only for an image model whose OpenRouter endpoint lists one", async () => {
+test("a seed is sent for GPT Image and FLUX, and left off for MAI", async () => {
   const prompt = "A jar on a table.";
-  const unsupported = [
+  const acceptedRows = [
     { tier: "draft" as const, model: imageApiRow() },
-    { tier: "standard" as const, model: maiRow() },
     { tier: "best" as const, model: gptImageRow() },
   ];
-  for (const row of unsupported) {
+  for (const row of acceptedRows) {
     const { deps, requests } = setup({
       model: row.model,
       spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
@@ -640,8 +639,20 @@ test("a seed is sent only for an image model whose OpenRouter endpoint lists one
       { ...request, assetType: "image", qualityTier: row.tier, prompt, imageSeed: 424242 },
       deps,
     );
-    expect(requestBody(requests[0]).seed).toBeUndefined();
+    expect(requestBody(requests[0])).toMatchObject({ model: row.model.model_id, seed: 424242 });
   }
+
+  const mai = setup({
+    model: maiRow(),
+    spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+    body: imageApiBody,
+  });
+  await generate(
+    { ...request, assetType: "image", qualityTier: "standard", prompt, imageSeed: 424242 },
+    mai.deps,
+  );
+  expect(requestBody(mai.requests[0]).model).toBe("microsoft/mai-image-2.7");
+  expect(requestBody(mai.requests[0]).seed).toBeUndefined();
 
   const seedream = imageApiRow({
     model_id: "bytedance-seed/seedream-4.5",
@@ -2135,4 +2146,211 @@ test("a photo is reserved before the call and is left out of the generation log"
   expect(content[1].image_url.url).toContain(photo);
   expect(inserted[0]?.prompt).toBe("Hi");
   expect(JSON.stringify(inserted)).not.toContain(photo);
+});
+
+test("an image edit sends the picture as an input reference and keeps it out of the log", async () => {
+  const spies = consoleSpies();
+  try {
+    const { deps, requests, inserted } = setup({
+      model: gptImageRow(),
+      spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+      body: imageApiBody,
+    });
+    const result = await generate(
+      {
+        ...request,
+        assetType: "image",
+        qualityTier: "best",
+        prompt: "make the jar blue",
+        imageSeed: 424242,
+        images: [{ mediaType: "image/png", base64: photo }],
+      },
+      deps,
+    );
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.url).toBe("https://openrouter.ai/api/v1/images");
+    expect(requestBody(requests[0])).toEqual({
+      model: "openai/gpt-image-2.6-sunburst",
+      prompt: "make the jar blue",
+      n: 1,
+      response_format: "url",
+      quality: "high",
+      seed: 424242,
+      input_references: [{ type: "image_url", image_url: { url: `data:image/png;base64,${photo}` } }],
+    });
+    expect(inserted[0]?.prompt).toBe("make the jar blue");
+    expect(inserted[0]?.ceiling_usd).toBe(0.166);
+    expect(result.editSwitched).toBe(false);
+    expect(result.editSwitchedFromModelId).toBeUndefined();
+    const logged = JSON.stringify(inserted) + spies.map((spy) => spy.mock.calls).flat().join(" ");
+    expect(logged).not.toContain(photo);
+    expect(logged).not.toContain("data:image");
+  } finally {
+    spies.forEach((spy) => spy.mockRestore());
+  }
+});
+
+test("an edit refuses a picture over the size limit before any provider call", async () => {
+  const huge = "A".repeat(6_000_001);
+  const { deps, requests, inserted } = setup({
+    model: gptImageRow(),
+    spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+  });
+  await expect(
+    generate(
+      {
+        ...request,
+        assetType: "image",
+        qualityTier: "best",
+        prompt: "make the jar blue",
+        images: [{ mediaType: "image/png", base64: huge }],
+      },
+      deps,
+    ),
+  ).rejects.toThrow(/could not be read/i);
+  expect(requests).toHaveLength(0);
+  expect(inserted).toHaveLength(0);
+});
+
+test("an edit ceiling includes the input picture, and the cap blocks before the provider call", async () => {
+  const blocked = setup({
+    model: imageApiRow(),
+    spend: { monthly_spend_cap_usd: "0.009375", spend_usd: "0" },
+  });
+  await expect(
+    generate(
+      {
+        ...request,
+        assetType: "image",
+        qualityTier: "draft",
+        prompt: "make the jar blue",
+        images: [{ mediaType: "image/png", base64: photo }],
+      },
+      blocked.deps,
+    ),
+  ).rejects.toBeInstanceOf(SpendCapError);
+  expect(blocked.requests).toHaveLength(0);
+  expect(blocked.inserted).toHaveLength(0);
+
+  const allowed = setup({
+    model: imageApiRow(),
+    spend: { monthly_spend_cap_usd: "0.020000", spend_usd: "0" },
+    body: imageApiBody,
+  });
+  const result = await generate(
+    {
+      ...request,
+      assetType: "image",
+      qualityTier: "draft",
+      prompt: "make the jar blue",
+      images: [{ mediaType: "image/png", base64: photo }],
+    },
+    allowed.deps,
+  );
+  expect(allowed.requests).toHaveLength(1);
+  expect(result.ceilingUsd).toBeCloseTo(0.012968, 6);
+  expect(allowed.inserted[0]?.ceiling_usd).toBeCloseTo(0.012968, 6);
+  expect(requestBody(allowed.requests[0]).input_references).toBeDefined();
+
+  const overRow = setup({
+    model: imageApiRow({ max_cost_usd: "0.001000" }),
+    spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+  });
+  await expect(
+    generate(
+      {
+        ...request,
+        assetType: "image",
+        qualityTier: "draft",
+        prompt: "make the jar blue",
+        images: [{ mediaType: "image/png", base64: photo }],
+      },
+      overRow.deps,
+    ),
+  ).rejects.toBeInstanceOf(CostCeilingError);
+  expect(overRow.requests).toHaveLength(0);
+});
+
+test("editModelFor switches a non-editor before the provider call", async () => {
+  const painter = imageApiRow({
+    quality_tier: "draft",
+    model_id: "vendor/painter",
+    max_cost_usd: "0.040000",
+    max_image_usd: "0.040000",
+    fallback_quality_tier: null,
+  });
+  const { deps, requests } = setup({
+    models: [painter, gptImageRow()],
+    spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+    body: imageApiBody,
+  });
+  const result = await generate(
+    {
+      ...request,
+      assetType: "image",
+      qualityTier: "draft",
+      prompt: "make the jar blue",
+      images: [{ mediaType: "image/png", base64: photo }],
+    },
+    deps,
+  );
+  expect(requests).toHaveLength(1);
+  expect(requestBody(requests[0]).model).toBe("openai/gpt-image-2.6-sunburst");
+  expect(result).toMatchObject({
+    modelId: "openai/gpt-image-2.6-sunburst",
+    editSwitched: true,
+    editSwitchedFromModelId: "vendor/painter",
+  });
+  expect(JSON.stringify(requests)).not.toContain("vendor/painter");
+});
+
+test("an edit keeps the configured fallback when that model can edit", async () => {
+  const { deps, requests } = setup({
+    models: imagePair,
+    spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+    responses: [{ status: 403, body: refusalBody({}, 0) }, { body: fallbackImage }],
+  });
+  const result = await generate(
+    {
+      ...request,
+      assetType: "image",
+      qualityTier: "standard",
+      prompt: "make the jar blue",
+      images: [{ mediaType: "image/png", base64: photo }],
+    },
+    deps,
+  );
+  expect(requestBody(requests[0]).model).toBe("microsoft/mai-image-2.7");
+  expect(requestBody(requests[1]).model).toBe("openai/gpt-image-2.6-sunburst");
+  expect(result.fallbackFromModelId).toBe("microsoft/mai-image-2.7");
+  expect(result.editSwitched).toBe(false);
+});
+
+test("an edit fallback stays on an editor when the configured fallback cannot edit", async () => {
+  const painter = gptImageRow({
+    model_id: "vendor/painter",
+    fallback_quality_tier: null,
+  });
+  const mai = maiRow({ fallback_quality_tier: "best" });
+  const { deps, requests } = setup({
+    models: [mai, painter, imageApiRow()],
+    spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+    responses: [{ status: 403, body: refusalBody({}, 0) }, { body: imageApiBody }],
+  });
+  const result = await generate(
+    {
+      ...request,
+      assetType: "image",
+      qualityTier: "standard",
+      prompt: "make the jar blue",
+      images: [{ mediaType: "image/png", base64: photo }],
+    },
+    deps,
+  );
+  expect(requests).toHaveLength(2);
+  expect(requestBody(requests[0]).model).toBe("microsoft/mai-image-2.7");
+  expect(requestBody(requests[1]).model).toBe("black-forest-labs/flux-3-1-image");
+  expect(JSON.stringify(requests).includes("vendor/painter")).toBe(false);
+  expect(result.modelId).toBe("black-forest-labs/flux-3-1-image");
+  expect(result.fallbackFromModelId).toBe("microsoft/mai-image-2.7");
 });

@@ -90,6 +90,11 @@ async function AdminGate() {
         <div>
           <h1>Admin</h1>
           <p className="mt-2 text-muted">Only you see this.</p>
+          <p className="mt-3">
+            <Link href="/settings/test-edits" className="font-semibold text-oak">
+              Test picture editing
+            </Link>
+          </p>
         </div>
         <PictureTierSetting tier={await readPictureTier(supabase)} available={await pictureTierAvailable(supabase)} />
         <Board rooms={loaded.workspaces} initialWorkspaceId={current.id} />

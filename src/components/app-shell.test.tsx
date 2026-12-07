@@ -42,6 +42,8 @@ test("Admin opens its page for the app admin and is missing for everyone else", 
     <AppShell workspace={workspace} workspaceCount={1} isAdmin current="admin" />,
   );
   expect(admin).toContain('href="/admin"');
+  expect(admin).toContain('href="/settings/test-edits"');
+  expect(admin).toContain(">Test edits<");
   expect(admin).toContain('aria-current="page"');
   expect(admin).toContain("Dave only");
 
@@ -49,6 +51,8 @@ test("Admin opens its page for the app admin and is missing for everyone else", 
     <AppShell workspace={workspace} workspaceCount={1} isAdmin={false} current="home" />,
   );
   expect(member).not.toContain('href="/admin"');
+  expect(member).not.toContain("/settings/test-edits");
+  expect(member).not.toContain(">Test edits<");
   expect(member).not.toContain("Dave only");
   expect(member).not.toContain(">Admin");
   expect(member).toMatch(/<button[^>]*aria-current="page"[^>]*>\s*New post\s*<\/button>/);
