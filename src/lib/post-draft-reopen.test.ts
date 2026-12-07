@@ -366,27 +366,42 @@ test("redo on an old draft updates only that draft and does not touch the open p
     handleId,
     generateImpl: async (request) => {
       sent.push(request);
+      if (request.qualityTier === "draft") {
+        return resultOf(
+          JSON.stringify({
+            imagePrompt: "A low side view of the first post jar on a stone ledge, cool light, no words on the picture.",
+          }),
+        );
+      }
       return resultOf("Image ready.", [PNG]);
     },
   });
 
   expect(outcome).toEqual({ error: null, saved: true });
-  expect(sent).toHaveLength(1);
-  expect(sent[0]?.prompt).toContain(firstImagePrompt);
-  expect(sent[0]?.prompt).toContain("GLOVES");
-  expect(sent[0]?.prompt).toContain("a jar from the first post");
-  expect(sent[0]?.prompt).not.toContain("OPENWORD");
-  expect(sent[0]?.prompt).not.toContain("the open post subject");
-  expect(sent[0]?.prompt).not.toContain(newestImagePrompt);
+  expect(sent.map((request) => request.qualityTier)).toEqual(["draft", "best"]);
+  expect(sent[0]?.prompt).toContain(laterPicturePrompt);
+  expect(sent[0]?.prompt).toContain(firstPicturePrompt);
   expect(sent[0]?.prompt).not.toContain(openImagePrompt);
-  expect(sent[0]?.prompt.match(/Aspect ratio:/g)).toHaveLength(1);
+  expect(sent[0]?.prompt).not.toContain(newestImagePrompt);
+  const picture = sent[1]?.prompt ?? "";
+  expect(picture).toContain("stone ledge");
+  expect(picture).not.toContain(firstImagePrompt);
+  expect(picture).toContain("GLOVES");
+  expect(picture).toContain("a jar from the first post");
+  expect(picture).not.toContain("OPENWORD");
+  expect(picture).not.toContain("the open post subject");
+  expect(picture).not.toContain(newestImagePrompt);
+  expect(picture).not.toContain(openImagePrompt);
+  expect(picture.match(/Aspect ratio:/g)).toHaveLength(1);
+  expect(picture).not.toBe(laterPicturePrompt);
   expect(db.touched).not.toContain("post_inputs");
   expect(db.touched).not.toContain("post_briefs");
 
   const inserted = db.writes.filter((write) => write.op === "insert");
   expect(inserted.map((write) => write.table)).toEqual(["post_draft_pictures"]);
   expect(inserted[0]?.row.post_draft_id).toBe(oldDraftId);
-  expect(JSON.stringify(inserted[0]?.row.calls)).toContain(firstImagePrompt);
+  expect(JSON.stringify(inserted[0]?.row.calls)).toContain("stone ledge");
+  expect(JSON.stringify(inserted[0]?.row.calls)).not.toContain(newestImagePrompt);
 
   const updates = db.writes.filter((write) => write.op === "update");
   expect(updates.map((write) => write.table)).toEqual(["post_drafts"]);
@@ -427,13 +442,21 @@ test("redo both on a reopened post uses that post's caption, then a picture alig
     },
   });
   expect(outcome).toEqual({ error: null, saved: true });
-  expect(sent.map((request) => request.assetType)).toEqual(["text", "image"]);
+  expect(sent.map((request) => `${request.assetType}/${request.qualityTier}`)).toEqual([
+    "text/best",
+    "text/draft",
+    "image/best",
+  ]);
   expect(sent[0]?.prompt).toContain("Hook from the first brief.");
   expect(sent[0]?.prompt).not.toContain("Hook from the open post.");
-  const picture = sent[1]?.prompt ?? "";
+  expect(sent[1]?.prompt).toContain(laterPicturePrompt);
+  expect(sent[1]?.prompt).not.toContain(openImagePrompt);
+  const picture = sent[2]?.prompt ?? "";
   expect(picture).toContain("FORGE");
   expect(picture).toContain("the first post jar");
   expect(picture).toContain(firstImagePrompt);
+  expect(picture).toContain("use a noticeably different composition than before");
+  expect(picture).not.toBe(laterPicturePrompt);
   expect(picture).not.toContain(newestImagePrompt);
   expect(picture).not.toContain(openImagePrompt);
   expect(picture).not.toContain("OPENWORD");

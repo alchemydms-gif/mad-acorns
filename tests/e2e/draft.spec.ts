@@ -54,10 +54,10 @@ test("make the post shows the caption and the picture, and the cap blocks with a
   await expect(page.getByRole("img", { name: "A jar of red sauce on a wooden table." })).toBeVisible();
   await expect(page.getByText("Picture shape 4:5")).toBeVisible();
   await expect(page.getByText("Nothing is posted.")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Redo image · up to $0.15" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Redo image · up to $0.151" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Redo caption · up to $0.18" })).toBeVisible();
   await expect(page.getByText("may no longer match")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Redo both · up to $0.33" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Redo both · up to $0.334" })).toHaveCount(0);
   await expect(page.getByText("OpenRouter")).toHaveCount(0);
   await page.screenshot({ path: `${artifacts}/draft-review.png`, fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
@@ -74,10 +74,10 @@ test("make the post shows the caption and the picture, and the cap blocks with a
   await expect(page.getByText("#hotsauce")).toHaveCount(0);
   await expect(page.getByRole("img", { name: "The same jar, seen again." })).toBeVisible();
   await expect(page.getByText("This caption was rewritten, so the picture may no longer match it.")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Redo both · up to $0.33" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Redo both · up to $0.334" })).toBeVisible();
   await page.screenshot({ path: `${artifacts}/draft-redo-caption.png`, fullPage: true });
 
-  await page.getByRole("button", { name: "Redo both · up to $0.33" }).click();
+  await page.getByRole("button", { name: "Redo both · up to $0.334" }).click();
   await expect(page.getByRole("heading", { name: "Review the draft" })).toBeVisible();
   const review = page.locator("main").filter({ has: page.getByRole("heading", { name: "Review the draft" }) });
   await expect(review.getByRole("textbox", { name: "Caption", exact: true })).toHaveValue(
@@ -87,16 +87,23 @@ test("make the post shows the caption and the picture, and the cap blocks with a
   await review.getByText("Prompt sent for the picture").click();
   await expect(review.getByText("render exactly this and no other words: Forge")).toBeVisible();
   await expect(review.getByText("a jar of hot sauce")).toBeVisible();
+  await expect(review.getByText("stone ledge")).toBeVisible();
   await expect(review.getByText("Aspect ratio: 4:5")).toHaveCount(1);
   await page.screenshot({ path: `${artifacts}/draft-redo-both.png`, fullPage: true });
 
   await setPostFixture(page, "ok");
-  await page.getByRole("button", { name: "Redo image · up to $0.15" }).click();
+  await page.getByRole("button", { name: "Redo image · up to $0.151" }).click();
   await expect(page.getByRole("heading", { name: "Review the draft" })).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Caption", exact: true })).toHaveValue(
     "A second take, still about the hot sauce.",
   );
   await expect(page.getByRole("img", { name: "The same jar, seen again." })).toBeVisible();
+  const redone = page.locator("main").filter({ has: page.getByRole("heading", { name: "Review the draft" }) });
+  await redone.getByText("Prompt sent for the picture").click();
+  await expect(redone.getByText("windowsill")).toBeVisible();
+  await expect(redone.getByText("stone ledge")).toHaveCount(0);
+  await expect(redone.getByText("render exactly this and no other words: Forge")).toBeVisible();
+  await expect(redone.getByText("Aspect ratio: 4:5")).toHaveCount(1);
   await page.screenshot({ path: `${artifacts}/draft-redo-image.png`, fullPage: true });
 
   await setPostFixture(page, "cap");

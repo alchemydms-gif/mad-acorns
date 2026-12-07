@@ -20,6 +20,7 @@ import {
   draftProgress,
   POST_CAP_OFF_MESSAGE,
   POST_MIGRATION_MESSAGE,
+  pictureRedoUsd,
   redoBothLabel,
   redoControlLabel,
 } from "@/lib/post-view";
@@ -157,7 +158,12 @@ function costRow(asset: string, tier: string, cost: string): ModelCostRow {
   };
 }
 
-const costCatalog = [costRow("text", "best", "0.182400"), costRow("image", "best", "0.150000"), costRow("image", "standard", "0.070000")];
+const costCatalog = [
+  costRow("text", "draft", "0.001140"),
+  costRow("text", "best", "0.182400"),
+  costRow("image", "best", "0.150000"),
+  costRow("image", "standard", "0.070000"),
+];
 
 function costClient(tier: string): SupabaseClient {
   return {
@@ -308,10 +314,18 @@ test("the redo price is the ceiling of the selected row", async () => {
   expect(redoControlLabel("image", standard.imageUsd)).toBe("Redo image · up to $0.07");
   expect(best.captionUsd).toBeCloseTo(0.1824, 6);
   expect(best.imageUsd).toBeCloseTo(0.15, 6);
+  expect(best.rewriteUsd).toBeCloseTo(0.00114, 6);
   expect(standard.imageUsd).toBeCloseTo(0.07, 6);
+  expect(standard.rewriteUsd).toBeCloseTo(0.00114, 6);
+  expect(redoControlLabel("image", pictureRedoUsd(best.imageUsd, best.rewriteUsd))).toBe("Redo image · up to $0.151");
+  expect(redoControlLabel("image", pictureRedoUsd(standard.imageUsd, standard.rewriteUsd))).toBe(
+    "Redo image · up to $0.071",
+  );
   expect(redoControlLabel("image", null)).toBeNull();
   expect(redoBothLabel(best.captionUsd, best.imageUsd)).toBe("Redo both · up to $0.33");
   expect(redoBothLabel(standard.captionUsd, standard.imageUsd)).toBe("Redo both · up to $0.25");
+  expect(redoBothLabel(best.captionUsd, best.imageUsd, best.rewriteUsd ?? 0)).toBe("Redo both · up to $0.334");
+  expect(redoBothLabel(standard.captionUsd, standard.imageUsd, standard.rewriteUsd ?? 0)).toBe("Redo both · up to $0.254");
   expect(redoBothLabel(null, best.imageUsd)).toBe("Redo both");
   expect(captionIsAhead("", "")).toBe(false);
   expect(captionIsAhead("2026-12-07T01:00:00.000Z", "")).toBe(true);
@@ -342,7 +356,9 @@ test("redo picture keeps every caption, and redo caption keeps the picture and t
     },
   });
   expect(redone).toEqual({ error: null, saved: true });
-  expect(sent.map((request) => `${request.assetType}/${request.qualityTier}`)).toEqual(["image/standard"]);
+  expect(sent.map((request) => `${request.assetType}/${request.qualityTier}`)).toEqual(["text/draft", "image/standard"]);
+  expect(sent[1]?.prompt).toContain("use a noticeably different composition than before");
+  expect(sent[1]?.prompt.match(/Aspect ratio:/g)).toHaveLength(1);
   expect(picture.writes.map((write) => write.table)).toEqual(["post_draft_pictures", "post_drafts"]);
   expect(picture.writes[1]?.row).toEqual({ notice: "" });
   expect(picture.uploads).toHaveLength(1);
@@ -473,14 +489,14 @@ test("redo picture follows the caption on the draft, and redo both writes the ca
     },
   });
   expect(aligned).toEqual({ error: null, saved: true });
-  expect(sent).toHaveLength(1);
-  expect(sent[0]?.assetType).toBe("image");
-  expect(sent[0]?.prompt).toContain("FOCUS");
-  expect(sent[0]?.prompt).toContain("a glass jar of hot sauce");
-  expect(sent[0]?.prompt).toContain("close-up, warm evening light");
-  expect(sent[0]?.prompt).toContain(stored.split(",")[0]);
-  expect(sent[0]?.prompt.match(/Aspect ratio:/g)).toHaveLength(1);
-  expect(sent[0]?.prompt.endsWith("Aspect ratio: 4:5")).toBe(true);
+  expect(sent.map((request) => request.qualityTier)).toEqual(["draft", "best"]);
+  const picturePrompt = sent[1]?.prompt ?? "";
+  expect(picturePrompt).toContain("FOCUS");
+  expect(picturePrompt).toContain("a glass jar of hot sauce");
+  expect(picturePrompt).toContain("close-up, warm evening light");
+  expect(picturePrompt).toContain("use a noticeably different composition than before");
+  expect(picturePrompt.match(/Aspect ratio:/g)).toHaveLength(1);
+  expect(picturePrompt.endsWith("Aspect ratio: 4:5")).toBe(true);
   expect(located.brief.imagePrompt).toBe(stored);
 
   const both = memoryDraft();
@@ -519,7 +535,7 @@ test("redo picture follows the caption on the draft, and redo both writes the ca
     },
   });
   expect(redone).toEqual({ error: null, saved: true });
-  expect(order).toEqual(["text", "image"]);
+  expect(order).toEqual(["text", "text", "image"]);
   expect(both.writes.map((write) => write.table)).toEqual([
     "post_draft_caption_takes",
     "post_draft_pictures",
@@ -558,11 +574,15 @@ test("redo picture follows the caption on the draft, and redo both writes the ca
     },
   });
   expect(later.saved).toBe(true);
-  expect(secondOrder.map((request) => request.assetType)).toEqual(["text", "image"]);
-  const picturePrompt = secondOrder[1]?.prompt ?? "";
-  expect(picturePrompt).toContain("FOCUS");
-  expect(picturePrompt).toContain("a glass jar of hot sauce");
-  expect(picturePrompt).not.toContain("SECOND");
-  expect(picturePrompt).not.toContain("sneakers");
+  expect(secondOrder.map((request) => `${request.assetType}/${request.qualityTier}`)).toEqual([
+    "text/best",
+    "text/draft",
+    "image/standard",
+  ]);
+  const laterPrompt = secondOrder.find((request) => request.assetType === "image")?.prompt ?? "";
+  expect(laterPrompt).toContain("FOCUS");
+  expect(laterPrompt).toContain("a glass jar of hot sauce");
+  expect(laterPrompt).not.toContain("SECOND");
+  expect(laterPrompt).not.toContain("sneakers");
   expect(second.writes[0]?.row).toMatchObject({ handle_id: secondHandle, caption: "A new caption for the second handle." });
 });

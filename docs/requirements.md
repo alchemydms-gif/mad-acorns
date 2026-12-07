@@ -219,7 +219,7 @@ Sources: [Buffer, best social media APIs, May 2026](https://buffer.com/resources
 - [ ] Prompt compiler that writes model-specific prompts from the brief
 - [ ] Router with a configurable model table (asset type, quality tier, cost cap)
 - [ ] Per-platform package: sized assets, caption, hashtags, alt text, AI-content flag
-- [ ] Regenerate one asset without redoing the rest. Redoing only the caption warns that the picture may no longer match and offers Redo both: a new caption, then a new picture aligned to it. Redoing only the picture aligns it to the caption on screen.
+- [ ] Regenerate one asset without redoing the rest. Redoing only the caption warns that the picture may no longer match and offers Redo both: a new caption, then a new picture aligned to it. Redoing only the picture aligns it to the caption on screen and asks for a different take: a new composition, keeping the same subject, on-image text, picture direction, and the one aspect-ratio line. Redo both's picture is a different take too. The brief's stored picture prompt is left as it is.
 - [ ] Spend cap per post and per month, shown before generating video
 - [ ] Approve, then export or schedule; no auto-publish by default
 - [ ] Library of every post with its brief, prompts, model versions and results

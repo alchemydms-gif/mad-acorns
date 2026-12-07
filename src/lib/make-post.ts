@@ -7,6 +7,8 @@
 // Those two fields ride along in that same caption call. There is no extra model call.
 // The picture prompt sent is the stored brief prompt plus those fields. The stored prompt is not replaced.
 // Making the post skips pieces already stored. Redo caption leaves the picture. Redo both does caption, then picture.
+// Redo picture asks the cheap text row for a different take, then sends that description.
+// The brief's stored picture prompt stays as it is. The prompt actually sent is saved on the picture.
 
 import { Buffer } from "node:buffer";
 import {
@@ -23,6 +25,12 @@ import { VARIATIONS_MAX, VARIATIONS_MIN, type CreativeBrief } from "@/lib/brief-
 import { PICK_HANDLE_MESSAGE, POST_CAP_MESSAGE } from "@/lib/brief-view";
 import { callsPayload, pieceCall, type HistoryCall } from "@/lib/piece-calls";
 import { ASPECT_RATIO_MARK, composeImagePrompt, pictureAspectRatio } from "@/lib/platform-norms";
+import {
+  freshImageSeed,
+  rewritePictureTake,
+  withDifferentComposition,
+  type PictureTakes,
+} from "@/lib/picture-take";
 import { compileCaptionPrompt, type KeptPostExamples } from "@/lib/prompt-compiler";
 import {
   CAPTION_BAD_MESSAGE,
@@ -249,8 +257,9 @@ export function buildImageRequest(input: {
 }): GenerateRequest {
   const ratio = pictureAspectRatio(input.brief);
   // The stored picture prompt already includes the owner's picture direction
-  // when they set one. Make and redo send that prompt. They do not call the
-  // text model again to fold the direction in. composeImagePrompt still adds
+  // when they set one. Make sends that prompt. It does not call the text
+  // model again to fold the direction in. Redo picture asks for a different
+  // take first, then uses this same alignment. composeImagePrompt still adds
   // exactly one aspect-ratio line. When a caption match is passed, the
   // caption's on-image text and subject are added in front of that line.
   // This does not write back onto the brief's stored imagePrompt.
@@ -666,24 +675,43 @@ export async function redoImagePiece(input: {
   variant: number;
   pictureTier?: PictureTier;
   match?: PictureMatch | null;
+  pictureTakes?: PictureTakes;
+  imageSeed?: number;
   generateImpl?: GenerateFn;
   fetchImpl?: typeof fetch;
   onImage: (image: MadeImage) => Promise<void>;
 }): Promise<MakeResult> {
-  // Redo picture sends the stored prompt, which already includes the owner's
-  // picture direction, plus the caption currently on the draft. No extra text
-  // call. A later "different take" redo must keep honoring brief.pictureDirection:
-  // any new prompt it writes still follows that direction, and the one
-  // aspect-ratio line stays the only shape line.
+  // A different take: one cheap rewrite, then the image call. The stored
+  // brief prompt is not replaced. The prompt saved on the picture is the one
+  // sent. Picture direction stays in the description. Caption match sits
+  // after it. Exactly one aspect-ratio line stays last.
   const call = input.generateImpl ?? ((request: GenerateRequest) => generate(request));
-  const request = buildImageRequest({
-    brief: input.brief,
+  const ratio = pictureAspectRatio(input.brief);
+  const match = input.match ?? null;
+  const aligned = alignImagePrompt(input.brief.imagePrompt, ratio, match);
+  if (!aligned) return { error: NO_IMAGE_PROMPT_MESSAGE, complete: false };
+  const current = input.pictureTakes?.lastPrompt.trim() || aligned;
+  const rewritten = await rewritePictureTake({
     workspaceId: input.workspaceId,
     userId: input.userId,
-    pictureTier: input.pictureTier,
-    match: input.match ?? null,
+    currentPrompt: current,
+    priorPrompts: input.pictureTakes?.priorPrompts ?? [],
+    pictureDirection: input.brief.pictureDirection,
+    onImageText: match?.onImageText ?? "",
+    subject: match?.subject ?? "",
+    generateImpl: call,
   });
-  if (!request.prompt) return { error: NO_IMAGE_PROMPT_MESSAGE, complete: false };
+  const prompt = rewritten ? alignImagePrompt(rewritten, ratio, match) : withDifferentComposition(aligned, current);
+  if (!prompt) return { error: NO_IMAGE_PROMPT_MESSAGE, complete: false };
+  const request: GenerateRequest = {
+    workspaceId: input.workspaceId,
+    userId: input.userId,
+    assetType: IMAGE_COST_ROW.assetType,
+    qualityTier: input.pictureTier === "standard" ? "standard" : IMAGE_COST_ROW.qualityTier,
+    prompt,
+    imageAspectRatio: ratio,
+    imageSeed: input.imageSeed ?? freshImageSeed(),
+  };
   const image = await produceImage({
     call,
     request,
@@ -715,6 +743,7 @@ export async function redoCaptionAndImage(input: {
   handleId: string;
   priorMatch: PictureMatch | null;
   pictureTier?: PictureTier;
+  pictureTakes?: PictureTakes;
   generateImpl?: GenerateFn;
   fetchImpl?: typeof fetch;
   onCaption: (caption: MadeCaption) => Promise<void>;
@@ -755,6 +784,7 @@ export async function redoCaptionAndImage(input: {
     variant: input.variant,
     pictureTier: input.pictureTier,
     match,
+    pictureTakes: input.pictureTakes,
     generateImpl: call,
     fetchImpl: input.fetchImpl,
     onImage: input.onImage,

@@ -11,6 +11,7 @@ import { SpendCapError } from "@/lib/ai/gateway";
 import type { GenerateRequest, GenerateResult } from "@/lib/ai/gateway";
 import { getModel } from "@/lib/ai/models";
 import { CAPTION_COST_ROW, IMAGE_COST_ROW } from "@/lib/brief-edit";
+import { IMAGE_PROMPT_ROW } from "@/lib/image-prompt";
 import { briefErrorMessage, loadShapeScreen } from "@/lib/brief-shape";
 import { parseCreativeBrief, type CreativeBrief } from "@/lib/brief-schema";
 import { POST_CAP_MESSAGE } from "@/lib/brief-view";
@@ -30,6 +31,7 @@ import {
 } from "@/lib/make-post";
 import { DRAFT_IMAGE_BUCKET, DRAFT_URL_SECONDS, isDraftImageUrl } from "@/lib/draft-image";
 import { callsPayload, parseCalls, type HistoryCall } from "@/lib/piece-calls";
+import { pictureTakePrompts, type PictureTakes } from "@/lib/picture-take";
 import { readPictureTier, type PictureTier } from "@/lib/picture-tier";
 import {
   captionIsAhead,
@@ -43,6 +45,7 @@ import {
   POST_MIGRATION_MESSAGE,
   POST_SAVE_MESSAGE,
   REDO_MISSING_MESSAGE,
+  pictureRedoUsd,
   redoBothLabel,
   redoControlLabel,
   versionLabel,
@@ -352,6 +355,15 @@ function latestTime(values: readonly string[]): string {
   return values.filter((value) => value.trim()).sort().at(-1) ?? "";
 }
 
+function takesForDraft(original: readonly HistoryCall[], pictures: readonly PictureRow[], draftId: string): PictureTakes {
+  return pictureTakePrompts(
+    original,
+    pictures
+      .filter((picture) => picture.post_draft_id === draftId)
+      .map((picture) => ({ id: picture.id, createdAt: picture.created_at, calls: picture.calls })),
+  );
+}
+
 function shownDrivingMatch(
   brief: CreativeBrief,
   originals: readonly CaptionRow[],
@@ -631,8 +643,8 @@ async function viewFrom(
     canFinish: pinnedDraftId ? false : progress !== "ready",
     pictureNote,
     captionRedoLabel: redoControlLabel("caption", ceilings.captionUsd),
-    imageRedoLabel: redoControlLabel("image", ceilings.imageUsd),
-    redoBothLabel: redoBothLabel(ceilings.captionUsd, ceilings.imageUsd),
+    imageRedoLabel: redoControlLabel("image", pictureRedoUsd(ceilings.imageUsd, ceilings.rewriteUsd)),
+    redoBothLabel: redoBothLabel(ceilings.captionUsd, ceilings.imageUsd, ceilings.rewriteUsd ?? 0),
     variants,
   };
 }
@@ -725,10 +737,11 @@ function captionFields(row: CaptionRow & { id?: string; created_at?: string }): 
 
 export async function loadRedoCeilings(
   supabase: SupabaseClient,
-): Promise<{ captionUsd: number | null; imageUsd: number | null }> {
+): Promise<{ captionUsd: number | null; imageUsd: number | null; rewriteUsd: number | null }> {
   const pictureTier = await readPictureTier(supabase);
   let captionUsd: number | null = null;
   let imageUsd: number | null = null;
+  let rewriteUsd: number | null = null;
   try {
     captionUsd = (await getModel(supabase, CAPTION_COST_ROW.assetType, CAPTION_COST_ROW.qualityTier)).maxCostUsd;
   } catch {
@@ -739,7 +752,12 @@ export async function loadRedoCeilings(
   } catch {
     imageUsd = null;
   }
-  return { captionUsd, imageUsd };
+  try {
+    rewriteUsd = (await getModel(supabase, IMAGE_PROMPT_ROW.assetType, IMAGE_PROMPT_ROW.qualityTier)).maxCostUsd;
+  } catch {
+    rewriteUsd = null;
+  }
+  return { captionUsd, imageUsd, rewriteUsd };
 }
 
 export async function makeCurrentPost(
@@ -841,6 +859,7 @@ export async function applyDraftRedo(
     storedHandles: readonly string[];
     hasImage: boolean;
     priorMatch: PictureMatch | null;
+    pictureTakes?: PictureTakes;
     noticeDraftId?: string;
     userId: string;
     pictureTier: PictureTier;
@@ -861,6 +880,7 @@ export async function applyDraftRedo(
       handleId: input.handleId,
       priorMatch: input.priorMatch,
       pictureTier: input.pictureTier,
+      pictureTakes: input.pictureTakes,
       generateImpl: input.generateImpl,
       onCaption: async (caption) => {
         await saveCaptionTake(supabase, located, input.draftId, caption);
@@ -904,6 +924,7 @@ export async function applyDraftRedo(
     variant: input.variant,
     pictureTier: input.pictureTier,
     match: input.priorMatch,
+    pictureTakes: input.pictureTakes,
     generateImpl: input.generateImpl,
     onImage: async (image) => {
       await saveRedoImage(supabase, located, input.draftId, image);
@@ -936,6 +957,7 @@ export async function redoDraftById(
   if (!pinned) return { error: DRAFT_NOT_FOUND_MESSAGE, saved: false };
   const captions = await captionRows(supabase, pinned.located, [pinned.row.id]);
   const takes = await takeRows(supabase, pinned.located, [pinned.row.id]);
+  const pictures = await pictureRows(supabase, pinned.located, [pinned.row.id]);
   return applyDraftRedo(supabase, {
     located: pinned.located,
     draftId: pinned.row.id,
@@ -945,6 +967,7 @@ export async function redoDraftById(
     storedHandles: captions.map((caption) => caption.handle_id),
     hasImage: Boolean(pinned.row.image_path),
     priorMatch: shownDrivingMatch(pinned.located.brief, captions, takes, pinned.row.id),
+    pictureTakes: takesForDraft(pinned.row.calls, pictures, pinned.row.id),
     noticeDraftId: pinned.row.id,
     userId: input.userId,
     pictureTier: await readPictureTier(supabase),
@@ -973,6 +996,7 @@ export async function redoCurrentPiece(
   if (!row) return { error: REDO_MISSING_MESSAGE, saved: false };
   const captions = await captionRows(supabase, located, [row.id]);
   const takes = await takeRows(supabase, located, [row.id]);
+  const pictures = await pictureRows(supabase, located, [row.id]);
   return applyDraftRedo(supabase, {
     located,
     draftId: row.id,
@@ -982,6 +1006,7 @@ export async function redoCurrentPiece(
     storedHandles: captions.map((caption) => caption.handle_id),
     hasImage: Boolean(row.image_path),
     priorMatch: shownDrivingMatch(located.brief, captions, takes, row.id),
+    pictureTakes: takesForDraft(row.calls, pictures, row.id),
     userId: input.userId,
     pictureTier: await readPictureTier(supabase),
     generateImpl: input.generateImpl,

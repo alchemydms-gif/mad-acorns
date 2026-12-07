@@ -72,6 +72,11 @@ const ASPECT_RATIO_STAND_INS: Record<string, Readonly<Record<string, string>>> =
     "4:5": "3:4",
   },
 };
+// Image API models whose endpoint lists seed, checked 2026-12-07.
+// These current rows do not, so a seed is left off and the call still goes:
+// openai/gpt-image-2.6-sunburst, microsoft/mai-image-2.7, black-forest-labs/flux-3-1-image.
+const IMAGE_SEED_MODELS = new Set(["bytedance-seed/seedream-4.5"]);
+const IMAGE_SEED_MAX = 2_147_483_647;
 // Unknown image models get the ratios all three current models accept.
 const SHARED_IMAGE_ASPECT_RATIOS = ["1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3"] as const;
 const MICRO = 1_000_000;
@@ -123,6 +128,9 @@ export type GenerateRequest = {
   // Image calls only. Overrides model_configs.image_aspect_ratio.
   // Sent as aspect_ratio. Mapped when that model cannot make this exact shape.
   imageAspectRatio?: string;
+  // Image calls only. Sent as seed when that model's Image API lists seed.
+  // Omitted for every other model so an unsupported seed cannot reject the call.
+  imageSeed?: number;
   // Read by a text model. Omitted from the logged prompt.
   images?: readonly GenerateImageInput[];
 };
@@ -352,7 +360,21 @@ function promptWithAspect(prompt: string, ratio: string): string {
   return `${prompt.trim()} ${ASPECT_RATIO_MARK}${ratio}`;
 }
 
-function imageRequestBody(model: ModelChoice, prompt: string, aspectRatio: string | null): Record<string, unknown> {
+export function imageModelAcceptsSeed(modelId: string): boolean {
+  return IMAGE_SEED_MODELS.has(modelId);
+}
+
+function normalizedImageSeed(value: number | undefined): number | null {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > IMAGE_SEED_MAX) return null;
+  return value;
+}
+
+function imageRequestBody(
+  model: ModelChoice,
+  prompt: string,
+  aspectRatio: string | null,
+  seed: number | null,
+): Record<string, unknown> {
   const quality = imageQualityToSend(model);
   const resolution = imageResolutionToSend(model);
   return {
@@ -363,6 +385,7 @@ function imageRequestBody(model: ModelChoice, prompt: string, aspectRatio: strin
     ...(resolution ? { resolution } : {}),
     ...(aspectRatio ? { aspect_ratio: aspectRatio } : {}),
     ...(quality ? { quality } : {}),
+    ...(seed !== null ? { seed } : {}),
   };
 }
 
@@ -1125,6 +1148,7 @@ type CallContext = {
   supabase: SupabaseClient;
   fetchImpl: typeof fetch;
   apiKey: string;
+  imageSeed: number | null;
 };
 
 type ModelAttempt =
@@ -1216,8 +1240,9 @@ async function attemptModel(model: ModelChoice, ctx: CallContext, requestedAspec
   if (!ctx.apiKey) throw new GatewayError("OPENROUTER_API_KEY is not set.", 503);
 
   const endpoint = imageApi ? OPENROUTER_IMAGES_URL : OPENROUTER_URL;
+  const seed = imageApi && imageModelAcceptsSeed(model.modelId) ? ctx.imageSeed : null;
   const requestBody = imageApi
-    ? imageRequestBody(model, ctx.prompt, sentAspect)
+    ? imageRequestBody(model, ctx.prompt, sentAspect, seed)
     : chatRequestBody(model, ctx.prompt, ctx.assetType, ctx.images);
   let response: Response;
   try {
@@ -1530,6 +1555,7 @@ export async function generate(request: GenerateRequest, deps: GatewayDeps = {})
     supabase,
     fetchImpl,
     apiKey,
+    imageSeed: request.assetType === "image" ? normalizedImageSeed(request.imageSeed) : null,
   };
 
   const first = await attemptModel(model, ctx, requestedAspect);
