@@ -49,8 +49,11 @@ export const MAKE_MANY = "Make the posts";
 export const REDO_MISSING_MESSAGE = "That piece isn't ready to redo yet.";
 export const REDO_IMAGE_TITLE = "Making a new image…";
 export const REDO_CAPTION_TITLE = "Writing a new caption…";
+export const REDO_BOTH_TITLE = "Writing a new caption and making the image…";
 export const REDO_IMAGE_HINT = "The captions stay as they are.";
 export const REDO_CAPTION_HINT = "The picture and the other captions stay as they are.";
+export const REDO_BOTH_HINT = "The caption is written first. The picture follows the first caption.";
+export const CAPTION_PICTURE_DRIFT = "This caption was rewritten, so the picture may no longer match it.";
 
 const VERSION_LETTERS = "ABCDE";
 
@@ -92,6 +95,8 @@ export type DraftVariantView = {
   ratio: string;
   imagePrompts: PiecePrompt[];
   captions: DraftCaptionView[];
+  // True after a caption redo that is newer than the picture on this version.
+  captionAhead: boolean;
 };
 
 export type DraftView = {
@@ -103,6 +108,7 @@ export type DraftView = {
   pictureNote: string;
   captionRedoLabel: string | null;
   imageRedoLabel: string | null;
+  redoBothLabel: string;
   variants: DraftVariantView[];
 };
 
@@ -111,6 +117,30 @@ export function redoControlLabel(piece: "image" | "caption", usd: number | null)
   if (usd === null || !Number.isFinite(usd) || usd < 0) return null;
   const name = piece === "image" ? "Redo image" : "Redo caption";
   return `${name} · up to ${formatUsd(usd)}`;
+}
+
+export function redoBothLabel(captionUsd: number | null, imageUsd: number | null): string {
+  if (
+    captionUsd === null ||
+    imageUsd === null ||
+    !Number.isFinite(captionUsd) ||
+    !Number.isFinite(imageUsd) ||
+    captionUsd < 0 ||
+    imageUsd < 0
+  ) {
+    return "Redo both";
+  }
+  return `Redo both · up to ${formatUsd(captionUsd + imageUsd)}`;
+}
+
+// A caption redo with no later picture means the picture may no longer match.
+// Equal times count as caught up, so a picture saved with the caption does not warn.
+export function captionIsAhead(latestCaptionRedoAt: string, latestPictureRedoAt: string): boolean {
+  const captionAt = latestCaptionRedoAt.trim();
+  if (!captionAt) return false;
+  const pictureAt = latestPictureRedoAt.trim();
+  if (!pictureAt) return true;
+  return captionAt > pictureAt;
 }
 
 export function versionLabel(variant: number): string {

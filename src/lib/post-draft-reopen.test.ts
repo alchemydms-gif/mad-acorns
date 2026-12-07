@@ -176,7 +176,7 @@ function seed(): Record<string, Row[]> {
         caption: "Wear gloves.",
         hashtags: ["#hotsauce"],
         alt_text: "A jar.",
-        calls: [call(captionPrompt)],
+        calls: [call(captionPrompt), { pictureMatch: { onImageText: "GLOVES", subject: "a jar from the first post" } }],
       },
       {
         id: "88888888-8888-4888-8888-888888888888",
@@ -188,7 +188,7 @@ function seed(): Record<string, Row[]> {
         caption: "Open post caption.",
         hashtags: [],
         alt_text: "Open.",
-        calls: [call("OPEN CAPTION PROMPT")],
+        calls: [call("OPEN CAPTION PROMPT"), { pictureMatch: { onImageText: "OPENWORD", subject: "the open post subject" } }],
       },
     ],
     post_draft_caption_takes: [],
@@ -338,6 +338,8 @@ test("loading by id uses that post's brief version, its later picture prompt, an
   expect(view?.variants[0]?.ratio).toBe("4:5");
   expect(view?.variants[0]?.imagePrompts.map((item) => item.prompt)).toEqual([laterPicturePrompt]);
   expect(view?.variants[0]?.captions[0]?.prompts.map((item) => item.prompt)).toEqual([captionPrompt]);
+  expect(view?.variants[0]?.captionAhead).toBe(false);
+  expect(view?.variants[0]?.captions[0]?.caption).toBe("Wear gloves.");
   expect(view?.variants[0]?.imageUrl).toContain(`${laterPictureId}.png`);
   expect(db.touched).not.toContain("post_inputs");
   expect(db.touched).not.toContain("post_briefs");
@@ -371,8 +373,13 @@ test("redo on an old draft updates only that draft and does not touch the open p
   expect(outcome).toEqual({ error: null, saved: true });
   expect(sent).toHaveLength(1);
   expect(sent[0]?.prompt).toContain(firstImagePrompt);
+  expect(sent[0]?.prompt).toContain("GLOVES");
+  expect(sent[0]?.prompt).toContain("a jar from the first post");
+  expect(sent[0]?.prompt).not.toContain("OPENWORD");
+  expect(sent[0]?.prompt).not.toContain("the open post subject");
   expect(sent[0]?.prompt).not.toContain(newestImagePrompt);
   expect(sent[0]?.prompt).not.toContain(openImagePrompt);
+  expect(sent[0]?.prompt.match(/Aspect ratio:/g)).toHaveLength(1);
   expect(db.touched).not.toContain("post_inputs");
   expect(db.touched).not.toContain("post_briefs");
 
@@ -392,4 +399,50 @@ test("redo on an old draft updates only that draft and does not touch the open p
     error: DRAFT_NOT_FOUND_MESSAGE,
     saved: false,
   });
+});
+
+test("redo both on a reopened post uses that post's caption, then a picture aligned to the new one", async () => {
+  const db = memory();
+  const openBefore = structuredClone(db.tables.post_drafts?.find((row) => row.id === openDraftId));
+  const versionsBefore = structuredClone(db.tables.post_brief_versions);
+  const sent: GenerateRequest[] = [];
+  const outcome = await redoDraftById(db.supabase, {
+    workspaceId,
+    userId,
+    draftId: oldDraftId,
+    piece: "both",
+    handleId,
+    generateImpl: async (request) => {
+      sent.push(request);
+      if (request.assetType === "image") return resultOf("Image ready.", [PNG]);
+      return resultOf(
+        JSON.stringify({
+          caption: "A new line for the saved post.",
+          hashtags: ["#fresh"],
+          altText: "The first jar.",
+          onImageText: "FORGE",
+          subject: "the first post jar",
+        }),
+      );
+    },
+  });
+  expect(outcome).toEqual({ error: null, saved: true });
+  expect(sent.map((request) => request.assetType)).toEqual(["text", "image"]);
+  expect(sent[0]?.prompt).toContain("Hook from the first brief.");
+  expect(sent[0]?.prompt).not.toContain("Hook from the open post.");
+  const picture = sent[1]?.prompt ?? "";
+  expect(picture).toContain("FORGE");
+  expect(picture).toContain("the first post jar");
+  expect(picture).toContain(firstImagePrompt);
+  expect(picture).not.toContain(newestImagePrompt);
+  expect(picture).not.toContain(openImagePrompt);
+  expect(picture).not.toContain("OPENWORD");
+  expect(picture.match(/Aspect ratio:/g)).toHaveLength(1);
+  const inserted = db.writes.filter((write) => write.op === "insert");
+  expect(inserted.map((write) => write.table)).toEqual(["post_draft_caption_takes", "post_draft_pictures"]);
+  expect(inserted[0]?.row.post_draft_id).toBe(oldDraftId);
+  expect(inserted[0]?.row.caption).toBe("A new line for the saved post.");
+  expect(inserted[1]?.row.post_draft_id).toBe(oldDraftId);
+  expect(db.tables.post_drafts?.find((row) => row.id === openDraftId)).toEqual(openBefore);
+  expect(db.tables.post_brief_versions).toEqual(versionsBefore);
 });

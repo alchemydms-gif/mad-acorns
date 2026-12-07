@@ -174,6 +174,8 @@ function postFixtureGenerate(
                   caption: "A second take, still about the hot sauce.",
                   hashtags: ["#secondtake"],
                   altText: "The same jar, seen again.",
+                  onImageText: "Forge",
+                  subject: "a jar of hot sauce",
                 }),
               )
             : postFixtureReply(
@@ -182,6 +184,8 @@ function postFixtureGenerate(
                   caption: "Wear gloves when you bottle the hot sauce.",
                   hashtags: ["#hotsauce"],
                   altText: "A jar of red sauce on a wooden table.",
+                  onImageText: "",
+                  subject: "a glass jar of red sauce",
                 }),
               );
     await writeFixtureGeneration({
@@ -333,7 +337,8 @@ export async function redoPostAction(
 ): Promise<ShapeActionResult> {
   const access = await memberClient(workspaceId);
   if (!access) redirect("/sign-in");
-  if (piece !== "image" && piece !== "caption") return { error: REDO_MISSING_MESSAGE };
+  const kind = piece === "image" || piece === "caption" || piece === "both" ? piece : null;
+  if (!kind) return { error: REDO_MISSING_MESSAGE };
   const pinned = typeof draftId === "string" ? draftId : "";
   if (pinned && !DRAFT_ID.test(pinned)) return { error: DRAFT_NOT_FOUND_MESSAGE };
   const fixture = postFixtureMode((await cookies()).get(POST_FIXTURE_COOKIE)?.value);
@@ -345,14 +350,14 @@ export async function redoPostAction(
           workspaceId: access.workspaceId,
           userId: access.userId,
           draftId: pinned,
-          piece,
+          piece: kind,
           handleId: typeof handleId === "string" ? handleId : "",
           generateImpl,
         })
       : await redoCurrentPiece(access.supabase, {
           workspaceId: access.workspaceId,
           userId: access.userId,
-          piece,
+          piece: kind,
           variant: Number(variant),
           handleId: typeof handleId === "string" ? handleId : "",
           generateImpl,

@@ -17,17 +17,22 @@ import { POST_CAP_MESSAGE } from "@/lib/brief-view";
 import { captionNorm, pictureAspectRatio } from "@/lib/platform-norms";
 import { openPostInput } from "@/lib/post-inputs";
 import {
+  callsWithPictureMatch,
   makePost,
+  pictureMatchFromStored,
+  redoCaptionAndImage,
   redoCaptionPiece,
   redoImagePiece,
   type MadeCaption,
   type MadeImage,
+  type PictureMatch,
   type StoredPiece,
 } from "@/lib/make-post";
 import { DRAFT_IMAGE_BUCKET, DRAFT_URL_SECONDS, isDraftImageUrl } from "@/lib/draft-image";
 import { callsPayload, parseCalls, type HistoryCall } from "@/lib/piece-calls";
 import { readPictureTier, type PictureTier } from "@/lib/picture-tier";
 import {
+  captionIsAhead,
   draftProgress,
   DRAFT_NOT_FOUND_MESSAGE,
   NO_BRIEF_MESSAGE,
@@ -38,6 +43,7 @@ import {
   POST_MIGRATION_MESSAGE,
   POST_SAVE_MESSAGE,
   REDO_MISSING_MESSAGE,
+  redoBothLabel,
   redoControlLabel,
   versionLabel,
   type DraftProgress,
@@ -84,6 +90,7 @@ type CaptionRow = {
   hashtags: unknown;
   alt_text: string;
   calls: HistoryCall[];
+  pictureMatch: PictureMatch;
 };
 
 type CaptionTakeRow = CaptionRow & {
@@ -109,6 +116,7 @@ type ShownCaption = {
   hashtags: string[];
   altText: string;
   calls: HistoryCall[];
+  pictureMatch: PictureMatch;
 };
 
 type GenerateFn = (request: GenerateRequest) => Promise<GenerateResult>;
@@ -264,6 +272,7 @@ async function captionRows(supabase: SupabaseClient, located: Located, draftIds:
         hashtags: item.hashtags,
         alt_text: typeof item.alt_text === "string" ? item.alt_text : "",
         calls: parseCalls(item.calls),
+        pictureMatch: pictureMatchFromStored(item.calls, item.caption),
       },
     ];
   });
@@ -294,6 +303,7 @@ async function takeRows(supabase: SupabaseClient, located: Located, draftIds: st
         hashtags: item.hashtags,
         alt_text: typeof item.alt_text === "string" ? item.alt_text : "",
         calls: parseCalls(item.calls),
+        pictureMatch: pictureMatchFromStored(item.calls, item.caption),
         created_at: typeof item.created_at === "string" ? item.created_at : "",
       },
     ];
@@ -325,12 +335,39 @@ async function pictureRows(supabase: SupabaseClient, located: Located, draftIds:
   });
 }
 
-function piecesFrom(rows: DraftRow[], captions: CaptionRow[]): StoredPiece[] {
-  return rows.map((row) => ({
-    variant: row.variant,
-    handleIds: captions.filter((caption) => caption.post_draft_id === row.id).map((caption) => caption.handle_id),
-    hasImage: Boolean(row.image_path),
-  }));
+function piecesFrom(rows: DraftRow[], captions: CaptionRow[], firstHandleId: string): StoredPiece[] {
+  return rows.map((row) => {
+    const mine = captions.filter((caption) => caption.post_draft_id === row.id);
+    const driving = mine.find((caption) => caption.handle_id === firstHandleId);
+    return {
+      variant: row.variant,
+      handleIds: mine.map((caption) => caption.handle_id),
+      hasImage: Boolean(row.image_path),
+      drivingMatch: driving?.pictureMatch ?? null,
+    };
+  });
+}
+
+function latestTime(values: readonly string[]): string {
+  return values.filter((value) => value.trim()).sort().at(-1) ?? "";
+}
+
+function shownDrivingMatch(
+  brief: CreativeBrief,
+  originals: readonly CaptionRow[],
+  takes: readonly CaptionTakeRow[],
+  draftId: string,
+): PictureMatch | null {
+  const firstId = brief.handles[0]?.id ?? "";
+  if (!firstId) return null;
+  const original = originals.find((caption) => caption.post_draft_id === draftId && caption.handle_id === firstId) ?? null;
+  const shown = shownCaption(
+    original ? captionFields(original) : null,
+    takes
+      .filter((take) => take.post_draft_id === draftId && take.handle_id === firstId)
+      .map((take) => captionFields(take)),
+  );
+  return shown?.pictureMatch ?? null;
 }
 
 async function ensureDraft(supabase: SupabaseClient, located: Located, variant: number): Promise<string> {
@@ -423,7 +460,7 @@ async function persistCaption(supabase: SupabaseClient, located: Located, captio
       caption: caption.caption,
       hashtags: caption.hashtags,
       alt_text: caption.altText,
-      calls: callsPayload(caption.calls),
+      calls: callsWithPictureMatch(caption.calls, caption.pictureMatch),
     });
     if (inserted.error && inserted.error.code !== "23505") throw saveError(inserted.error);
   }
@@ -548,6 +585,7 @@ async function viewFrom(
       return shown ? [shown] : [];
     });
     const ownPictures = pictures.filter((picture) => picture.post_draft_id === row.id);
+    const ownTakes = takes.filter((take) => take.post_draft_id === row.id);
     const imagePath = shownImagePath(
       row.image_path,
       ownPictures.map((picture) => ({ id: picture.id, createdAt: picture.created_at, path: picture.image_path })),
@@ -566,6 +604,12 @@ async function viewFrom(
       imageUrl,
       ratio: pictureAspectRatio(located.brief),
       imagePrompts: imagePath ? piecePrompts(shownPicture?.calls ?? row.calls) : [],
+      captionAhead:
+        Boolean(imagePath) &&
+        captionIsAhead(
+          latestTime(ownTakes.map((take) => take.created_at)),
+          latestTime(ownPictures.map((picture) => picture.created_at)),
+        ),
       captions: ordered.map((caption) => ({
         handleId: caption.handleId,
         handleName: caption.handleName,
@@ -588,6 +632,7 @@ async function viewFrom(
     pictureNote,
     captionRedoLabel: redoControlLabel("caption", ceilings.captionUsd),
     imageRedoLabel: redoControlLabel("image", ceilings.imageUsd),
+    redoBothLabel: redoBothLabel(ceilings.captionUsd, ceilings.imageUsd),
     variants,
   };
 }
@@ -674,6 +719,7 @@ function captionFields(row: CaptionRow & { id?: string; created_at?: string }): 
     hashtags: tagsOf(row.hashtags),
     altText: row.alt_text,
     calls: row.calls,
+    pictureMatch: row.pictureMatch,
   };
 }
 
@@ -708,7 +754,7 @@ export async function makeCurrentPost(
     located,
     rows.map((row) => row.id),
   );
-  const existing = piecesFrom(rows, captions);
+  const existing = piecesFrom(rows, captions, located.brief.handles[0]?.id ?? "");
   let saved = existing.some((piece) => piece.handleIds.length > 0 || piece.hasImage);
   let result;
   try {
@@ -753,7 +799,7 @@ async function saveCaptionTake(supabase: SupabaseClient, located: Located, draft
       caption: caption.caption,
       hashtags: caption.hashtags,
       alt_text: caption.altText,
-      calls: callsPayload(caption.calls),
+      calls: callsWithPictureMatch(caption.calls, caption.pictureMatch),
     })
     .select("id");
   if (inserted.error || !Array.isArray(inserted.data) || inserted.data.length !== 1) throw saveError(inserted.error);
@@ -790,10 +836,11 @@ export async function applyDraftRedo(
     located: Located;
     draftId: string;
     variant: number;
-    piece: "image" | "caption";
+    piece: "image" | "caption" | "both";
     handleId: string;
     storedHandles: readonly string[];
     hasImage: boolean;
+    priorMatch: PictureMatch | null;
     noticeDraftId?: string;
     userId: string;
     pictureTier: PictureTier;
@@ -801,6 +848,32 @@ export async function applyDraftRedo(
   },
 ): Promise<{ error: string | null; saved: boolean }> {
   const located = input.located;
+  if (input.piece === "both") {
+    const handle = located.brief.handles.find((item) => item.id === input.handleId);
+    if (!handle || !input.storedHandles.includes(input.handleId) || !input.hasImage) {
+      return { error: REDO_MISSING_MESSAGE, saved: false };
+    }
+    const result = await redoCaptionAndImage({
+      brief: located.brief,
+      workspaceId: located.workspaceId,
+      userId: input.userId,
+      variant: input.variant,
+      handleId: input.handleId,
+      priorMatch: input.priorMatch,
+      pictureTier: input.pictureTier,
+      generateImpl: input.generateImpl,
+      onCaption: async (caption) => {
+        await saveCaptionTake(supabase, located, input.draftId, caption);
+      },
+      onImage: async (image) => {
+        await saveRedoImage(supabase, located, input.draftId, image);
+      },
+    });
+    if (!result.captionSaved) return { error: result.error, saved: false };
+    await writeNotice(supabase, located, result.error ?? "", input.noticeDraftId);
+    return { error: result.error, saved: true };
+  }
+
   if (input.piece === "caption") {
     const handle = located.brief.handles.find((item) => item.id === input.handleId);
     if (!handle || !input.storedHandles.includes(input.handleId)) return { error: REDO_MISSING_MESSAGE, saved: false };
@@ -830,6 +903,7 @@ export async function applyDraftRedo(
     userId: input.userId,
     variant: input.variant,
     pictureTier: input.pictureTier,
+    match: input.priorMatch,
     generateImpl: input.generateImpl,
     onImage: async (image) => {
       await saveRedoImage(supabase, located, input.draftId, image);
@@ -847,7 +921,7 @@ export async function redoDraftById(
     workspaceId: string;
     userId: string;
     draftId: string;
-    piece: "image" | "caption";
+    piece: "image" | "caption" | "both";
     handleId: string;
     generateImpl?: GenerateFn;
   },
@@ -861,6 +935,7 @@ export async function redoDraftById(
   }
   if (!pinned) return { error: DRAFT_NOT_FOUND_MESSAGE, saved: false };
   const captions = await captionRows(supabase, pinned.located, [pinned.row.id]);
+  const takes = await takeRows(supabase, pinned.located, [pinned.row.id]);
   return applyDraftRedo(supabase, {
     located: pinned.located,
     draftId: pinned.row.id,
@@ -869,6 +944,7 @@ export async function redoDraftById(
     handleId: input.handleId,
     storedHandles: captions.map((caption) => caption.handle_id),
     hasImage: Boolean(pinned.row.image_path),
+    priorMatch: shownDrivingMatch(pinned.located.brief, captions, takes, pinned.row.id),
     noticeDraftId: pinned.row.id,
     userId: input.userId,
     pictureTier: await readPictureTier(supabase),
@@ -881,7 +957,7 @@ export async function redoCurrentPiece(
   input: {
     workspaceId: string;
     userId: string;
-    piece: "image" | "caption";
+    piece: "image" | "caption" | "both";
     variant: number;
     handleId: string;
     generateImpl?: GenerateFn;
@@ -896,6 +972,7 @@ export async function redoCurrentPiece(
   const row = rows.find((item) => item.variant === input.variant);
   if (!row) return { error: REDO_MISSING_MESSAGE, saved: false };
   const captions = await captionRows(supabase, located, [row.id]);
+  const takes = await takeRows(supabase, located, [row.id]);
   return applyDraftRedo(supabase, {
     located,
     draftId: row.id,
@@ -904,6 +981,7 @@ export async function redoCurrentPiece(
     handleId: input.handleId,
     storedHandles: captions.map((caption) => caption.handle_id),
     hasImage: Boolean(row.image_path),
+    priorMatch: shownDrivingMatch(located.brief, captions, takes, row.id),
     userId: input.userId,
     pictureTier: await readPictureTier(supabase),
     generateImpl: input.generateImpl,

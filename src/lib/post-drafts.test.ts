@@ -15,7 +15,14 @@ import {
   shownCaption,
   shownImagePath,
 } from "@/lib/post-drafts";
-import { draftProgress, POST_CAP_OFF_MESSAGE, POST_MIGRATION_MESSAGE, redoControlLabel } from "@/lib/post-view";
+import {
+  captionIsAhead,
+  draftProgress,
+  POST_CAP_OFF_MESSAGE,
+  POST_MIGRATION_MESSAGE,
+  redoBothLabel,
+  redoControlLabel,
+} from "@/lib/post-view";
 
 const workspaceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const draftId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
@@ -303,6 +310,14 @@ test("the redo price is the ceiling of the selected row", async () => {
   expect(best.imageUsd).toBeCloseTo(0.15, 6);
   expect(standard.imageUsd).toBeCloseTo(0.07, 6);
   expect(redoControlLabel("image", null)).toBeNull();
+  expect(redoBothLabel(best.captionUsd, best.imageUsd)).toBe("Redo both · up to $0.33");
+  expect(redoBothLabel(standard.captionUsd, standard.imageUsd)).toBe("Redo both · up to $0.25");
+  expect(redoBothLabel(null, best.imageUsd)).toBe("Redo both");
+  expect(captionIsAhead("", "")).toBe(false);
+  expect(captionIsAhead("2026-12-07T01:00:00.000Z", "")).toBe(true);
+  expect(captionIsAhead("2026-12-07T01:00:00.000Z", "2026-12-07T02:00:00.000Z")).toBe(false);
+  expect(captionIsAhead("2026-12-07T03:00:00.000Z", "2026-12-07T02:00:00.000Z")).toBe(true);
+  expect(captionIsAhead("2026-12-07T02:00:00.000Z", "2026-12-07T02:00:00.000Z")).toBe(false);
 });
 
 test("redo picture keeps every caption, and redo caption keeps the picture and the other handles", async () => {
@@ -318,6 +333,7 @@ test("redo picture keeps every caption, and redo caption keeps the picture and t
     handleId: handleId,
     storedHandles: [handleId, secondHandle],
     hasImage: true,
+    priorMatch: null,
     userId,
     pictureTier: "standard",
     generateImpl: async (request) => {
@@ -345,6 +361,7 @@ test("redo picture keeps every caption, and redo caption keeps the picture and t
     handleId: secondHandle,
     storedHandles: [handleId, secondHandle],
     hasImage: true,
+    priorMatch: null,
     userId,
     pictureTier: "best",
     generateImpl: async (request) => {
@@ -380,6 +397,7 @@ test("redo picture keeps every caption, and redo caption keeps the picture and t
     handleId: handleId,
     storedHandles: [handleId, secondHandle],
     hasImage: true,
+    priorMatch: null,
     userId,
     pictureTier: "best",
     generateImpl: async () => {
@@ -399,6 +417,7 @@ test("redo picture keeps every caption, and redo caption keeps the picture and t
     handleId: handleId,
     storedHandles: [handleId],
     hasImage: false,
+    priorMatch: null,
     userId,
     pictureTier: "best",
     generateImpl: async () => {
@@ -418,6 +437,7 @@ test("a failed picture save removes only the new file", async () => {
     handleId: handleId,
     storedHandles: [handleId],
     hasImage: true,
+    priorMatch: null,
     userId,
     pictureTier: "best",
     generateImpl: async () => resultOf("Image ready.", [PNG]),
@@ -427,4 +447,122 @@ test("a failed picture save removes only the new file", async () => {
   expect(failed.uploads).toHaveLength(1);
   expect(failed.removed).toEqual(failed.uploads);
   expect(failed.removed[0]).not.toContain("picture.png");
+});
+
+test("redo picture follows the caption on the draft, and redo both writes the caption then an aligned picture", async () => {
+  const brief = creativeBrief();
+  const located = { workspaceId, briefId, postInputId, version: 1, brief };
+  const stored = "A poster that says FORGE in big letters, close-up, warm evening light.";
+  located.brief = { ...brief, imagePrompt: stored };
+  const picture = memoryDraft();
+  const sent: GenerateRequest[] = [];
+  const aligned = await applyDraftRedo(picture.supabase, {
+    located,
+    draftId,
+    variant: 1,
+    piece: "image",
+    handleId: handleId,
+    storedHandles: [handleId, secondHandle],
+    hasImage: true,
+    priorMatch: { onImageText: "FOCUS", subject: "a glass jar of hot sauce" },
+    userId,
+    pictureTier: "best",
+    generateImpl: async (request) => {
+      sent.push(request);
+      return resultOf("Image ready.", [PNG]);
+    },
+  });
+  expect(aligned).toEqual({ error: null, saved: true });
+  expect(sent).toHaveLength(1);
+  expect(sent[0]?.assetType).toBe("image");
+  expect(sent[0]?.prompt).toContain("FOCUS");
+  expect(sent[0]?.prompt).toContain("a glass jar of hot sauce");
+  expect(sent[0]?.prompt).toContain("close-up, warm evening light");
+  expect(sent[0]?.prompt).toContain(stored.split(",")[0]);
+  expect(sent[0]?.prompt.match(/Aspect ratio:/g)).toHaveLength(1);
+  expect(sent[0]?.prompt.endsWith("Aspect ratio: 4:5")).toBe(true);
+  expect(located.brief.imagePrompt).toBe(stored);
+
+  const both = memoryDraft();
+  const order: string[] = [];
+  const redone = await applyDraftRedo(both.supabase, {
+    located,
+    draftId,
+    variant: 1,
+    piece: "both",
+    handleId: handleId,
+    storedHandles: [handleId],
+    hasImage: true,
+    priorMatch: { onImageText: "OLD", subject: "an old subject" },
+    userId,
+    pictureTier: "best",
+    generateImpl: async (request) => {
+      order.push(request.assetType);
+      if (request.assetType === "image") {
+        expect(request.prompt).toContain("Forge");
+        expect(request.prompt).toContain("a jar of hot sauce");
+        expect(request.prompt).not.toContain("OLD");
+        expect(request.prompt).toContain("close-up, warm evening light");
+        expect(request.prompt.match(/Aspect ratio:/g)).toHaveLength(1);
+        expect(request.prompt.endsWith("Aspect ratio: 4:5")).toBe(true);
+        return resultOf("Image ready.", [PNG]);
+      }
+      return resultOf(
+        JSON.stringify({
+          caption: "A second take, still about the hot sauce.",
+          hashtags: ["#fresh"],
+          altText: "The jar again.",
+          onImageText: "Forge",
+          subject: "a jar of hot sauce",
+        }),
+      );
+    },
+  });
+  expect(redone).toEqual({ error: null, saved: true });
+  expect(order).toEqual(["text", "image"]);
+  expect(both.writes.map((write) => write.table)).toEqual([
+    "post_draft_caption_takes",
+    "post_draft_pictures",
+    "post_drafts",
+  ]);
+  expect(both.writes[0]?.row.caption).toBe("A second take, still about the hot sauce.");
+  expect(JSON.stringify(both.writes[0]?.row.calls)).toContain("Forge");
+  expect(JSON.stringify(both.writes[1]?.row.calls)).toContain("Forge");
+  expect(located.brief.imagePrompt).toBe(stored);
+
+  const second = memoryDraft();
+  const secondOrder: GenerateRequest[] = [];
+  const later = await applyDraftRedo(second.supabase, {
+    located,
+    draftId,
+    variant: 1,
+    piece: "both",
+    handleId: secondHandle,
+    storedHandles: [handleId, secondHandle],
+    hasImage: true,
+    priorMatch: { onImageText: "FOCUS", subject: "a glass jar of hot sauce" },
+    userId,
+    pictureTier: "standard",
+    generateImpl: async (request) => {
+      secondOrder.push(request);
+      if (request.assetType === "image") return resultOf("Image ready.", [PNG]);
+      return resultOf(
+        JSON.stringify({
+          caption: "A new caption for the second handle.",
+          hashtags: [],
+          altText: "Still the jar.",
+          onImageText: "SECOND",
+          subject: "a pair of sneakers",
+        }),
+      );
+    },
+  });
+  expect(later.saved).toBe(true);
+  expect(secondOrder.map((request) => request.assetType)).toEqual(["text", "image"]);
+  const picturePrompt = secondOrder[1]?.prompt ?? "";
+  expect(picturePrompt).toContain("FOCUS");
+  expect(picturePrompt).toContain("a glass jar of hot sauce");
+  expect(picturePrompt).not.toContain("SECOND");
+  expect(picturePrompt).not.toContain("sneakers");
+  expect(second.writes[0]?.row).toMatchObject({ handle_id: secondHandle, caption: "A new caption for the second handle." });
 });

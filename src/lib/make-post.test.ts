@@ -5,14 +5,18 @@ import { expect, test, vi } from "vitest";
 import { SpendCapError, generate, type GenerateRequest, type GenerateResult } from "@/lib/ai/gateway";
 import { parseCreativeBrief, type CreativeBrief } from "@/lib/brief-schema";
 import {
+  alignImagePrompt,
   buildCaptionRequest,
   buildImageRequest,
   imageFileFromDataUrl,
   makePost,
   parseCaptionReply,
-  type MadeCaption,
+  parsePictureMatch,
+  pictureMatchFromStored,
+  redoCaptionAndImage,
   redoCaptionPiece,
   redoImagePiece,
+  type MadeCaption,
 } from "@/lib/make-post";
 import { POST_CAP_MESSAGE } from "@/lib/brief-view";
 import {
@@ -211,11 +215,30 @@ test("a caption retry keeps both prompts, and the picture keeps its model", asyn
 });
 
 test("a caption reply keeps the text, the tags, and the alt text", () => {
-  const parsed = parseCaptionReply("```json\n" + captionJson + "\n```");
+  const withPicture = JSON.stringify({
+    caption: "Wear gloves when you bottle the hot sauce.",
+    hashtags: ["hotsauce", "#hotsauce"],
+    altText: "A jar of red sauce on a wooden table.",
+    onImageText: "FOCUS",
+    subject: "a glass jar of hot sauce",
+  });
+  const parsed = parseCaptionReply("```json\n" + withPicture + "\n```");
   expect(parsed).toEqual({
     caption: "Wear gloves when you bottle the hot sauce.",
     hashtags: ["#hotsauce"],
     altText: "A jar of red sauce on a wooden table.",
+  });
+  expect(parsePictureMatch("```json\n" + withPicture + "\n```", parsed?.caption ?? "")).toEqual({
+    onImageText: "FOCUS",
+    subject: "a glass jar of hot sauce",
+  });
+  expect(parsePictureMatch(JSON.stringify({ caption: "No words here.", onImageText: "none", subject: "" }), "No words here.")).toEqual({
+    onImageText: "",
+    subject: "No words here.",
+  });
+  expect(parsePictureMatch('{"caption":"Bring the jar.","on_image_text":"  Forge  ","main_subject":"a labeled jar"}', "Bring the jar.")).toEqual({
+    onImageText: "Forge",
+    subject: "a labeled jar",
   });
   expect(parseCaptionReply("nope")).toBeNull();
   expect(parseCaptionReply("Wear gloves today, friends.")?.caption).toBe("Wear gloves today, friends.");
@@ -311,6 +334,153 @@ test("make and redo picture send the stored prompt, including the direction, and
   expect(sent[0]?.prompt).toContain(direction);
   expect(sent[0]?.prompt.match(/Aspect ratio:/g)).toHaveLength(1);
   expect(sent[0]?.qualityTier).not.toBe("draft");
+});
+
+test("the picture follows the first caption, and the stored brief prompt is left as it is", async () => {
+  const direction = "close-up, warm evening light, no people, leave the top third empty";
+  const stored = `A poster that says FORGE in big letters, ${direction}.`;
+  const one = brief({
+    pictureDirection: direction,
+    imagePrompt: stored,
+    handles: [
+      brief().handles[0],
+      {
+        id: secondHandle,
+        name: "@dave.writes",
+        platform: "X",
+        learnedStyle: "Short.",
+        wordsToAvoid: [],
+      },
+    ],
+  });
+  const first = JSON.stringify({
+    caption: "The jar on the table says focus.",
+    hashtags: ["#hotsauce"],
+    altText: "A jar.",
+    onImageText: "FOCUS",
+    subject: "a glass jar of hot sauce",
+  });
+  const second = JSON.stringify({
+    caption: "A short note about sneakers.",
+    hashtags: [],
+    altText: "Shoes.",
+    onImageText: "SECOND",
+    subject: "a pair of sneakers",
+  });
+  const sent: GenerateRequest[] = [];
+  await makePost({
+    brief: one,
+    workspaceId,
+    userId,
+    generateImpl: async (request) => {
+      sent.push(request);
+      if (request.assetType === "image") return reply("Image ready.", [PNG]);
+      return reply(request.prompt.includes("at most 280") ? second : first);
+    },
+    onCaption: async (caption) => {
+      if (caption.handleId === handleId) {
+        expect(caption.caption).toBe("The jar on the table says focus.");
+        expect(caption.pictureMatch).toEqual({ onImageText: "FOCUS", subject: "a glass jar of hot sauce" });
+      } else {
+        expect(caption.pictureMatch).toBeNull();
+      }
+    },
+    onImage: async () => undefined,
+  });
+  const texts = sent.filter((request) => request.assetType === "text");
+  const images = sent.filter((request) => request.assetType === "image");
+  expect(texts).toHaveLength(2);
+  expect(images).toHaveLength(1);
+  expect(texts[0]?.prompt).toContain("onImageText");
+  expect(texts[1]?.prompt).not.toContain("onImageText");
+  expect(texts.map((request) => request.qualityTier)).toEqual(["best", "best"]);
+  const prompt = images[0]?.prompt ?? "";
+  expect(prompt).toContain("render exactly this and no other words: FOCUS");
+  expect(prompt).toContain("a glass jar of hot sauce");
+  expect(prompt).not.toContain("SECOND");
+  expect(prompt).not.toContain("sneakers");
+  expect(prompt).toContain(direction);
+  expect(prompt).toContain("FORGE");
+  expect(prompt.indexOf("FORGE")).toBeLessThan(prompt.indexOf("FOCUS"));
+  expect(prompt).toContain("This text rule wins over any words named earlier.");
+  expect(prompt.match(/Aspect ratio:/g)).toHaveLength(1);
+  expect(prompt.endsWith("Aspect ratio: 4:5")).toBe(true);
+  expect(one.imagePrompt).toBe(stored);
+  expect(sent.some((request) => request.qualityTier === "draft")).toBe(false);
+
+  const quiet = alignImagePrompt(stored, "4:5", { onImageText: "", subject: "a glass jar of hot sauce" });
+  expect(quiet).toContain("do not render any words, letters, or numbers");
+  expect(quiet).not.toContain("render exactly this");
+  expect(quiet).toContain(direction);
+  expect(quiet.match(/Aspect ratio:/g)).toHaveLength(1);
+  expect(quiet.endsWith("Aspect ratio: 4:5")).toBe(true);
+  const remembered = pictureMatchFromStored(
+    [{ modelId: "fixture/post", prompt: "caption prompt" }, { pictureMatch: { onImageText: "none", subject: "a remembered jar" } }],
+    "Wear gloves.",
+  );
+  expect(remembered).toEqual({ onImageText: "", subject: "a remembered jar" });
+
+  const again: GenerateRequest[] = [];
+  await redoCaptionAndImage({
+    brief: one,
+    workspaceId,
+    userId,
+    variant: 1,
+    handleId,
+    priorMatch: { onImageText: "OLD", subject: "an old subject" },
+    generateImpl: async (request) => {
+      again.push(request);
+      if (request.assetType === "image") return reply("Image ready.", [PNG]);
+      return reply(
+        JSON.stringify({
+          caption: "Bottled this morning.",
+          hashtags: [],
+          altText: "A jar.",
+          onImageText: "Forge",
+          subject: "a jar of hot sauce",
+        }),
+      );
+    },
+    onCaption: async (caption) => {
+      expect(caption.caption).toBe("Bottled this morning.");
+      expect(caption.pictureMatch?.onImageText).toBe("Forge");
+    },
+    onImage: async () => undefined,
+  });
+  expect(again.map((request) => request.assetType)).toEqual(["text", "image"]);
+  expect(again[1]?.prompt).toContain("render exactly this and no other words: Forge");
+  expect(again[1]?.prompt).toContain("a jar of hot sauce");
+  expect(again[1]?.prompt).not.toContain("OLD");
+  expect(again[1]?.prompt).toContain(direction);
+  expect(again[1]?.prompt.match(/Aspect ratio:/g)).toHaveLength(1);
+  expect(one.imagePrompt).toBe(stored);
+
+  const skipped: GenerateRequest[] = [];
+  await makePost({
+    brief: one,
+    workspaceId,
+    userId,
+    existing: [
+      {
+        variant: 1,
+        handleIds: [handleId, secondHandle],
+        hasImage: false,
+        drivingMatch: { onImageText: "FOCUS", subject: "a glass jar of hot sauce" },
+      },
+    ],
+    generateImpl: async (request) => {
+      skipped.push(request);
+      return reply("Image ready.", [PNG]);
+    },
+    onCaption: async () => {
+      throw new Error("caption should stay");
+    },
+    onImage: async () => undefined,
+  });
+  expect(skipped.map((request) => request.assetType)).toEqual(["image"]);
+  expect(skipped[0]?.prompt).toContain("FOCUS");
+  expect(skipped[0]?.prompt).toContain(direction);
+  expect(skipped[0]?.prompt.match(/Aspect ratio:/g)).toHaveLength(1);
 });
 
 test("the picture shape follows the first handle, the post type, or a saved choice", () => {
