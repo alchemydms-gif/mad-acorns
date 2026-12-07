@@ -3,6 +3,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { DRAFT_IMAGE_BUCKET, DRAFT_URL_SECONDS, isDraftImageUrl } from "@/lib/draft-image";
+import { displayImagePath } from "@/lib/picture-logos";
 import {
   assembleHistory,
   HISTORY_LOAD_MESSAGE,
@@ -32,7 +33,7 @@ function errorText(error: unknown): string {
 function missingStore(error: unknown): boolean {
   const text = errorText(error);
   return (
-    /could not find the '(calls|alt_text|alt_stale)' column/i.test(text) ||
+    /could not find the '(calls|alt_text|alt_stale|finished_image_path|logo_placements|logo_overlay_failed)' column/i.test(text) ||
     (/does not exist|schema cache/i.test(text) && /post_draft/i.test(text))
   );
 }
@@ -81,7 +82,7 @@ export async function loadHistory(supabase: SupabaseClient, workspaceId: string)
   if (!UUID.test(workspaceId)) return { entries: [], error: HISTORY_LOAD_MESSAGE };
   const listed = await supabase
     .from("post_drafts")
-    .select("id, workspace_id, created_at, status, variant, brief_version, post_brief_id, image_path, calls")
+    .select("id, workspace_id, created_at, status, variant, brief_version, post_brief_id, image_path, finished_image_path, calls")
     .eq("workspace_id", workspaceId)
     .order("created_at", { ascending: false });
   if (listed.error) return { entries: [], error: missingStore(listed.error) ? POST_MIGRATION_MESSAGE : HISTORY_LOAD_MESSAGE };
@@ -103,7 +104,7 @@ export async function loadHistory(supabase: SupabaseClient, workspaceId: string)
       .in("post_draft_id", draftIds),
     supabase
       .from("post_draft_pictures")
-      .select("id, post_draft_id, workspace_id, image_path, created_at, calls, alt_text")
+      .select("id, post_draft_id, workspace_id, image_path, finished_image_path, created_at, calls, alt_text")
       .eq("workspace_id", workspaceId)
       .in("post_draft_id", draftIds),
     supabase
@@ -130,12 +131,19 @@ export async function loadHistory(supabase: SupabaseClient, workspaceId: string)
     const version = versionRows.find(
       (item) => asUuid(item.post_brief_id) === briefId && Number(item.version) === briefVersion && asUuid(item.workspace_id) === workspaceId,
     );
-    const imagePath = typeof row.image_path === "string" ? row.image_path : null;
+    const imagePath = displayImagePath(
+      typeof row.image_path === "string" ? row.image_path : null,
+      typeof row.finished_image_path === "string" ? row.finished_image_path : null,
+    );
     const pictureInputs: HistoryPictureInput[] = [];
     for (const picture of pictureRows) {
       if (asUuid(picture.post_draft_id) !== id || asUuid(picture.workspace_id) !== workspaceId) continue;
       const pictureId = asUuid(picture.id);
-      const path = typeof picture.image_path === "string" ? picture.image_path : "";
+      const path =
+        displayImagePath(
+          typeof picture.image_path === "string" ? picture.image_path : "",
+          typeof picture.finished_image_path === "string" ? picture.finished_image_path : null,
+        ) ?? "";
       if (!pictureId || !path) continue;
       pictureInputs.push({
         id: pictureId,

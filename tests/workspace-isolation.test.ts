@@ -1577,6 +1577,7 @@ test("another workspace cannot read a generated draft or its picture", async () 
   const inputId = created.data.id as string;
   let picturePath = "";
   let redoPath = "";
+  let finishedPath = "";
 
   try {
     const info = await admin.storage.getBucket(bucket);
@@ -1763,6 +1764,52 @@ test("another workspace cannot read a generated draft or its picture", async () 
       .update({ image_path: `${sessions.workspaceA}/${draftId}/picture.png` })
       .eq("id", pictureId);
     expect(moved.error).not.toBeNull();
+    const finishedRedo = `${sessions.workspaceA}/${draftId}/${pictureId}-finished.png`;
+    const finishedOriginal = `${sessions.workspaceA}/${draftId}/picture-finished.png`;
+    const placement = [
+      {
+        source: "library",
+        logoId: "11111111-1111-4111-8111-111111111111",
+        photoId: "",
+        name: "Garden mark",
+        role: "main",
+        filePath: `${sessions.workspaceA}/11111111-1111-4111-8111-111111111111/main.png`,
+        corner: "bottom-right",
+        sizePercent: 12,
+        marginPercent: 3,
+        x: 0.85,
+        y: 0.8,
+        width: 0.12,
+        height: 0.08,
+        lowContrast: false,
+      },
+    ];
+    const drawn = await memberA.client
+      .from("post_draft_pictures")
+      .update({ finished_image_path: finishedRedo, logo_placements: placement, logo_overlay_failed: false })
+      .eq("id", pictureId)
+      .select("finished_image_path, logo_overlay_failed");
+    expect(drawn.error).toBeNull();
+    expect(drawn.data?.[0]?.finished_image_path).toBe(finishedRedo);
+    const drawnOriginal = await memberA.client
+      .from("post_drafts")
+      .update({ finished_image_path: finishedOriginal, logo_placements: placement, logo_overlay_failed: false })
+      .eq("id", draftId)
+      .select("finished_image_path");
+    expect(drawnOriginal.error).toBeNull();
+    expect(drawnOriginal.data?.[0]?.finished_image_path).toBe(finishedOriginal);
+    const hiddenFinished = await ownerB.client.from("post_drafts").select("finished_image_path, logo_placements");
+    expect(hiddenFinished.data ?? []).toEqual([]);
+    const hiddenPlacement = await ownerB.client.from("post_draft_pictures").select("finished_image_path, logo_placements");
+    expect(hiddenPlacement.data ?? []).toEqual([]);
+    finishedPath = finishedOriginal;
+    const finishedUpload = await memberA.client.storage.from(bucket).upload(finishedOriginal, png, {
+      contentType: "image/png",
+      upsert: false,
+    });
+    expect(finishedUpload.error).toBeNull();
+    const hiddenFinishedFile = await ownerB.client.storage.from(bucket).download(finishedOriginal);
+    expect(hiddenFinishedFile.data).toBeNull();
     const redoUpload = await memberA.client.storage.from(bucket).upload(redoPath, png, {
       contentType: "image/png",
       upsert: false,
@@ -1828,7 +1875,9 @@ test("another workspace cannot read a generated draft or its picture", async () 
     const sneaky = await ownerB.client.storage.from(bucket).upload(picturePath, png, { contentType: "image/png" });
     expect(sneaky.error).not.toBeNull();
   } finally {
-    if (picturePath || redoPath) await admin.storage.from(bucket).remove([picturePath, redoPath].filter(Boolean));
+    if (picturePath || redoPath || finishedPath) {
+      await admin.storage.from(bucket).remove([picturePath, redoPath, finishedPath].filter(Boolean));
+    }
     await admin.from("post_inputs").delete().eq("id", inputId);
   }
 });

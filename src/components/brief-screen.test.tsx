@@ -68,7 +68,7 @@ function htmlFor(handles = brief.handles, capUsd = 0, typicalPerVersionUsd: numb
   );
 }
 
-test("each photo on the brief offers how to use it, with likeness and a coming-soon as-is choice", () => {
+test("each photo on the brief offers how to use it, with likeness and an as-is logo choice", () => {
   const photoId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
   const otherId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
   const path = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/headshot.png";
@@ -117,10 +117,47 @@ test("each photo on the brief offers how to use it, with likeness and a coming-s
   expect(html).toContain("Inspiration");
   expect(html).toContain("Keep likeness (people)");
   expect(html).toContain("Use exactly as-is (logos)");
-  expect(html).toContain("Coming soon");
-  expect(html).toContain("disabled");
+  expect(html).not.toContain("Coming soon");
+  expect(html).toContain("Add a logo");
   expect(html).toContain("I have this person&#x27;s OK to use their photo");
   expect(html).toContain("Check “I have this person&#x27;s OK to use their photo” before this post can be made.");
+});
+
+test("the brief logo picker starts from the handle's usual logo", () => {
+  const logoId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const html = renderToStaticMarkup(
+    <BriefScreen
+      workspaceId={workspaceId}
+      workspaceName="Dave"
+      spendUsd={0}
+      capUsd={0}
+      updatedAt="2026-12-07T00:00:00.000Z"
+      version={1}
+      brief={brief}
+      answers={{ ...emptyAnswers(), variations: 2, handleIds: [handleId] }}
+      handles={[
+        {
+          id: handleId,
+          name: "@dave.grows",
+          platform: "Instagram",
+          defaultTones: ["Funny"],
+          defaultLogoId: logoId,
+          logoCorner: "bottom-right",
+          logoSizePercent: 12,
+          logoMarginPercent: 3,
+        },
+      ]}
+      logoLibrary={[{ id: logoId, name: "Garden mark" }]}
+      estimate={{ perVersionUsd: 0.33, totalUsd: 0.66 }}
+      typicalPerVersionUsd={null}
+      draftState="none"
+    />,
+  );
+  expect(html).toContain("Garden mark");
+  expect(html).toContain("Bottom right");
+  expect(html).toContain("Size (% of width)");
+  expect(html).toContain("Add a logo");
+  expect(html).toContain("The picture model never sees it");
 });
 
 test("the brief screen shows every field, the live cost, and a make button", () => {

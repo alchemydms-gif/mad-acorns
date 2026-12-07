@@ -4,6 +4,16 @@
 // Zod is not a dependency here. This module is the typed schema.
 
 import { DEFAULT_TONES } from "@/lib/handles";
+import {
+  DEFAULT_LOGO_CORNER,
+  DEFAULT_LOGO_MARGIN,
+  DEFAULT_LOGO_SIZE,
+  LOGO_CORNERS,
+  parseLogoCorner,
+  parseLogoMargin,
+  parseLogoSize,
+  type LogoCorner,
+} from "@/lib/logo-copy";
 import { SUMMARY_MAX, trimAtBoundary } from "@/lib/style-source";
 
 export const SHAPE_STEPS = ["handles", "tone", "type", "look", "details"] as const;
@@ -138,6 +148,18 @@ export type BriefHandle = {
   wordsToAvoid: string[];
 };
 
+// One logo on this post. Null on the brief means "not chosen yet": the first
+// handle's usual logo is used when the picture is made. An empty list means none.
+export type BriefLogoSlot = {
+  source: "library" | "exact";
+  logoId: string;
+  photoId: string;
+  corner: LogoCorner;
+  sizePercent: number;
+  marginPercent: number;
+  saveToLibrary: boolean;
+};
+
 export type CreativeBrief = {
   idea: BriefIdea;
   inspiration: BriefInspiration;
@@ -160,6 +182,8 @@ export type CreativeBrief = {
   imageAspectRatio: string;
   ownPhoto: { fileName: string; path: string } | null;
   variations: number;
+  // Missing on briefs saved before logos were drawn onto pictures.
+  logos?: BriefLogoSlot[] | null;
 };
 
 export type ModelBrief = {
@@ -554,6 +578,45 @@ function inspirationItem(value: unknown): BriefInspirationItem | null {
   return item;
 }
 
+export function parseBriefLogos(value: unknown): BriefLogoSlot[] | null {
+  if (value == null) return null;
+  if (!Array.isArray(value)) return null;
+  const slots: BriefLogoSlot[] = [];
+  const used = new Set<string>();
+  for (const item of value) {
+    if (!item || typeof item !== "object" || slots.length >= 4) continue;
+    const row = item as Record<string, unknown>;
+    const source = row.source === "exact" ? "exact" : row.source === "library" ? "library" : "";
+    if (!source) continue;
+    const logoId = typeof row.logoId === "string" && UUID.test(row.logoId) ? row.logoId : "";
+    const photoId = typeof row.photoId === "string" && UUID.test(row.photoId) ? row.photoId : "";
+    if (source === "library" && !logoId) continue;
+    if (source === "exact" && !photoId) continue;
+    let corner: LogoCorner = DEFAULT_LOGO_CORNER;
+    let sizePercent = DEFAULT_LOGO_SIZE;
+    let marginPercent = DEFAULT_LOGO_MARGIN;
+    try {
+      corner = parseLogoCorner(typeof row.corner === "string" ? row.corner : "");
+      sizePercent = parseLogoSize(Number(row.sizePercent));
+      marginPercent = parseLogoMargin(Number(row.marginPercent));
+    } catch {
+      continue;
+    }
+    if (used.has(corner) || !(LOGO_CORNERS as readonly string[]).includes(corner)) continue;
+    used.add(corner);
+    slots.push({
+      source,
+      logoId: source === "library" ? logoId : "",
+      photoId: source === "exact" ? photoId : "",
+      corner,
+      sizePercent,
+      marginPercent,
+      saveToLibrary: source === "exact" && row.saveToLibrary === true,
+    });
+  }
+  return slots;
+}
+
 export function parseCreativeBrief(value: unknown): CreativeBrief | null {
   if (!value || typeof value !== "object") return null;
   const row = value as Record<string, unknown>;
@@ -617,6 +680,7 @@ export function parseCreativeBrief(value: unknown): CreativeBrief | null {
     imagePrompt: briefText(row.imagePrompt, IMAGE_PROMPT_STORED_MAX),
     imageAspectRatio: storedImageAspect(row.imageAspectRatio),
     ownPhoto: briefPhoto(row.ownPhoto),
+    logos: "logos" in row ? parseBriefLogos(row.logos) : null,
     variations:
       Number.isInteger(variations) && variations >= VARIATIONS_MIN && variations <= VARIATIONS_MAX
         ? variations

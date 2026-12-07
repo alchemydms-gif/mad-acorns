@@ -1,15 +1,15 @@
 // How an uploaded photo is used when the picture is made.
 // Inspiration is a loose reference. Keep likeness names the person and needs
-// their OK. Use exactly as-is is not sent to a model; that ships later.
-// The bytes stay in storage. A picture version stores only the id, path,
-// file name, and choice. Nothing here logs image data.
+// their OK. Use exactly as-is is drawn on the finished picture in code and
+// is never sent to a model. The bytes stay in storage. A picture version
+// stores only the id, path, file name, and choice. Nothing here logs image data.
 
 export const LIKENESS_LINE = "Keep the person's face and features exactly as in the reference photo.";
 
 export const PHOTO_USE_LABEL = "How to use this photo";
 export const INSPIRATION_OPTION = "Inspiration";
 export const LIKENESS_OPTION = "Keep likeness (people)";
-export const EXACT_OPTION = "Use exactly as-is (logos) — Coming soon";
+export const EXACT_OPTION = "Use exactly as-is (logos)";
 export const CONSENT_LABEL = "I have this person's OK to use their photo";
 
 export const SECOND_PERSON_MESSAGE =
@@ -58,7 +58,7 @@ export type ReferencePhoto = {
 
 export type ReferenceImage = ReferencePhoto & { base64: string };
 
-type UseUpdate = { id: string; use: "inspiration" | "likeness"; consent: boolean };
+type UseUpdate = { id: string; use: PhotoUse; consent: boolean };
 
 type Item = {
   kind: "image" | "link";
@@ -122,7 +122,7 @@ export function photoSetupLine(photos: readonly { fileName: string; use: string 
 export function choosePhotoUse<T extends UseUpdate>(
   photos: readonly T[],
   id: string,
-  use: "inspiration" | "likeness",
+  use: PhotoUse,
   consent?: boolean,
 ): { photos: T[] } | { error: string } {
   const next = photos.map((photo) => {
@@ -148,6 +148,7 @@ export function applyPhotoUses<T extends Item>(
     const chosen = uses.find((use) => use.id === item.id);
     if (!chosen) return { ...item };
     if (chosen.use === "likeness") return { ...item, use: "likeness" as const, consent: chosen.consent === true };
+    if (chosen.use === "exact") return { ...item, use: "exact" as const, consent: false };
     return { ...item, use: "inspiration" as const, consent: false };
   });
   if (next.filter((item) => item.kind === "image" && item.use === "likeness").length > 1) {

@@ -40,6 +40,14 @@ export const LOGO_MARGIN_RANGE_MESSAGE = "The gap is a percent of the picture wi
 export const LOGO_CORNER_MESSAGE = "Pick a corner: bottom right, bottom left, top right, or top left.";
 export const LOGO_WORKSPACE_MESSAGE = "Pick a logo from this workspace.";
 
+export const LOGO_HARD_TO_SEE =
+  "Your logo may be hard to see on this picture. Add a light or dark version on the Handles page.";
+export const LOGO_OVERLAY_FAILED = "The logo couldn't be added. Try again.";
+export const ADD_LOGO_AGAIN = "Add logo again";
+export const SAVE_TO_LIBRARY_LABEL = "Save to logo library";
+export const CORNER_TAKEN_MESSAGE = "That corner already has a logo.";
+export const LOGO_LIMIT_MESSAGE = "A picture can have one logo in each corner, up to four.";
+
 export class LogoDataError extends Error {
   constructor(message: string) {
     super(message);

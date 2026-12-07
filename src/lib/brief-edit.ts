@@ -23,7 +23,9 @@ import {
   VARIATIONS_MIN,
   VISUAL_CONCEPT_MAX,
   displayLearnedStyle,
+  parseBriefLogos,
   parseCreativeBrief,
+  type BriefLogoSlot,
   type CreativeBrief,
   type ShapeAnswers,
 } from "@/lib/brief-schema";
@@ -91,7 +93,9 @@ export type BriefEdit = {
   // Absent on an older edit payload. The current direction is kept.
   pictureDirection?: string;
   // Absent when the brief has no photo choice yet. Each id is one uploaded photo.
-  photoUses?: readonly { id: string; use: "inspiration" | "likeness"; consent: boolean }[];
+  photoUses?: readonly { id: string; use: "inspiration" | "likeness" | "exact"; consent: boolean }[];
+  // Absent when the logo picker was not changed. Null is not sent.
+  logos?: BriefLogoSlot[] | null;
 };
 
 export function estimatePostCost(ceilings: CostCeilings, variations: number, handleCount: number): PostEstimate | null {
@@ -182,6 +186,8 @@ export function readBriefEdit(value: unknown): BriefEdit | null {
   if ("pictureDirection" in row && typeof row.pictureDirection !== "string") return null;
   const photoUses = readPhotoUses(row.photoUses);
   if (photoUses === null) return null;
+  const logos = readLogos(row.logos);
+  if (logos === null) return null;
   return {
     hook: row.hook as string,
     tones: row.tones as string[],
@@ -198,7 +204,14 @@ export function readBriefEdit(value: unknown): BriefEdit | null {
     ...("imageAspectRatio" in row ? { imageAspectRatio: row.imageAspectRatio as string } : {}),
     ...("pictureDirection" in row ? { pictureDirection: row.pictureDirection as string } : {}),
     ...(photoUses ? { photoUses } : {}),
+    ...(logos ? { logos } : {}),
   };
+}
+
+function readLogos(value: unknown): BriefEdit["logos"] | null {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) return null;
+  return parseBriefLogos(value) ?? [];
 }
 
 const PHOTO_USE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -206,12 +219,12 @@ const PHOTO_USE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 function readPhotoUses(value: unknown): BriefEdit["photoUses"] | null {
   if (value === undefined) return undefined;
   if (!Array.isArray(value)) return null;
-  const uses: { id: string; use: "inspiration" | "likeness"; consent: boolean }[] = [];
+  const uses: { id: string; use: "inspiration" | "likeness" | "exact"; consent: boolean }[] = [];
   for (const item of value) {
     if (!item || typeof item !== "object") return null;
     const row = item as { id?: unknown; use?: unknown; consent?: unknown };
     if (typeof row.id !== "string" || !PHOTO_USE_ID.test(row.id)) return null;
-    if (row.use !== "inspiration" && row.use !== "likeness") return null;
+    if (row.use !== "inspiration" && row.use !== "likeness" && row.use !== "exact") return null;
     uses.push({ id: row.id, use: row.use, consent: row.consent === true });
   }
   return uses;
@@ -288,6 +301,7 @@ export function editBrief(
     imageAspectRatio: imageAspectRatio.text,
     ownPhoto: current.ownPhoto ? { fileName: current.ownPhoto.fileName, path: current.ownPhoto.path } : null,
     variations: current.variations,
+    logos: edit.logos === undefined ? (current.logos ?? null) : edit.logos,
   };
   const parsed = parseCreativeBrief(brief);
   if (!parsed || !kept(parsed, brief)) return { error: SAVE_MESSAGE };
@@ -348,7 +362,8 @@ function kept(parsed: CreativeBrief, expected: CreativeBrief): boolean {
     parsed.inspiration.note === expected.inspiration.note &&
     inspirationKey(parsed) === inspirationKey(expected) &&
     photo(parsed) === photo(expected) &&
-    handles(parsed) === handles(expected)
+    handles(parsed) === handles(expected) &&
+    JSON.stringify(parsed.logos ?? null) === JSON.stringify(expected.logos ?? null)
   );
 }
 

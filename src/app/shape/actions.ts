@@ -16,6 +16,7 @@ import {
   makeErrorMessage,
   redoCurrentPiece,
   redoDraftById,
+  retryLogoOverlay,
   rewritePictureAlt,
 } from "@/lib/post-drafts";
 import type { PictureEditMode } from "@/lib/picture-edit";
@@ -530,4 +531,28 @@ export async function rewriteAltAction(
     redirect(opened ? `/draft/${opened}` : "/draft");
   }
   return { error: outcome.error ?? ALT_RETRY_FAILED };
+}
+
+export async function addLogoAgainAction(workspaceId: string, draftId: string, pictureId: string): Promise<ShapeActionResult> {
+  const access = await memberClient(workspaceId);
+  if (!access) redirect("/sign-in");
+  const target = typeof draftId === "string" ? draftId : "";
+  if (!DRAFT_ID.test(target)) return { error: REDO_MISSING_MESSAGE };
+  let outcome: { error: string | null; saved: boolean };
+  try {
+    outcome = await retryLogoOverlay(access.supabase, {
+      workspaceId: access.workspaceId,
+      draftId: target,
+      pictureId: typeof pictureId === "string" ? pictureId : "",
+    });
+  } catch (error) {
+    return { error: makeErrorMessage(error) };
+  }
+  if (outcome.saved) {
+    revalidatePath("/draft");
+    revalidatePath(`/draft/${target}`);
+    revalidatePath("/history");
+    redirect(`/draft/${target}`);
+  }
+  return { error: outcome.error ?? REDO_MISSING_MESSAGE };
 }

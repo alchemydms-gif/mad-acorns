@@ -53,6 +53,7 @@ export async function runTestEditsAction(_prev: TestEditState, formData: FormDat
     userId: data.user.id,
     note,
     image: imageResult.image,
+    logoCorners: "logoCorners" in imageResult && Array.isArray(imageResult.logoCorners) ? imageResult.logoCorners : [],
     fixture: editsUseFixture(),
   });
 }
