@@ -42,7 +42,9 @@ export function TestEditsScreen({
     <div className="flex flex-col gap-8">
       <section className="flex flex-col gap-4 rounded-[14px] border border-line bg-panel p-5">
         <p>
-          All three together, up to {quoteTotalLabel(quotes)}. {quotes.map((quote) => `${quote.label} up to ${formatUsdExact(quote.maxUsd)}`).join(". ")}.
+          Both editors, up to {quoteTotalLabel(quotes)}. {quotes.map((quote) => `${quote.label} up to ${formatUsdExact(quote.maxUsd)}`).join(". ")}.
+          {" "}
+          MAI is not an editor. Each edit runs on that model only, with no retry on another model.
         </p>
         <form action={action} className="flex flex-col gap-4">
           <input type="hidden" name="workspaceId" value={workspaceId} />
@@ -105,7 +107,7 @@ export function TestEditsScreen({
             disabled={pending}
             className="inline-flex min-h-11 items-center justify-center rounded-[10px] bg-oak px-4 font-semibold text-on-oak disabled:opacity-60"
           >
-            {pending ? "Running the three edits…" : "Run the three edits"}
+            {pending ? "Running the two edits…" : "Run the two edits"}
           </button>
         </form>
         {state.error ? (
@@ -121,7 +123,7 @@ export function TestEditsScreen({
 
 function Results({ original, tiles }: { original: string; tiles: TestEditTile[] }) {
   return (
-    <section role="region" aria-label="Edit results" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+    <section role="region" aria-label="Edit results" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
       <figure className="flex flex-col gap-2 rounded-[14px] border border-line bg-bg p-3">
         {original ? (
           <>
@@ -143,16 +145,16 @@ function Results({ original, tiles }: { original: string; tiles: TestEditTile[] 
               <img src={tile.imageSrc} alt={`Edit by ${tile.label}`} className="aspect-square w-full rounded-lg object-cover" />
             </>
           ) : (
-            <p role="alert" className="grid aspect-square place-items-center rounded-lg bg-panel p-3 text-sm text-danger">
-              {tile.error}
-            </p>
+            <div role="alert" className="grid aspect-square place-items-center rounded-lg bg-panel p-3 text-sm text-danger">
+              <p className="font-semibold">Refused</p>
+              {tile.error ? <p>{tile.error}</p> : null}
+            </div>
           )}
           <figcaption className="flex flex-col gap-1 text-sm">
             <span className="font-semibold">{tile.label}</span>
             {tile.costLabel ? <span>{tile.costLabel}</span> : null}
             {tile.durationLabel ? <span>{tile.durationLabel}</span> : null}
             {tile.switchNote ? <span>{tile.switchNote}</span> : null}
-            {tile.imageSrc ? <span>{tile.switched ? "Switched to a model that can edit." : "Same model. No switch."}</span> : null}
           </figcaption>
         </figure>
       ))}

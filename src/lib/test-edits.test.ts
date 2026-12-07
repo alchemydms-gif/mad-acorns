@@ -1,6 +1,7 @@
 import { expect, test, vi } from "vitest";
-import { SpendCapError, type GenerateRequest, type GenerateResult } from "@/lib/ai/gateway";
+import { GatewayError, SpendCapError, type GenerateRequest, type GenerateResult } from "@/lib/ai/gateway";
 import { imageFromBytes, runTestEdits } from "@/lib/test-edits";
+import { editModelLabel } from "@/lib/ai/image-edit";
 import {
   TEST_EDITS_DENIED,
   editFixtureEnabled,
@@ -63,11 +64,8 @@ test("the canned edit page is off in production and on only for the test flag", 
   expect(editFixtureEnabled("production", "1")).toBe(false);
   expect(editFixtureEnabled("development", undefined)).toBe(false);
   expect(editFixtureEnabled("development", "1")).toBe(true);
-  expect(fixtureTiles().map((tile) => tile.label)).toEqual([
-    "GPT Image 2.6 Sunburst",
-    "MAI-Image 2.7",
-    "FLUX 3.1 Image",
-  ]);
+  expect(fixtureTiles().map((tile) => tile.label)).toEqual(["FLUX 3.1 Image", "GPT Image 2.6 Sunburst"]);
+  expect(fixtureTiles().map((tile) => tile.modelId).join(" ")).not.toContain("mai-image");
 });
 
 test("a non-owner is refused before any model call", async () => {
@@ -88,12 +86,10 @@ test("one edit runs per model, a cap block does not call the provider, and the o
   const seen: GenerateRequest[] = [];
   const generateImpl = vi.fn(async (request: GenerateRequest) => {
     seen.push(request);
-    if (request.qualityTier === "standard") {
-      throw new SpendCapError("This call could cost up to $0.086 and $0.01 is left this month.");
+    if (request.qualityTier === "draft") {
+      throw new SpendCapError("This call could cost up to $0.013 and $0.01 is left this month.");
     }
-    const modelId =
-      request.qualityTier === "best" ? "openai/gpt-image-2.6-sunburst" : "black-forest-labs/flux-3-1-image";
-    return reply(modelId);
+    return reply("openai/gpt-image-2.6-sunburst");
   });
   const image = { mediaType: "image/png" as const, base64: png.toString("base64") };
   const result = await runTestEdits({
@@ -104,25 +100,83 @@ test("one edit runs per model, a cap block does not call the provider, and the o
     image,
     generateImpl,
   });
-  expect(seen.map((request) => request.qualityTier)).toEqual(["best", "standard", "draft"]);
+  expect(seen.map((request) => request.qualityTier)).toEqual(["draft", "best"]);
   for (const request of seen) {
     expect(request.assetType).toBe("image");
+    expect(request.retryImageFallback).toBe(false);
     expect(request.images).toEqual([image]);
     expect(request.prompt).toContain("make the jar blue");
     expect(request.prompt).not.toContain(image.base64);
   }
   expect(result.error).toBe("");
-  expect(result.tiles.map((tile) => tile.error)).toEqual([
-    "",
-    "This call could cost up to $0.086 and $0.01 is left this month.",
-    "",
+  expect(result.tiles.map((tile) => tile.modelId)).toEqual([
+    "black-forest-labs/flux-3-1-image",
+    "openai/gpt-image-2.6-sunburst",
   ]);
-  expect(result.tiles[0]?.imageSrc).toContain("data:image/png");
-  expect(result.tiles[1]?.imageSrc).toBe("");
-  expect(result.tiles[0]?.costLabel).toBe("$0.02");
+  expect(result.tiles.map((tile) => tile.label)).toEqual([
+    editModelLabel("black-forest-labs/flux-3-1-image"),
+    editModelLabel("openai/gpt-image-2.6-sunburst"),
+  ]);
+  expect(result.tiles[0]?.refused).toBe(true);
+  expect(result.tiles[0]?.error).toMatch(/\$0\.013/);
+  expect(result.tiles[1]?.imageSrc).toContain("data:image/png");
+  expect(result.tiles.map((tile) => tile.modelId).join(" ")).not.toContain("mai-image");
 });
 
-test("the fixture returns three pictures and does not call a model", async () => {
+test("a refused tile shows Refused from exactly one call, and the label is the model that ran", async () => {
+  const seen: GenerateRequest[] = [];
+  const generateImpl = vi.fn(async (request: GenerateRequest) => {
+    seen.push(request);
+    if (request.qualityTier === "draft") {
+      throw new GatewayError("black-forest-labs/flux-3-1-image declined this edit.", 422);
+    }
+    return reply("openai/gpt-image-2.6-sunburst");
+  });
+  const result = await runTestEdits({
+    isAdmin: true,
+    workspaceId,
+    userId,
+    note: "make the jar blue",
+    image: { mediaType: "image/png", base64: png.toString("base64") },
+    generateImpl,
+  });
+  expect(seen.filter((request) => request.qualityTier === "draft")).toHaveLength(1);
+  expect(seen.filter((request) => request.qualityTier === "best")).toHaveLength(1);
+  expect(seen.some((request) => request.qualityTier === "standard")).toBe(false);
+  const refused = result.tiles[0];
+  expect(refused?.refused).toBe(true);
+  expect(refused?.error).toMatch(/declined this edit/);
+  expect(refused?.label).toBe(editModelLabel("black-forest-labs/flux-3-1-image"));
+  expect(refused?.modelId).toBe("black-forest-labs/flux-3-1-image");
+  const ranAsGpt = result.tiles[1];
+  expect(ranAsGpt?.label).toBe(editModelLabel(ranAsGpt?.modelId ?? ""));
+  expect(ranAsGpt?.modelId).toBe("openai/gpt-image-2.6-sunburst");
+});
+
+test("a tile names the model that came back, not the model that was asked for", async () => {
+  const generateImpl = vi.fn(async (request: GenerateRequest) =>
+    reply(request.qualityTier === "draft" ? "openai/gpt-image-2.6-sunburst" : "black-forest-labs/flux-3-1-image"),
+  );
+  const result = await runTestEdits({
+    isAdmin: true,
+    workspaceId,
+    userId,
+    note: "make the jar blue",
+    image: { mediaType: "image/png", base64: png.toString("base64") },
+    generateImpl,
+  });
+  expect(result.tiles.map((tile) => tile.modelId)).toEqual([
+    "openai/gpt-image-2.6-sunburst",
+    "black-forest-labs/flux-3-1-image",
+  ]);
+  expect(result.tiles.map((tile) => tile.label)).toEqual([
+    editModelLabel("openai/gpt-image-2.6-sunburst"),
+    editModelLabel("black-forest-labs/flux-3-1-image"),
+  ]);
+  expect(generateImpl).toHaveBeenCalledTimes(2);
+});
+
+test("the fixture returns the editors and does not call a model", async () => {
   const generateImpl = vi.fn();
   const result = await runTestEdits({
     isAdmin: true,
@@ -134,11 +188,10 @@ test("the fixture returns three pictures and does not call a model", async () =>
     fixture: true,
   });
   expect(generateImpl).not.toHaveBeenCalled();
-  expect(result.tiles).toHaveLength(3);
+  expect(result.tiles).toHaveLength(2);
   expect(result.tiles.every((tile) => tile.imageSrc.startsWith("data:image/png;base64,"))).toBe(true);
   expect(quoteTotalLabel([
     { modelId: "a", label: "A", maxUsd: 0.166 },
-    { modelId: "b", label: "B", maxUsd: 0.086 },
-    { modelId: "c", label: "C", maxUsd: 0.012968 },
-  ])).toBe("$0.264968");
+    { modelId: "b", label: "B", maxUsd: 0.012968 },
+  ])).toBe("$0.178968");
 });

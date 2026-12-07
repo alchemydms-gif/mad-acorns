@@ -2,7 +2,7 @@
 
 import { useState, useTransition } from "react";
 import Link from "next/link";
-import { makePostAction, redoPostAction } from "@/app/shape/actions";
+import { editPictureAction, makePostAction, redoPostAction } from "@/app/shape/actions";
 import { COST_UNAVAILABLE_MESSAGE } from "@/lib/brief-view";
 import {
   BACK_TO_HISTORY,
@@ -12,12 +12,15 @@ import {
   COPY_CAPTION,
   COPY_DONE,
   COPY_FAILED,
+  EDIT_PICTURE_HINT,
+  EDIT_PICTURE_TITLE,
   FINISH_POST,
   GENERATING_HINT,
   GENERATING_TITLE,
   NOTHING_POSTED,
   OPEN_PICTURE,
   PARTIAL_MESSAGE,
+  PICTURE_NOTE_MAX,
   PICTURE_PROMPT_SENT,
   PROMPT_NOT_SAVED,
   REDO_BOTH_HINT,
@@ -27,7 +30,10 @@ import {
   REDO_IMAGE_HINT,
   REDO_IMAGE_TITLE,
   REOPENED_NOTE,
+  pictureNoteProblem,
+  pictureVersionLabel,
   type DraftView,
+  type PictureVersionView,
   type PiecePrompt,
 } from "@/lib/post-view";
 
@@ -70,7 +76,9 @@ export function DraftScreen({
   const [copied, setCopied] = useState("");
   const [copyError, setCopyError] = useState("");
   const [error, setError] = useState("");
-  const [pendingPiece, setPendingPiece] = useState<"image" | "caption" | "both" | "finish" | null>(null);
+  const [note, setNote] = useState("");
+  const [pictureIndex, setPictureIndex] = useState<number | null>(null);
+  const [pendingPiece, setPendingPiece] = useState<"image" | "caption" | "both" | "finish" | "notes" | "precise" | null>(null);
   const variant = view.variants[Math.min(variantIndex, view.variants.length - 1)] ?? view.variants[0];
   const captionIndex = variant ? Math.min(tabIndex, Math.max(variant.captions.length - 1, 0)) : 0;
   const caption = variant?.captions[captionIndex];
@@ -78,12 +86,39 @@ export function DraftScreen({
   const alt = alts[variantIndex]?.[captionIndex] ?? caption?.altText ?? "";
   const limit = caption?.limit ?? 0;
   const over = limit > 0 && Array.from(text).length > limit;
+  const versions: PictureVersionView[] =
+    variant && variant.pictures.length > 0
+      ? variant.pictures
+      : variant
+        ? [
+            {
+              id: "original",
+              imageUrl: variant.imageUrl,
+              modelId: "",
+              prompts: variant.imagePrompts,
+              switchNote: "",
+              retryNote: "",
+            },
+          ]
+        : [];
+  const selectedIndex =
+    versions.length === 0 ? 0 : Math.min(pictureIndex ?? versions.length - 1, versions.length - 1);
+  const selected = versions[selectedIndex] ?? null;
+  const shownUrl = selected?.imageUrl ?? variant?.imageUrl ?? null;
+  const shownPrompts = selected?.prompts ?? variant?.imagePrompts ?? [];
+  const noteCount = Array.from(note).length;
+  const noteProblem = note.trim() ? pictureNoteProblem(note) : "";
 
   function chooseVariant(index: number) {
     setVariantIndex(index);
     setTabIndex(0);
+    setPictureIndex(null);
     setCopied("");
     setCopyError("");
+  }
+
+  function choosePicture(index: number) {
+    setPictureIndex(index);
   }
 
   function chooseTab(index: number) {
@@ -123,6 +158,22 @@ export function DraftScreen({
     });
   }
 
+  function changePicture(mode: "notes" | "precise") {
+    if (!variant || !selected) return;
+    const problem = pictureNoteProblem(note);
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    setError("");
+    setPendingPiece(mode);
+    start(async () => {
+      const result = await editPictureAction(workspaceId, mode, variant.variant, selected.id, note, view.draftId);
+      setPendingPiece(null);
+      if (result?.error) setError(result.error);
+    });
+  }
+
   function redo(piece: "image" | "caption" | "both") {
     if (!variant) return;
     setError("");
@@ -136,21 +187,25 @@ export function DraftScreen({
 
   if (pending) {
     const title =
-      pendingPiece === "image"
-        ? REDO_IMAGE_TITLE
-        : pendingPiece === "caption"
-          ? REDO_CAPTION_TITLE
-          : pendingPiece === "both"
-            ? REDO_BOTH_TITLE
-            : GENERATING_TITLE;
+      pendingPiece === "notes" || pendingPiece === "precise"
+        ? EDIT_PICTURE_TITLE
+        : pendingPiece === "image"
+          ? REDO_IMAGE_TITLE
+          : pendingPiece === "caption"
+            ? REDO_CAPTION_TITLE
+            : pendingPiece === "both"
+              ? REDO_BOTH_TITLE
+              : GENERATING_TITLE;
     const hint =
-      pendingPiece === "image"
-        ? REDO_IMAGE_HINT
-        : pendingPiece === "caption"
-          ? REDO_CAPTION_HINT
-          : pendingPiece === "both"
-            ? REDO_BOTH_HINT
-            : GENERATING_HINT;
+      pendingPiece === "notes" || pendingPiece === "precise"
+        ? EDIT_PICTURE_HINT
+        : pendingPiece === "image"
+          ? REDO_IMAGE_HINT
+          : pendingPiece === "caption"
+            ? REDO_CAPTION_HINT
+            : pendingPiece === "both"
+              ? REDO_BOTH_HINT
+              : GENERATING_HINT;
     return (
       <main className="mx-auto flex w-full max-w-[720px] flex-col items-center gap-3 px-[max(1rem,3vw)] pt-16 pb-16 text-center">
         <h1>{title}</h1>
@@ -207,23 +262,108 @@ export function DraftScreen({
       ) : null}
       <div className="mt-4 grid items-start gap-6 min-[861px]:grid-cols-2">
         <div>
-          {variant?.imageUrl ? (
+          {shownUrl ? (
             <div
               className="overflow-hidden rounded-[14px] bg-panel"
-              style={{ aspectRatio: /^\d{1,2}:\d{1,2}$/.test(variant.ratio) ? variant.ratio.replace(":", " / ") : "1 / 1" }}
+              style={{ aspectRatio: /^\d{1,2}:\d{1,2}$/.test(variant?.ratio ?? "") ? (variant?.ratio ?? "1:1").replace(":", " / ") : "1 / 1" }}
             >
               {/* Signed link only. A public object URL is never rendered. */}
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={variant.imageUrl} alt={alt || "Generated picture"} className="h-full max-h-[620px] w-full object-contain" />
+              <img src={shownUrl} alt={alt || "Generated picture"} className="h-full max-h-[620px] w-full object-contain" />
             </div>
           ) : (
             <div className="grid min-h-40 place-items-center rounded-[14px] bg-panel p-6 text-center text-sm text-muted">
               {variant?.hasImage ? view.pictureNote || "The picture is saved. Reload to see it." : "The picture is not ready yet."}
             </div>
           )}
+          {versions.length > 1 ? (
+            <div className="mt-3">
+              <p className="text-sm font-semibold">{pictureVersionLabel(selectedIndex, versions.length)}</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  className={button}
+                  disabled={selectedIndex <= 0}
+                  onClick={() => choosePicture(selectedIndex - 1)}
+                >
+                  Back
+                </button>
+                <button
+                  type="button"
+                  className={button}
+                  disabled={selectedIndex >= versions.length - 1}
+                  onClick={() => choosePicture(selectedIndex + 1)}
+                >
+                  Forward
+                </button>
+              </div>
+              <div className="mt-3 flex gap-2 overflow-x-auto" role="group" aria-label="Picture versions">
+                {versions.map((item, index) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`w-24 shrink-0 rounded-[10px] border p-1 text-left ${
+                      index === selectedIndex ? "border-oak bg-leaf" : "border-line bg-bg"
+                    }`}
+                    aria-pressed={index === selectedIndex}
+                    onClick={() => choosePicture(index)}
+                  >
+                    {item.imageUrl ? (
+                      <>
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={item.imageUrl} alt="" className="aspect-square w-full rounded-[8px] object-cover" />
+                      </>
+                    ) : (
+                      <span className="grid aspect-square place-items-center text-xs text-muted">Picture</span>
+                    )}
+                    <span className="mt-1 block text-xs font-semibold">
+                      {index === selectedIndex ? "Using this version" : "Use this version"}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+          {selected?.retryNote ? (
+            <p role="status" className="mt-3 text-sm text-ink">
+              {selected.retryNote}
+            </p>
+          ) : null}
           {variant ? <p className="mt-2 text-sm text-muted">Picture shape {variant.ratio}</p> : null}
-          {variant ? (
-            <SavedPrompt title={PICTURE_PROMPT_SENT} prompts={variant.imagePrompts} missing={variant.hasImage} />
+          {variant ? <SavedPrompt title={PICTURE_PROMPT_SENT} prompts={shownPrompts} missing={variant.hasImage} /> : null}
+          {variant?.hasImage ? (
+            <div className="mt-4">
+              <label className="text-sm font-semibold" htmlFor="picture-note">
+                Change with my notes
+              </label>
+              <textarea
+                id="picture-note"
+                value={note}
+                maxLength={PICTURE_NOTE_MAX}
+                onChange={(event) => setNote(event.target.value)}
+                placeholder="make the jar blue"
+                className="mt-1 min-h-20 w-full rounded-[10px] border border-line bg-bg px-3 py-[11px] text-base text-ink"
+              />
+              <p className={`mt-1 text-sm ${noteProblem ? "text-danger" : "text-muted"}`}>
+                {noteCount.toLocaleString()} / {PICTURE_NOTE_MAX.toLocaleString()} characters
+              </p>
+              {selected?.switchNote ? <p className="mt-2 text-sm text-ink">{selected.switchNote}</p> : null}
+              <div className="mt-3 flex flex-wrap gap-2">
+                {view.notesEditLabel ? (
+                  <button type="button" className={button} disabled={!note.trim()} onClick={() => changePicture("notes")}>
+                    {view.notesEditLabel}
+                  </button>
+                ) : null}
+                {view.preciseEditLabel ? (
+                  <button type="button" className={button} disabled={!note.trim()} onClick={() => changePicture("precise")}>
+                    {view.preciseEditLabel}
+                  </button>
+                ) : null}
+              </div>
+              {!view.notesEditLabel || !view.preciseEditLabel ? (
+                <p className="mt-2 text-sm text-muted">{COST_UNAVAILABLE_MESSAGE}</p>
+              ) : null}
+            </div>
           ) : null}
           {variant?.hasImage && view.imageRedoLabel ? (
             <button type="button" className={`${button} mt-3`} onClick={() => redo("image")}>
@@ -233,8 +373,8 @@ export function DraftScreen({
           {variant?.hasImage && !view.imageRedoLabel ? (
             <p className="mt-3 text-sm text-muted">{COST_UNAVAILABLE_MESSAGE}</p>
           ) : null}
-          {variant?.imageUrl ? (
-            <a href={variant.imageUrl} target="_blank" rel="noreferrer" className={`${button} mt-3`}>
+          {shownUrl ? (
+            <a href={shownUrl} target="_blank" rel="noreferrer" className={`${button} mt-3`}>
               {OPEN_PICTURE}
             </a>
           ) : null}

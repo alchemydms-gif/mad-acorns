@@ -81,8 +81,9 @@ async function TestEditsGate() {
           <h1>Test picture editing</h1>
           <p className="mt-2 max-w-3xl text-muted">
             Upload one picture, or pick one from History, and write a short note. One button runs that edit once on
-            each picture model. The monthly cap is checked before every call. The results stay on this page. They are
-            not posted, and they are not added to History.
+            each editor: FLUX and GPT Image. MAI is not an editor, so it is not on this page. A refusal stays on that
+            model. Nothing is tried again on another model. The monthly cap is checked before every call. The results
+            stay on this page. They are not posted, and they are not added to History.
           </p>
         </div>
         {prices.error ? (

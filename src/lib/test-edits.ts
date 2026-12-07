@@ -143,16 +143,24 @@ export function quoteLine(quote: EditQuote): string {
 
 function tileFrom(result: GenerateResult, durationMs: number): TestEditTile {
   const imageSrc = (result.images ?? []).find((src) => src.startsWith("data:image/") || /^https?:\/\//i.test(src)) ?? "";
+  const calledModelId = result.modelId;
   const switched = result.editSwitched === true && Boolean(result.editSwitchedFromModelId);
+  const fellBack = Boolean(result.fallbackFromModelId) && result.fallbackFromModelId !== calledModelId;
   return {
-    modelId: result.modelId,
-    label: editModelLabel(result.modelId),
-    switched,
-    switchNote: switched && result.editSwitchedFromModelId ? editSwitchNote(result.modelId, result.editSwitchedFromModelId) : "",
+    modelId: calledModelId,
+    label: editModelLabel(calledModelId),
+    switched: switched || fellBack,
+    switchNote:
+      switched && result.editSwitchedFromModelId
+        ? editSwitchNote(calledModelId, result.editSwitchedFromModelId)
+        : fellBack && result.fallbackFromModelId
+          ? editSwitchNote(calledModelId, result.fallbackFromModelId)
+          : "",
     costLabel: formatUsdExact(result.costUsd),
     durationLabel: durationLabel(durationMs),
     imageSrc,
     error: imageSrc ? "" : result.reply || "The model did not return a picture.",
+    refused: !imageSrc,
   };
 }
 
@@ -166,6 +174,7 @@ function errorTile(modelId: string, message: string, durationMs: number): TestEd
     durationLabel: durationLabel(durationMs),
     imageSrc: "",
     error: message,
+    refused: true,
   };
 }
 
@@ -196,6 +205,7 @@ export async function runTestEdits(input: {
         qualityTier: choice.qualityTier,
         prompt,
         images: [input.image],
+        retryImageFallback: false,
       });
       tiles.push(tileFrom(result, Date.now() - started));
     } catch (error) {

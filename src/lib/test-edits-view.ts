@@ -9,6 +9,7 @@ export const EDIT_PICTURE_MAX_BYTES = 4 * 1024 * 1024;
 export const TEST_EDITS_DENIED = "Only the app admin can run this test.";
 
 export type TestEditTile = {
+  // The model that actually ran. A refusal names the model that was called.
   modelId: string;
   label: string;
   switched: boolean;
@@ -17,6 +18,7 @@ export type TestEditTile = {
   durationLabel: string;
   imageSrc: string;
   error: string;
+  refused: boolean;
 };
 
 export type TestEditSource = {
@@ -52,24 +54,20 @@ export function editFixtureEnabled(nodeEnv: string | undefined, flag: string | u
   return flag === "1" && nodeEnv !== "production";
 }
 
-const FIXTURE_PNG = {
+const FIXTURE_PNG: Record<string, string> = {
   "openai/gpt-image-2.6-sunburst":
     "iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAIAAADYYG7QAAAAQklEQVR4nO3OQQ0AIAwAsUlCBsIRhguOR5MK6Jy9vjL5QEhISKgeCAkJCdUDISEhoXogJCQkVA+EhISE6oGQkNBjF8k+HKb7Z8VwAAAAAElFTkSuQmCC",
-  "microsoft/mai-image-2.7":
-    "iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAIAAADYYG7QAAAAQklEQVR4nO3OQQ0AIAwAsSlCCoJQjwuOR5MK6KyzvzL5QEhISKgeCAkJCdUDISEhoXogJCQkVA+EhISE6oGQkNBjF276pnldtfccAAAAAElFTkSuQmCC",
   "black-forest-labs/flux-3-1-image":
     "iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAIAAADYYG7QAAAAQklEQVR4nO3OQQ0AIAwAsUlCEAKRiQuOR5MK6Kx9vjL5QEhISKgeCAkJCdUDISEhoXogJCQkVA+EhISE6oGQkNBjF2Na1Jc3eM6vAAAAAElFTkSuQmCC",
-} as const;
+};
 
 const FIXTURE_COST: Record<string, number> = {
   "openai/gpt-image-2.6-sunburst": 0.0412,
-  "microsoft/mai-image-2.7": 0.0349,
   "black-forest-labs/flux-3-1-image": 0.0075,
 };
 
 const FIXTURE_MS: Record<string, number> = {
   "openai/gpt-image-2.6-sunburst": 2400,
-  "microsoft/mai-image-2.7": 3100,
   "black-forest-labs/flux-3-1-image": 1800,
 };
 
@@ -81,8 +79,9 @@ export function fixtureTiles(): TestEditTile[] {
     switchNote: "",
     costLabel: formatUsdExact(FIXTURE_COST[modelId] ?? 0),
     durationLabel: durationLabel(FIXTURE_MS[modelId] ?? 0),
-    imageSrc: `data:image/png;base64,${FIXTURE_PNG[modelId]}`,
+    imageSrc: `data:image/png;base64,${FIXTURE_PNG[modelId] ?? ""}`,
     error: "",
+    refused: false,
   }));
 }
 

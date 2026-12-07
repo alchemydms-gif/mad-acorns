@@ -24,10 +24,10 @@ test("a family member cannot open test picture editing", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Not allowed" })).toBeVisible();
   await expect(page.getByText("This page is only for the app admin.")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Test picture editing" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Run the three edits" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Run the two edits" })).toHaveCount(0);
 });
 
-test("the app admin sees three mocked edits side by side", async ({ page }) => {
+test("the app admin sees the two editors side by side", async ({ page }) => {
   test.setTimeout(120_000);
   const stamp = Date.now();
   const email = `playwright-edit-admin-${stamp}@example.com`;
@@ -37,7 +37,8 @@ test("the app admin sees three mocked edits side by side", async ({ page }) => {
   await page.getByRole("link", { name: "Test edits" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Test picture editing" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Test edits" })).toHaveAttribute("aria-current", "page");
-  await expect(page.getByText(/All three together, up to/)).toBeVisible();
+  await expect(page.getByText(/Both editors, up to/)).toBeVisible();
+  await expect(page.getByText("MAI is not an editor.")).toBeVisible();
   await expect(page.getByText("No pictures in History yet. Upload one above.")).toBeVisible();
 
   await page.getByLabel("Upload a picture").setInputFiles({
@@ -46,22 +47,23 @@ test("the app admin sees three mocked edits side by side", async ({ page }) => {
     buffer: png,
   });
   await page.getByLabel("Note").fill("make the jar blue");
-  await page.getByRole("button", { name: "Run the three edits" }).click();
+  await page.getByRole("button", { name: "Run the two edits" }).click();
 
   const results = page.getByRole("region", { name: "Edit results" });
   await expect(results).toBeVisible();
   await expect(results.getByRole("img", { name: "Original picture" })).toBeVisible();
-  for (const name of ["GPT Image 2.6 Sunburst", "MAI-Image 2.7", "FLUX 3.1 Image"]) {
+  for (const name of ["FLUX 3.1 Image", "GPT Image 2.6 Sunburst"]) {
     const picture = results.getByRole("img", { name: `Edit by ${name}` });
     await expect(picture).toBeVisible();
     await expect(picture).toHaveAttribute("src", /^data:image\/png;base64,/);
     await expect(results.getByText(name)).toBeVisible();
   }
+  await expect(results.getByText("MAI-Image 2.7")).toHaveCount(0);
   await expect(results.getByText("$0.0412")).toBeVisible();
-  await expect(results.getByText("$0.0349")).toBeVisible();
   await expect(results.getByText("$0.0075")).toBeVisible();
+  await expect(results.getByText("$0.0349")).toHaveCount(0);
   await expect(results.getByText("2.4 seconds")).toBeVisible();
-  await expect(results.getByText("Same model. No switch.")).toHaveCount(3);
+  await expect(results.getByText("Same model. No switch.")).toHaveCount(0);
   await expect(page.getByText("They are not posted, and they are not added to History.")).toBeVisible();
 
   mkdirSync("test-results", { recursive: true });

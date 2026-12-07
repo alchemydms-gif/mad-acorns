@@ -424,7 +424,7 @@ async function imageFileFromUrl(src: string, fetchImpl: typeof fetch): Promise<I
   return fileOf(bytes, contentType);
 }
 
-async function imageFileFromSrc(src: string, fetchImpl: typeof fetch): Promise<ImageFile | null> {
+export async function imageFileFromSrc(src: string, fetchImpl: typeof fetch): Promise<ImageFile | null> {
   if (src.startsWith("data:")) return imageFileFromDataUrl(src);
   if (src.startsWith("https://")) return imageFileFromUrl(src, fetchImpl);
   return null;

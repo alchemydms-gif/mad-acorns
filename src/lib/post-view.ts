@@ -54,6 +54,10 @@ export const REDO_IMAGE_HINT = "The captions stay as they are.";
 export const REDO_CAPTION_HINT = "The picture and the other captions stay as they are.";
 export const REDO_BOTH_HINT = "The caption is written first. The picture follows the first caption.";
 export const CAPTION_PICTURE_DRIFT = "This caption was rewritten, so the picture may no longer match it.";
+export const PICTURE_NOTE_MAX = 300;
+export const EDIT_PICTURE_TITLE = "Changing the picture…";
+export const EDIT_PICTURE_HINT = "The caption stays as it is.";
+export const PICTURE_NOTE_EMPTY = "Write a short note first.";
 
 const VERSION_LETTERS = "ABCDE";
 
@@ -72,6 +76,38 @@ export function piecePrompts(calls: readonly { prompt: string }[]): PiecePrompt[
     prompt: call.prompt,
   }));
 }
+
+export function pictureNoteProblem(note: string): string {
+  const text = note.trim();
+  if (!text) return PICTURE_NOTE_EMPTY;
+  if (Array.from(text).length > PICTURE_NOTE_MAX) return `Notes are limited to ${PICTURE_NOTE_MAX} characters.`;
+  return "";
+}
+
+export function notesEditLabel(usd: number | null): string | null {
+  if (!priced(usd)) return null;
+  return `Change with my notes · up to ${formatUpTo(usd)}`;
+}
+
+export function preciseEditLabel(usd: number | null): string | null {
+  if (!priced(usd)) return null;
+  return `Precise edit · up to ${formatUpTo(usd)}`;
+}
+
+export function pictureVersionLabel(index: number, count: number): string {
+  const shown = index + 1;
+  const total = count > 0 ? count : 1;
+  return `Version ${shown} of ${total}`;
+}
+
+export type PictureVersionView = {
+  id: string;
+  imageUrl: string | null;
+  modelId: string;
+  prompts: PiecePrompt[];
+  switchNote: string;
+  retryNote: string;
+};
 
 export type DraftCaptionView = {
   handleId: string;
@@ -94,6 +130,7 @@ export type DraftVariantView = {
   // The one picture's shape, the same frame for every handle on this version.
   ratio: string;
   imagePrompts: PiecePrompt[];
+  pictures: PictureVersionView[];
   captions: DraftCaptionView[];
   // True after a caption redo that is newer than the picture on this version.
   captionAhead: boolean;
@@ -108,6 +145,8 @@ export type DraftView = {
   pictureNote: string;
   captionRedoLabel: string | null;
   imageRedoLabel: string | null;
+  notesEditLabel: string | null;
+  preciseEditLabel: string | null;
   redoBothLabel: string;
   variants: DraftVariantView[];
 };

@@ -7,14 +7,15 @@
 // This module calls makePost for the model work. It does not call OpenRouter itself.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { SpendCapError } from "@/lib/ai/gateway";
-import type { GenerateRequest, GenerateResult } from "@/lib/ai/gateway";
+import { CostCeilingError, GatewayError, SpendCapError } from "@/lib/ai/gateway";
+import type { GenerateImageInput, GenerateRequest, GenerateResult } from "@/lib/ai/gateway";
+import { DEFAULT_IMAGE_EDITOR, editorDifferenceNote, fluxRetryNote } from "@/lib/ai/image-edit";
 import { getModel } from "@/lib/ai/models";
 import { CAPTION_COST_ROW, IMAGE_COST_ROW } from "@/lib/brief-edit";
 import { IMAGE_PROMPT_ROW } from "@/lib/image-prompt";
 import { briefErrorMessage, loadShapeScreen } from "@/lib/brief-shape";
 import { parseCreativeBrief, type CreativeBrief } from "@/lib/brief-schema";
-import { POST_CAP_MESSAGE } from "@/lib/brief-view";
+import { COST_UNAVAILABLE_MESSAGE, POST_CAP_MESSAGE } from "@/lib/brief-view";
 import { captionNorm, pictureAspectRatio } from "@/lib/platform-norms";
 import { openPostInput } from "@/lib/post-inputs";
 import {
@@ -31,15 +32,27 @@ import {
 } from "@/lib/make-post";
 import { DRAFT_IMAGE_BUCKET, DRAFT_URL_SECONDS, isDraftImageUrl } from "@/lib/draft-image";
 import { callsPayload, parseCalls, type HistoryCall } from "@/lib/piece-calls";
+import {
+  ORIGINAL_PICTURE_ID,
+  ceilingMicros,
+  imageFileFromEdit,
+  resolvePicturePath,
+  runPictureEdit,
+  type PictureEditMode,
+} from "@/lib/picture-edit";
 import { pictureTakePrompts, type PictureTakes } from "@/lib/picture-take";
 import { readPictureTier, type PictureTier } from "@/lib/picture-tier";
+import { imageFromBytes } from "@/lib/test-edits";
 import {
   captionIsAhead,
   draftProgress,
   DRAFT_NOT_FOUND_MESSAGE,
   NO_BRIEF_MESSAGE,
+  PICTURE_FORMAT_MESSAGE,
   PICTURE_LINK_MESSAGE,
+  notesEditLabel,
   piecePrompts,
+  preciseEditLabel,
   POST_CAP_OFF_MESSAGE,
   POST_LOAD_MESSAGE,
   POST_MIGRATION_MESSAGE,
@@ -582,6 +595,7 @@ async function viewFrom(
   const takes = await takeRows(supabase, located, draftIds);
   const pictures = await pictureRows(supabase, located, draftIds);
   const ceilings = await loadRedoCeilings(supabase);
+  const editPrices = await loadPictureEditPrices(supabase);
   const variants: DraftVariantView[] = [];
   let pictureNote = "";
   for (const row of rows) {
@@ -607,6 +621,7 @@ async function viewFrom(
     );
     const imageUrl = await signedImage(supabase, imagePath);
     if (imagePath && !imageUrl) pictureNote = PICTURE_LINK_MESSAGE;
+    const pictureVersions = await versionViews(supabase, row, ownPictures);
     variants.push({
       draftId: row.id,
       variant: row.variant,
@@ -616,6 +631,7 @@ async function viewFrom(
       imageUrl,
       ratio: pictureAspectRatio(located.brief),
       imagePrompts: imagePath ? piecePrompts(shownPicture?.calls ?? row.calls) : [],
+      pictures: pictureVersions,
       captionAhead:
         Boolean(imagePath) &&
         captionIsAhead(
@@ -644,6 +660,8 @@ async function viewFrom(
     pictureNote,
     captionRedoLabel: redoControlLabel("caption", ceilings.captionUsd),
     imageRedoLabel: redoControlLabel("image", pictureRedoUsd(ceilings.imageUsd, ceilings.rewriteUsd)),
+    notesEditLabel: notesEditLabel(editPrices.notesUsd),
+    preciseEditLabel: preciseEditLabel(editPrices.preciseUsd),
     redoBothLabel: redoBothLabel(ceilings.captionUsd, ceilings.imageUsd, ceilings.rewriteUsd ?? 0),
     variants,
   };
@@ -733,6 +751,264 @@ function captionFields(row: CaptionRow & { id?: string; created_at?: string }): 
     calls: row.calls,
     pictureMatch: row.pictureMatch,
   };
+}
+
+function modelOf(calls: readonly HistoryCall[]): string {
+  for (let index = calls.length - 1; index >= 0; index -= 1) {
+    const call = calls[index];
+    if (call?.modelId && !call.refused) return call.modelId;
+  }
+  return "";
+}
+
+async function versionViews(
+  supabase: SupabaseClient,
+  row: DraftRow,
+  pictures: readonly PictureRow[],
+): Promise<DraftVariantView["pictures"]> {
+  const later = pictures
+    .filter((picture) => picture.post_draft_id === row.id)
+    .sort((left, right) => left.created_at.localeCompare(right.created_at) || left.id.localeCompare(right.id));
+  const sources = [
+    ...(row.image_path ? [{ id: ORIGINAL_PICTURE_ID, path: row.image_path, calls: row.calls }] : []),
+    ...later.map((picture) => ({ id: picture.id, path: picture.image_path, calls: picture.calls })),
+  ];
+  const views: DraftVariantView["pictures"] = [];
+  for (const source of sources) {
+    const modelId = modelOf(source.calls);
+    views.push({
+      id: source.id,
+      imageUrl: await signedImage(supabase, source.path),
+      modelId,
+      prompts: piecePrompts(source.calls),
+      switchNote: editorDifferenceNote(DEFAULT_IMAGE_EDITOR.modelId, modelId),
+      retryNote: fluxRetryNote(source.calls),
+    });
+  }
+  return views;
+}
+
+function moneyMicros(value: unknown): number | null {
+  if (typeof value === "string" && value.trim()) value = Number(value.trim());
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return null;
+  return Math.round(value * 1_000_000);
+}
+
+export async function loadPictureEditPrices(
+  supabase: SupabaseClient,
+): Promise<{ notesUsd: number | null; preciseUsd: number | null; notesMicros: number; preciseMicros: number }> {
+  try {
+    const flux = await getModel(supabase, "image", DEFAULT_IMAGE_EDITOR.qualityTier);
+    const gpt = await getModel(supabase, "image", "best");
+    const fluxMicros = ceilingMicros(flux.maxCostUsd, flux.modelId);
+    const gptMicros = ceilingMicros(gpt.maxCostUsd, gpt.modelId);
+    if (fluxMicros <= 0 || gptMicros <= 0) {
+      return { notesUsd: null, preciseUsd: null, notesMicros: 0, preciseMicros: 0 };
+    }
+    return {
+      notesMicros: fluxMicros + gptMicros,
+      preciseMicros: gptMicros,
+      notesUsd: (fluxMicros + gptMicros) / 1_000_000,
+      preciseUsd: gptMicros / 1_000_000,
+    };
+  } catch {
+    return { notesUsd: null, preciseUsd: null, notesMicros: 0, preciseMicros: 0 };
+  }
+}
+
+async function assertEditBudget(supabase: SupabaseClient, workspaceId: string, neededMicros: number): Promise<void> {
+  const spend = await supabase
+    .from("workspace_monthly_spend")
+    .select("monthly_spend_cap_usd, spend_usd")
+    .eq("workspace_id", workspaceId)
+    .maybeSingle();
+  if (spend.error || !spend.data) throw new PostDraftError("Couldn't check this month's budget. Try again.");
+  const cap = moneyMicros(spend.data.monthly_spend_cap_usd);
+  const spent = moneyMicros(spend.data.spend_usd);
+  if (cap === null || spent === null) throw new PostDraftError("Couldn't check this month's budget. Try again.");
+  const remaining = cap - spent;
+  if (cap === 0 || remaining < neededMicros) {
+    throw new SpendCapError(
+      cap === 0
+        ? "This workspace's monthly cap is $0, so generation is turned off."
+        : `This call could cost up to $${(neededMicros / 1_000_000).toFixed(3)} and $${(Math.max(remaining, 0) / 1_000_000).toFixed(3)} is left this month.`,
+    );
+  }
+}
+
+function pictureEditFailure(error: unknown): string {
+  if (error instanceof SpendCapError || error instanceof PostDraftError) return makeErrorMessage(error);
+  if (error instanceof CostCeilingError || error instanceof GatewayError) return error.message;
+  if (error instanceof Error && error.message.trim()) return error.message;
+  return "The picture didn't come back. Try again in a moment.";
+}
+
+const PICTURE_CLOSED = "Couldn't open that picture. Refresh this page.";
+
+async function loadEditImage(
+  supabase: SupabaseClient,
+  workspaceId: string,
+  draftId: string,
+  originalPath: string | null,
+  pictureId: string,
+): Promise<{ image: GenerateImageInput } | { error: string }> {
+  const listed = await supabase
+    .from("post_draft_pictures")
+    .select("id, image_path, created_at")
+    .eq("workspace_id", workspaceId)
+    .eq("post_draft_id", draftId);
+  if (listed.error) throw saveError(listed.error);
+  const pictures = (Array.isArray(listed.data) ? listed.data : []).flatMap((item) => {
+    const id = asUuid(item.id);
+    const path = typeof item.image_path === "string" ? item.image_path : "";
+    if (!id || !path) return [];
+    return [{ id, path, createdAt: typeof item.created_at === "string" ? item.created_at : "" }];
+  });
+  const path = resolvePicturePath(originalPath, pictures, pictureId);
+  if (!path) return { error: REDO_MISSING_MESSAGE };
+  const downloaded = await supabase.storage.from(DRAFT_IMAGE_BUCKET).download(path);
+  if (downloaded.error || !downloaded.data) return { error: PICTURE_CLOSED };
+  const bytes = new Uint8Array(await downloaded.data.arrayBuffer());
+  return imageFromBytes(bytes, "");
+}
+
+export async function applyPictureEdit(
+  supabase: SupabaseClient,
+  input: {
+    located: Located;
+    draftId: string;
+    image: GenerateImageInput;
+    note: string;
+    mode: PictureEditMode;
+    userId: string;
+    noticeDraftId?: string;
+    generateImpl?: GenerateFn;
+    fetchImpl?: typeof fetch;
+  },
+): Promise<{ error: string | null; saved: boolean }> {
+  const prices = await loadPictureEditPrices(supabase);
+  // Notes may also retry on GPT Image. That second ceiling is checked inside
+  // the retry, after FLUX returns. The first check is only the call about to run.
+  const needed = input.mode === "notes" ? prices.notesMicros - prices.preciseMicros : prices.preciseMicros;
+  if (needed <= 0) return { error: COST_UNAVAILABLE_MESSAGE, saved: false };
+  try {
+    await assertEditBudget(supabase, input.located.workspaceId, needed);
+  } catch (error) {
+    return { error: pictureEditFailure(error), saved: false };
+  }
+  const run = await runPictureEdit({
+    workspaceId: input.located.workspaceId,
+    userId: input.userId,
+    note: input.note,
+    ratio: pictureAspectRatio(input.located.brief),
+    image: input.image,
+    mode: input.mode,
+    generateImpl: input.generateImpl,
+  });
+  if (!run.ok) return { error: pictureEditFailure(run.error), saved: false };
+  const file = await imageFileFromEdit(run.imageSrc, input.fetchImpl ?? fetch);
+  if (!file) return { error: PICTURE_FORMAT_MESSAGE, saved: false };
+  try {
+    await saveRedoImage(supabase, input.located, input.draftId, {
+      variant: 1,
+      ...file,
+      calls: run.calls,
+    });
+  } catch (error) {
+    return { error: pictureEditFailure(error), saved: false };
+  }
+  await writeNotice(supabase, input.located, run.warning, input.noticeDraftId);
+  return { error: run.warning || null, saved: true };
+}
+
+async function editOnDraft(
+  supabase: SupabaseClient,
+  input: {
+    located: Located;
+    draftId: string;
+    originalPath: string | null;
+    pictureId: string;
+    note: string;
+    mode: PictureEditMode;
+    userId: string;
+    noticeDraftId?: string;
+    generateImpl?: GenerateFn;
+  },
+): Promise<{ error: string | null; saved: boolean }> {
+  if (!input.originalPath && input.pictureId === ORIGINAL_PICTURE_ID) return { error: REDO_MISSING_MESSAGE, saved: false };
+  let loaded: { image: GenerateImageInput } | { error: string };
+  try {
+    loaded = await loadEditImage(supabase, input.located.workspaceId, input.draftId, input.originalPath, input.pictureId);
+  } catch (error) {
+    return { error: pictureEditFailure(error), saved: false };
+  }
+  if ("error" in loaded) return { error: loaded.error, saved: false };
+  return applyPictureEdit(supabase, { ...input, image: loaded.image });
+}
+
+export async function editDraftById(
+  supabase: SupabaseClient,
+  input: {
+    workspaceId: string;
+    userId: string;
+    draftId: string;
+    pictureId: string;
+    note: string;
+    mode: PictureEditMode;
+    generateImpl?: GenerateFn;
+  },
+): Promise<{ error: string | null; saved: boolean }> {
+  let pinned: PinnedDraft | null;
+  try {
+    pinned = await readPinnedDraft(supabase, input.workspaceId, input.draftId);
+  } catch (error) {
+    if (missingDraftStore(error)) throw new PostDraftError(POST_MIGRATION_MESSAGE);
+    throw error;
+  }
+  if (!pinned) return { error: DRAFT_NOT_FOUND_MESSAGE, saved: false };
+  return editOnDraft(supabase, {
+    located: pinned.located,
+    draftId: pinned.row.id,
+    originalPath: pinned.row.image_path,
+    pictureId: input.pictureId,
+    note: input.note,
+    mode: input.mode,
+    userId: input.userId,
+    noticeDraftId: pinned.row.id,
+    generateImpl: input.generateImpl,
+  });
+}
+
+export async function editCurrentPicture(
+  supabase: SupabaseClient,
+  input: {
+    workspaceId: string;
+    userId: string;
+    variant: number;
+    pictureId: string;
+    note: string;
+    mode: PictureEditMode;
+    generateImpl?: GenerateFn;
+  },
+): Promise<{ error: string | null; saved: boolean }> {
+  const located = await locate(supabase, input.workspaceId);
+  if (!located) throw new PostDraftError(NO_BRIEF_MESSAGE);
+  if (!Number.isInteger(input.variant) || input.variant < 1 || input.variant > 5) {
+    return { error: REDO_MISSING_MESSAGE, saved: false };
+  }
+  const rows = await draftRows(supabase, located);
+  const row = rows.find((item) => item.variant === input.variant);
+  if (!row) return { error: REDO_MISSING_MESSAGE, saved: false };
+  return editOnDraft(supabase, {
+    located,
+    draftId: row.id,
+    originalPath: row.image_path,
+    pictureId: input.pictureId,
+    note: input.note,
+    mode: input.mode,
+    userId: input.userId,
+    generateImpl: input.generateImpl,
+  });
 }
 
 export async function loadRedoCeilings(
