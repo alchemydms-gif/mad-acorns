@@ -19,8 +19,15 @@ test("a family member cannot open test picture editing", async ({ page }) => {
   invite(email, ["--workspace", `Playwright edit member ${stamp}`]);
   await signIn(page, email);
 
+  await expect(page.getByRole("heading", { name: "What's on your mind?" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Test edits" })).toHaveCount(0);
-  await page.goto("/settings/test-edits");
+  try {
+    await page.goto("/settings/test-edits");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    if (!message.includes("ERR_ABORTED")) throw error;
+    await page.goto("/settings/test-edits");
+  }
   await expect(page.getByRole("heading", { name: "Not allowed" })).toBeVisible();
   await expect(page.getByText("This page is only for the app admin.")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Test picture editing" })).toHaveCount(0);
@@ -91,6 +98,7 @@ async function signIn(page: Page, email: string) {
   await page.getByRole("button", { name: "Email me a sign-in link" }).click();
   await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
   await page.goto(await magicLink(email, requestedAt));
+  await expect(page.getByRole("heading", { name: "What's on your mind?" })).toBeVisible();
 }
 
 async function magicLink(email: string, requestedAt: number) {
