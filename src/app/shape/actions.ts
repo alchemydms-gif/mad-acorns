@@ -5,6 +5,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { createClient as createServiceClient, type SupabaseClient } from "@supabase/supabase-js";
 import { GatewayError, SpendCapError } from "@/lib/ai/gateway";
+import { IMAGE_PROMPT_MAX } from "@/lib/brief-schema";
 import type { GenerateRequest, GenerateResult } from "@/lib/ai/gateway";
 import { applyShapeIntent, briefErrorMessage, saveBriefEdit } from "@/lib/brief-shape";
 import { SAVE_MESSAGE, type ShapeActionResult } from "@/lib/brief-view";
@@ -66,11 +67,26 @@ function fixtureFailure(mode: FixtureMode) {
   return mode === "bad";
 }
 
+function carriedDirection(prompt: string): string {
+  const mark = "Picture direction already chosen: ";
+  const start = prompt.lastIndexOf(mark);
+  if (start < 0) return "";
+  return prompt.slice(start + mark.length).split("\n")[0]?.trim() ?? "";
+}
+
+function cannedBrief(prompt: string): string {
+  const direction = carriedDirection(prompt);
+  if (!direction) return CANNED;
+  const parsed = JSON.parse(CANNED) as { imagePrompt?: string };
+  const imagePrompt = Array.from(`${parsed.imagePrompt ?? ""} ${direction}`).slice(0, IMAGE_PROMPT_MAX).join("");
+  return JSON.stringify({ ...parsed, imagePrompt });
+}
+
 function fixtureGenerate(mode: FixtureMode) {
   if (mode === "off") return undefined;
-  return async () => {
+  return async (request: GenerateRequest) => {
     const bad = fixtureFailure(mode);
-    return { ...fixtureReply(), reply: bad ? "nope" : CANNED };
+    return { ...fixtureReply(), reply: bad ? "nope" : cannedBrief(request.prompt) };
   };
 }
 
@@ -186,11 +202,23 @@ function postFixtureGenerate(
   };
 }
 
+function pictureDirectionFrom(prompt: string): string {
+  const mark = "\nPicture direction: ";
+  const start = prompt.lastIndexOf(mark);
+  if (start < 0) return "";
+  const line = prompt.slice(start + mark.length).split("\n")[0]?.trim() ?? "";
+  if (!line || line === "(not set)") return "";
+  return line;
+}
+
 function fixtureImageRewrite(mode: FixtureMode) {
   if (mode === "off") return undefined;
-  return async () => {
+  return async (request: GenerateRequest) => {
     const bad = fixtureFailure(mode);
-    return { ...fixtureReply(), reply: bad ? "nope" : JSON.stringify({ imagePrompt: IMAGE_FIXTURE }) };
+    const direction = pictureDirectionFrom(request.prompt);
+    const combined = direction ? `${IMAGE_FIXTURE} ${direction}` : IMAGE_FIXTURE;
+    const imagePrompt = Array.from(combined).slice(0, IMAGE_PROMPT_MAX).join("");
+    return { ...fixtureReply(), reply: bad ? "nope" : JSON.stringify({ imagePrompt }) };
   };
 }
 

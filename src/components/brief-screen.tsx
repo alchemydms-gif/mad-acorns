@@ -17,6 +17,7 @@ import {
   GOALS,
   LOOKS,
   PICTURE_ASPECT_RATIOS,
+  PICTURE_DIRECTION_MAX,
   POST_TYPES,
   type CreativeBrief,
   type ShapeAnswers,
@@ -63,6 +64,7 @@ type Draft = {
   angle: string;
   keyMessage: string;
   visualConcept: string;
+  pictureDirection: string;
   imageAspectRatio: string;
 };
 
@@ -182,7 +184,9 @@ function Editor({
   const [angle, setAngle] = useState(brief.angle);
   const [keyMessage, setKeyMessage] = useState(brief.keyMessage);
   const [visualConcept, setVisualConcept] = useState(brief.visualConcept);
+  const [pictureDirection, setPictureDirection] = useState(brief.pictureDirection ?? "");
   const [imageAspectRatio, setImageAspectRatio] = useState(brief.imageAspectRatio ?? "");
+  const directionCount = Array.from(pictureDirection.replace(/\s+/g, " ").trim()).length;
   const defaults = new Set(handles.filter((handle) => handleIds.includes(handle.id)).flatMap((handle) => handle.defaultTones));
   const customTones = tones.filter((tone) => !(DEFAULT_TONES as readonly string[]).includes(tone));
   const leftUsd = Math.max(capUsd - spendUsd, 0);
@@ -213,6 +217,7 @@ function Editor({
       angle,
       keyMessage,
       visualConcept,
+      pictureDirection,
       imageAspectRatio,
       ...patch,
     };
@@ -233,6 +238,7 @@ function Editor({
       line(next.angle) !== brief.angle ||
       line(next.keyMessage) !== brief.keyMessage ||
       line(next.visualConcept) !== brief.visualConcept ||
+      line(next.pictureDirection) !== (brief.pictureDirection ?? "") ||
       next.imageAspectRatio !== (brief.imageAspectRatio ?? "")
     );
   }
@@ -250,6 +256,7 @@ function Editor({
     setAngle(brief.angle);
     setKeyMessage(brief.keyMessage);
     setVisualConcept(brief.visualConcept);
+    setPictureDirection(brief.pictureDirection ?? "");
     setImageAspectRatio(brief.imageAspectRatio ?? "");
   }
 
@@ -272,6 +279,7 @@ function Editor({
         angle: next.angle,
         keyMessage: next.keyMessage,
         visualConcept: next.visualConcept,
+        pictureDirection: next.pictureDirection,
         imageAspectRatio: next.imageAspectRatio,
       }),
     );
@@ -433,6 +441,21 @@ function Editor({
             onBlur={() => commit(draft())}
             className={control}
           />
+        </Field>
+        <Field label="Picture direction" htmlFor="b-direction">
+          <textarea
+            id="b-direction"
+            value={pictureDirection}
+            rows={3}
+            disabled={pending}
+            placeholder="close-up, warm evening light, no people, leave the top third empty"
+            onChange={(event) => setPictureDirection(event.target.value)}
+            onBlur={() => commit(draft())}
+            className={control}
+          />
+          <p className={`mt-1 text-sm ${directionCount > PICTURE_DIRECTION_MAX ? "text-danger" : "text-muted"}`}>
+            {directionCount} / {PICTURE_DIRECTION_MAX}. Optional. Your words win over the model&apos;s own choices.
+          </p>
         </Field>
         <Field label="Tone">
           <div className="flex flex-wrap gap-2" role="group" aria-label="Tone">
@@ -637,7 +660,7 @@ function Editor({
         <section className="mt-4">
           <h2 className="text-sm font-semibold">Image prompt</h2>
           <p className="mt-1 text-sm text-muted">
-            Read-only. Changing the visual concept, the look, the key message, or the post type rewrites it.
+            Read-only. Changing the picture direction, the visual concept, the look, the key message, or the post type rewrites it.
           </p>
           {imagePrompt ? (
             <pre role="region" aria-label="Image prompt" className="mt-3 overflow-x-auto rounded-[10px] bg-panel p-3 text-[13px] whitespace-pre-wrap">

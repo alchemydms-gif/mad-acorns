@@ -26,6 +26,7 @@ import {
 } from "@/lib/brief-edit";
 import {
   BriefSchemaError,
+  PICTURE_DIRECTION_MAX,
   answersForSave,
   briefHandleFromProfile,
   displayLearnedStyle,
@@ -143,7 +144,12 @@ export function briefErrorMessage(error: unknown, fallback = SAVE_MESSAGE): stri
   return fallback;
 }
 
-export function buildBriefRequest(facts: BriefFacts, answers: ShapeAnswers, retry: boolean): GenerateRequest {
+export function buildBriefRequest(
+  facts: BriefFacts,
+  answers: ShapeAnswers,
+  retry: boolean,
+  pictureDirection = "",
+): GenerateRequest {
   const handles = facts.handles.length
     ? facts.handles
         .map((handle) => {
@@ -166,6 +172,13 @@ export function buildBriefRequest(facts: BriefFacts, answers: ShapeAnswers, retr
     `Call to action already chosen: ${answers.callToAction || "(not chosen)"}`,
     `Timing already chosen: ${answers.timing || "(not chosen)"}`,
   ].join("\n");
+  const direction = Array.from(pictureDirection.replace(/\s+/g, " ").trim()).slice(0, PICTURE_DIRECTION_MAX).join("");
+  const directionLines = direction
+    ? [
+        `Picture direction already chosen: ${direction}`,
+        "That direction is the owner's own words. It wins over your own choices for the picture. Follow it in imagePrompt. Do not mention aspect ratio.",
+      ]
+    : [];
   const body = [
     "Fill the creative brief for one social post. Return JSON only, no markdown.",
     '{"tones":[],"postType":"","look":"","goal":"","takeaway":"","mustInclude":"","callToAction":"","timing":"","angle":"","keyMessage":"","visualConcept":"","imagePrompt":""}',
@@ -179,6 +192,7 @@ export function buildBriefRequest(facts: BriefFacts, answers: ShapeAnswers, retr
     "keyMessage: the one sentence the post must land, required.",
     "visualConcept: one sentence describing the picture, required.",
     "imagePrompt: the picture prompt, required. Cover subject, setting, composition, lighting, and style. On-image text stays under six words, or say there are none. Do not mention aspect ratio.",
+    ...directionLines,
     "Do not use a handle's words to avoid. Do not invent a handle.",
     `Idea: ${facts.idea.title}. Hook: ${facts.idea.hook}. Why: ${facts.idea.why}. Source: ${facts.idea.source}. Remix: ${facts.idea.remix || "none"}.`,
     `Note: ${facts.inspiration.note.trim() || "(none)"}`,
@@ -199,11 +213,13 @@ export function buildBriefRequest(facts: BriefFacts, answers: ShapeAnswers, retr
 export async function fillBrief(input: {
   facts: BriefFacts;
   answers: ShapeAnswers;
+  pictureDirection?: string;
   generateImpl?: GenerateFn;
 }): Promise<CreativeBrief> {
+  const pictureDirection = input.pictureDirection ?? "";
   const call = input.generateImpl ?? generate;
   const once = async (retry: boolean) => {
-    const result = await call(buildBriefRequest(input.facts, input.answers, retry));
+    const result = await call(buildBriefRequest(input.facts, input.answers, retry, pictureDirection));
     try {
       return parseModelBrief(result.reply);
     } catch (error) {
@@ -212,7 +228,7 @@ export async function fillBrief(input: {
     }
   };
   const written = (model: Awaited<ReturnType<typeof once>>) => {
-    const brief = mergeBrief({ ...input.facts, model, answers: input.answers });
+    const brief = mergeBrief({ ...input.facts, model, answers: input.answers, pictureDirection });
     return { ...brief, imagePrompt: composeImagePrompt(brief.imagePrompt, pictureAspectRatio(brief)) };
   };
   try {
@@ -427,7 +443,15 @@ async function compileStored(
   const working = await readWorking(supabase, workspaceId, open.id);
   if (!working) throw new BriefFlowError(NO_IDEA_MESSAGE);
   const facts = await factsFor(supabase, workspaceId, userId, working, working.answers);
-  const brief = await fillBrief({ facts, answers: working.answers, generateImpl });
+  // Change the brief writes a new version. A picture direction already stored
+  // on the latest version is carried into this call and onto the new brief.
+  const previous = await latestBrief(supabase, working);
+  const brief = await fillBrief({
+    facts,
+    answers: working.answers,
+    pictureDirection: previous?.pictureDirection ?? "",
+    generateImpl,
+  });
   const { data: latest, error: latestError } = await supabase
     .from("post_brief_versions")
     .select("version")

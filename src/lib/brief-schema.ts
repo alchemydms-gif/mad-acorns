@@ -58,11 +58,13 @@ export const CTA_MAX = 80;
 export const VARIATIONS_MIN = 1;
 export const VARIATIONS_MAX = 5;
 // Angle is one or two sentences. Key message and visual concept are one sentence each.
+// Picture direction is the owner's own words for the picture. Empty on older briefs.
 // The picture prompt is the model's text. The stored copy also has one aspect-ratio line.
 // imageAspectRatio is empty when the brief uses the first handle's shape for the post type.
 export const ANGLE_MAX = 400;
 export const KEY_MESSAGE_MAX = 220;
 export const VISUAL_CONCEPT_MAX = 280;
+export const PICTURE_DIRECTION_MAX = 500;
 export const IMAGE_PROMPT_MAX = 1200;
 export const IMAGE_PROMPT_STORED_MAX = 1800;
 
@@ -136,6 +138,8 @@ export type CreativeBrief = {
   angle: string;
   keyMessage: string;
   visualConcept: string;
+  // The owner's own words for the picture. Empty when they have not written any.
+  pictureDirection: string;
   imagePrompt: string;
   // Empty means "use the first selected handle's shape for this post type".
   imageAspectRatio: string;
@@ -451,6 +455,8 @@ export function mergeBrief(input: {
   handles: readonly BriefHandle[];
   answers: ShapeAnswers;
   model: ModelBrief;
+  // Carried from an earlier brief version. The model does not write this.
+  pictureDirection?: string;
 }): CreativeBrief {
   const answers = input.answers;
   const model = input.model;
@@ -479,6 +485,7 @@ export function mergeBrief(input: {
     angle: model.angle,
     keyMessage: model.keyMessage,
     visualConcept: model.visualConcept,
+    pictureDirection: oneLine(input.pictureDirection ?? "", PICTURE_DIRECTION_MAX),
     imagePrompt: model.imagePrompt,
     imageAspectRatio: "",
     ownPhoto: answers.ownPhoto ? { fileName: answers.ownPhoto.fileName, path: answers.ownPhoto.path } : null,
@@ -569,6 +576,7 @@ export function parseCreativeBrief(value: unknown): CreativeBrief | null {
     angle: briefText(row.angle, ANGLE_MAX),
     keyMessage: briefText(row.keyMessage, KEY_MESSAGE_MAX),
     visualConcept: briefText(row.visualConcept, VISUAL_CONCEPT_MAX),
+    pictureDirection: briefText(row.pictureDirection, PICTURE_DIRECTION_MAX),
     imagePrompt: briefText(row.imagePrompt, IMAGE_PROMPT_STORED_MAX),
     imageAspectRatio: storedImageAspect(row.imageAspectRatio),
     ownPhoto: briefPhoto(row.ownPhoto),

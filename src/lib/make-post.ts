@@ -139,6 +139,10 @@ export function buildImageRequest(input: {
   pictureTier?: PictureTier;
 }): GenerateRequest {
   const ratio = pictureAspectRatio(input.brief);
+  // The stored picture prompt already includes the owner's picture direction
+  // when they set one. Make and redo send that prompt. They do not call the
+  // text model again to fold the direction in. composeImagePrompt still adds
+  // exactly one aspect-ratio line.
   return {
     workspaceId: input.workspaceId,
     userId: input.userId,
@@ -540,6 +544,10 @@ export async function redoImagePiece(input: {
   fetchImpl?: typeof fetch;
   onImage: (image: MadeImage) => Promise<void>;
 }): Promise<MakeResult> {
+  // Redo picture sends the stored prompt, which already includes the owner's
+  // picture direction. No extra text call. A later "different take" redo must
+  // keep honoring brief.pictureDirection: any new prompt it writes still
+  // follows that direction, and the one aspect-ratio line stays the only shape line.
   const call = input.generateImpl ?? ((request: GenerateRequest) => generate(request));
   const request = buildImageRequest({
     brief: input.brief,

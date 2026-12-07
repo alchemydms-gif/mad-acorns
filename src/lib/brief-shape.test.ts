@@ -92,12 +92,43 @@ test("the brief uses the top text tier and the handle's learned style", () => {
   expect(request.prompt).toContain("Post type already chosen: Single image");
   expect(request.prompt).toContain("visualConcept");
   expect(request.prompt).toContain("imagePrompt");
+  expect(request.prompt).not.toContain("Picture direction already chosen");
   expect(request.prompt).toContain("kitchen.png");
   expect(request.prompt.length).toBeLessThanOrEqual(6000);
   expect(request.prompt).not.toContain("iVBORw0KGgo");
   const retry = buildBriefRequest(facts, emptyAnswers(), true);
   expect(retry.prompt.startsWith("Your previous reply was not valid JSON")).toBe(true);
   expect(retry.qualityTier).toBe("best");
+});
+
+test("a carried picture direction is sent with the brief call and kept on the brief", async () => {
+  const direction = "close-up, warm evening light, no people, leave the top third empty";
+  const request = buildBriefRequest(facts, emptyAnswers(), false, `  ${direction}  `);
+  expect(request.assetType).toBe("text");
+  expect(request.qualityTier).toBe("best");
+  expect(request.prompt).toContain(`Picture direction already chosen: ${direction}`);
+  expect(request.prompt).toContain("wins over your own choices");
+  expect(request.prompt).toContain("Do not mention aspect ratio.");
+  expect(request.prompt.length).toBeLessThanOrEqual(6000);
+
+  const brief = await fillBrief({
+    facts,
+    answers: emptyAnswers(),
+    pictureDirection: `  ${direction}  `,
+    generateImpl: async (sent) => {
+      expect(sent.prompt).toContain(direction);
+      expect(sent.qualityTier).toBe("best");
+      return reply({
+        ...valid,
+        imagePrompt: `A close-up jar in warm evening light, no people, the top third empty. ${direction}`,
+      });
+    },
+  });
+  expect(brief.pictureDirection).toBe(direction);
+  expect(brief.imagePrompt).toContain(direction);
+  expect(brief.imagePrompt.match(/Aspect ratio:/g)).toHaveLength(1);
+  expect(brief.imagePrompt.endsWith("Aspect ratio: 4:5")).toBe(true);
+  expect(brief.angle).toBe(valid.angle);
 });
 
 test("a bad brief is tried once, then a friendly error, and a cap is not tried again", async () => {

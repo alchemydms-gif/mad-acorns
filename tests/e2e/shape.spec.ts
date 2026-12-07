@@ -244,6 +244,23 @@ test("the brief can be edited into a new version, and a bad edit is kept off the
   await expect(page.getByLabel("Visual concept")).toHaveValue("A labeled jar in a sunny kitchen.");
   await expect(page.getByRole("region", { name: "Image prompt" })).toContainText("labeled jar of hot sauce");
 
+  const direction = "close-up, warm evening light, no people, leave the top third empty";
+  const directionBox = page.getByLabel("Picture direction");
+  await expect(directionBox).toHaveValue("");
+  await expect(page.getByText("0 / 500")).toBeVisible();
+  await directionBox.fill(direction);
+  await expect(page.getByText(`${direction.length} / 500`)).toBeVisible();
+  await directionBox.blur();
+  await expect(page.getByRole("region", { name: "Image prompt" })).toContainText(direction);
+  await expect(page.getByRole("status").filter({ hasText: "Saved." })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Image prompt" })).toContainText("Aspect ratio: 4:5");
+  await expect(page.getByRole("region", { name: "Image prompt" })).toContainText("labeled jar of hot sauce");
+  await page.reload();
+  await expect(page.getByLabel("Picture direction")).toHaveValue(direction);
+  await expect(page.getByRole("region", { name: "Image prompt" })).toContainText(direction);
+  await expect(page.getByRole("region", { name: "Image prompt" })).toContainText("Aspect ratio: 4:5");
+  await page.screenshot({ path: `${artifacts}/brief-picture-direction.png`, fullPage: true });
+
   const key = page.getByLabel("Key message");
   await key.fill("Bring a jar to the neighbor.");
   await key.blur();
