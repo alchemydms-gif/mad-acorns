@@ -1,5 +1,8 @@
 import { execFileSync } from "node:child_process";
+import { mkdirSync } from "node:fs";
 import { expect, test } from "@playwright/test";
+
+const artifacts = "/opt/cursor/artifacts";
 
 const png = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
@@ -12,7 +15,8 @@ test("a signed-out visit to Handles returns to sign in", async ({ page }) => {
 });
 
 test("add, edit, delete, a duplicate handle, and screenshot checks", async ({ page }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(120_000);
+  mkdirSync(artifacts, { recursive: true });
   const stamp = Date.now();
   const email = `playwright-handles-${stamp}@example.com`;
   invite(email, ["--workspace", `Playwright handles ${stamp}`]);
@@ -118,6 +122,78 @@ test("add, edit, delete, a duplicate handle, and screenshot checks", async ({ pa
     .toBeGreaterThan(0);
   await page.getByRole("button", { name: "Remove screenshot 1" }).click();
   await expect(shot).toHaveCount(0);
+
+  await expect(page.getByRole("heading", { name: "Logos" })).toBeVisible();
+  await expect(page.getByText("No logos yet.")).toBeVisible();
+  await expect(page.getByText("Logo or profile picture")).toHaveCount(0);
+  const addLogo = page.getByRole("form", { name: "Add a logo" });
+  await addLogo.getByRole("button", { name: "Add logo" }).click();
+  await expect(page.getByText("Type a name for this logo first.")).toBeVisible();
+  await addLogo.getByLabel("Logo name").fill("Notes");
+  await addLogo.getByLabel("PNG or SVG file").setInputFiles({
+    name: "notes.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("not a picture"),
+  });
+  await addLogo.getByRole("button", { name: "Add logo" }).click();
+  await expect(page.getByText("Use a PNG or an SVG.")).toBeVisible();
+
+  await addLogo.getByLabel("Logo name").fill("Garden mark");
+  await addLogo.getByLabel("PNG or SVG file").setInputFiles({
+    name: "garden.png",
+    mimeType: "image/png",
+    buffer: png,
+  });
+  await addLogo.getByRole("button", { name: "Add logo" }).click();
+  const logo = page.getByRole("img", { name: "Garden mark" });
+  await expect(logo).toBeVisible();
+  await expect(logo).toHaveAttribute("src", /\/object\/sign\/workspace-logos\/.*\/main\.png/);
+  await expect(logo).not.toHaveAttribute("src", /\/object\/public\//);
+  await expect(logo).not.toHaveAttribute("src", /\.svg/);
+  await expect.poll(async () => logo.evaluate((node: HTMLImageElement) => node.naturalWidth)).toBeGreaterThan(0);
+
+  const usual = page.getByRole("form", { name: "Usual logo" });
+  await usual.getByLabel("Logo", { exact: true }).selectOption("Garden mark");
+  await usual.getByLabel("Corner").selectOption("Top left");
+  await usual.getByLabel("Size").fill("18");
+  await usual.getByLabel("Gap from the edge").fill("5");
+  await usual.getByRole("button", { name: "Save logo choice" }).click();
+  await expect(usual.getByRole("status")).toHaveText("Saved.");
+  await page.reload();
+  await expect(page.getByRole("form", { name: "Usual logo" }).getByLabel("Logo", { exact: true })).toHaveValue(/.+/);
+  await expect(page.getByRole("form", { name: "Usual logo" }).getByLabel("Corner")).toHaveValue("top-left");
+  await expect(page.getByRole("form", { name: "Usual logo" }).getByLabel("Size")).toHaveValue("18");
+  await expect(page.getByRole("form", { name: "Usual logo" }).getByLabel("Gap from the edge")).toHaveValue("5");
+
+  const svg = Buffer.from(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="20" height="20" fill="#2f6b4f"/><script>MADACORNS_SCRIPT_SENTINEL</script></svg>`,
+  );
+  await page.getByLabel("Logo name").fill("Script mark");
+  await page.getByLabel("PNG or SVG file").setInputFiles({
+    name: "mark.svg",
+    mimeType: "image/svg+xml",
+    buffer: svg,
+  });
+  await page.getByRole("button", { name: "Add logo" }).click();
+  const scriptLogo = page.getByRole("img", { name: "Script mark" });
+  await expect(scriptLogo).toBeVisible();
+  await expect(scriptLogo).toHaveAttribute("src", /\/main\.png/);
+  await expect(scriptLogo).not.toHaveAttribute("src", /\.svg/);
+  await expect.poll(async () => scriptLogo.evaluate((node: HTMLImageElement) => node.naturalWidth)).toBeGreaterThan(0);
+  await expect(page.getByText("MADACORNS_SCRIPT_SENTINEL")).toHaveCount(0);
+
+  await page.getByRole("heading", { name: "Logos" }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `${artifacts}/logos-handles.png`, fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: `${artifacts}/logos-handles-mobile.png`, fullPage: true });
+  await page.setViewportSize({ width: 1280, height: 800 });
+
+  await page.getByRole("button", { name: "Remove Garden mark" }).click();
+  const logoDialog = page.getByRole("dialog", { name: "Remove Garden mark?" });
+  await expect(logoDialog).toContainText("usual logo for @acorn.edited");
+  await logoDialog.getByRole("button", { name: "Remove logo" }).click();
+  await expect(page.getByRole("img", { name: "Garden mark" })).toHaveCount(0);
+  await expect(page.getByRole("form", { name: "Usual logo" }).getByLabel("Logo", { exact: true })).toHaveValue("");
 
   await page.getByRole("button", { name: "Remove", exact: true }).click();
   const dialog = page.getByRole("dialog");

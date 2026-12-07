@@ -12,6 +12,7 @@ import {
   renameHandleAction,
   saveProfileAction,
 } from "@/app/handles/actions";
+import { HandleLogoForm, LogosSection, type LogoPreview } from "@/components/logos-panel";
 import {
   EMPTY_LEARNED_STYLE,
   avoidWordProblem,
@@ -183,12 +184,14 @@ function HandleDetail({
   handle,
   screenshots,
   screenshotError,
+  logos,
 }: {
   workspaceId: string;
   workspaceName: string;
   handle: Handle;
   screenshots: readonly ScreenshotCard[];
   screenshotError: string;
+  logos: readonly LogoPreview[];
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [editing, setEditing] = useState(false);
@@ -555,6 +558,8 @@ function HandleDetail({
         </div>
       </form>
 
+      <HandleLogoForm workspaceId={workspaceId} handle={handle} logos={logos} />
+
       <dialog
         ref={dialogRef}
         aria-labelledby="remove-handle-title"
@@ -590,6 +595,8 @@ export function HandlesScreen({
   screenshots,
   screenshotError,
   removeFailed,
+  logos,
+  logoError,
 }: {
   workspaceName: string;
   workspaceId: string;
@@ -598,6 +605,8 @@ export function HandlesScreen({
   screenshots: readonly ScreenshotCard[];
   screenshotError: string;
   removeFailed: boolean;
+  logos: readonly LogoPreview[];
+  logoError: string;
 }) {
   const selected = handles.find((handle) => handle.id === selectedId) ?? null;
   return (
@@ -649,6 +658,7 @@ export function HandlesScreen({
             handle={selected}
             screenshots={screenshots}
             screenshotError={screenshotError}
+            logos={logos}
           />
         ) : (
           <div className="rounded-[14px] border border-line bg-bg p-5">
@@ -659,6 +669,7 @@ export function HandlesScreen({
           </div>
         )}
       </div>
+      <LogosSection workspaceId={workspaceId} workspaceName={workspaceName} logos={logos} logoError={logoError} />
     </main>
   );
 }
