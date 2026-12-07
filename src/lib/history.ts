@@ -31,7 +31,10 @@ function errorText(error: unknown): string {
 
 function missingStore(error: unknown): boolean {
   const text = errorText(error);
-  return /could not find the 'calls' column/i.test(text) || (/does not exist|schema cache/i.test(text) && /post_draft/i.test(text));
+  return (
+    /could not find the '(calls|alt_text|alt_stale)' column/i.test(text) ||
+    (/does not exist|schema cache/i.test(text) && /post_draft/i.test(text))
+  );
 }
 
 function asUuid(value: unknown): string {
@@ -100,7 +103,7 @@ export async function loadHistory(supabase: SupabaseClient, workspaceId: string)
       .in("post_draft_id", draftIds),
     supabase
       .from("post_draft_pictures")
-      .select("id, post_draft_id, workspace_id, image_path, created_at, calls")
+      .select("id, post_draft_id, workspace_id, image_path, created_at, calls, alt_text")
       .eq("workspace_id", workspaceId)
       .in("post_draft_id", draftIds),
     supabase
@@ -140,6 +143,7 @@ export async function loadHistory(supabase: SupabaseClient, workspaceId: string)
         path,
         url: await signedUrl(supabase, path),
         calls: parseCalls(picture.calls),
+        altText: typeof picture.alt_text === "string" ? picture.alt_text : "",
       });
     }
     const ownCaptions: HistoryPieceInput[] = [];

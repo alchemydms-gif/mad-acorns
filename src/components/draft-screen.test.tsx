@@ -19,6 +19,7 @@ const view: DraftView = {
   notesEditLabel: "Change with my notes · up to $0.179",
   preciseEditLabel: "Precise edit · up to $0.166",
   redoBothLabel: "Redo both · up to $0.33",
+  altRewriteLabel: "Rewrite alt text · up to $0.001",
   variants: [
     {
       draftId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
@@ -37,6 +38,8 @@ const view: DraftView = {
           prompts: [{ label: "Prompt sent", prompt: "EXACT PICTURE PROMPT" }],
           switchNote: "This edit will use FLUX. This picture was made with GPT Image.",
           versionNote: "",
+          altText: "",
+          altStale: false,
         },
       ],
       captionAhead: false,
@@ -171,6 +174,8 @@ test("earlier picture versions stay selectable", () => {
                 prompts: [{ label: "Prompt sent", prompt: "EDITED PROMPT make the jar blue" }],
                 switchNote: "This edit will use FLUX. This picture was made with GPT Image.",
                 versionNote: "FLUX declined this edit, so GPT Image made it.",
+                altText: "A blue glass jar of hot sauce on a wooden table.",
+                altStale: true,
               },
             ],
           },
@@ -189,6 +194,10 @@ test("earlier picture versions stay selectable", () => {
   expect(html).toContain("This edit will use FLUX. This picture was made with GPT Image.");
   expect(html).not.toContain("Edited with FLUX. The original was made with");
   expect(html).toContain("EDITED PROMPT make the jar blue");
+  expect(html).toContain("A blue glass jar of hot sauce on a wooden table.");
+  expect(html).toContain("Alt text may be out of date.");
+  expect(html).toContain("Rewrite alt text · up to $0.001");
+  expect(html).not.toContain("A jar of red sauce on a wooden table.");
 });
 
 test("a redo control stays hidden until that row's ceiling is known", () => {

@@ -9,6 +9,7 @@ import {
   applyDraftRedo,
   applyPictureEdit,
   draftImagePath,
+  loadPictureEditPrices,
   draftRedoImagePath,
   isDraftImageUrl,
   loadRedoCeilings,
@@ -318,15 +319,15 @@ test("the redo price is the ceiling of the selected row", async () => {
   expect(best.rewriteUsd).toBeCloseTo(0.00114, 6);
   expect(standard.imageUsd).toBeCloseTo(0.07, 6);
   expect(standard.rewriteUsd).toBeCloseTo(0.00114, 6);
-  expect(redoControlLabel("image", pictureRedoUsd(best.imageUsd, best.rewriteUsd))).toBe("Redo image · up to $0.151");
+  expect(redoControlLabel("image", pictureRedoUsd(best.imageUsd, best.rewriteUsd))).toBe("Redo image · up to $0.152");
   expect(redoControlLabel("image", pictureRedoUsd(standard.imageUsd, standard.rewriteUsd))).toBe(
-    "Redo image · up to $0.071",
+    "Redo image · up to $0.072",
   );
   expect(redoControlLabel("image", null)).toBeNull();
   expect(redoBothLabel(best.captionUsd, best.imageUsd)).toBe("Redo both · up to $0.33");
   expect(redoBothLabel(standard.captionUsd, standard.imageUsd)).toBe("Redo both · up to $0.25");
-  expect(redoBothLabel(best.captionUsd, best.imageUsd, best.rewriteUsd ?? 0)).toBe("Redo both · up to $0.334");
-  expect(redoBothLabel(standard.captionUsd, standard.imageUsd, standard.rewriteUsd ?? 0)).toBe("Redo both · up to $0.254");
+  expect(redoBothLabel(best.captionUsd, best.imageUsd, best.rewriteUsd ?? 0)).toBe("Redo both · up to $0.335");
+  expect(redoBothLabel(standard.captionUsd, standard.imageUsd, standard.rewriteUsd ?? 0)).toBe("Redo both · up to $0.255");
   expect(redoBothLabel(null, best.imageUsd)).toBe("Redo both");
   expect(captionIsAhead("", "")).toBe(false);
   expect(captionIsAhead("2026-12-07T01:00:00.000Z", "")).toBe(true);
@@ -353,11 +354,23 @@ test("redo picture keeps every caption, and redo caption keeps the picture and t
     pictureTier: "standard",
     generateImpl: async (request) => {
       sent.push(request);
+      if (request.assetType === "text" && request.images && request.images.length > 0) {
+        return resultOf("A glass jar of red sauce on a stone ledge.");
+      }
       return resultOf("Image ready.", [PNG]);
     },
   });
   expect(redone).toEqual({ error: null, saved: true });
-  expect(sent.map((request) => `${request.assetType}/${request.qualityTier}`)).toEqual(["text/draft", "image/standard"]);
+  expect(sent.map((request) => `${request.assetType}/${request.qualityTier}`)).toEqual([
+    "text/draft",
+    "image/standard",
+    "text/draft",
+  ]);
+  expect(sent[2]?.images).toHaveLength(1);
+  expect(sent[2]?.prompt).not.toContain(PNG);
+  expect(sent[2]?.prompt).toContain("Look at the attached picture");
+  expect(picture.writes[0]?.row.alt_text).toBe("A glass jar of red sauce on a stone ledge.");
+  expect(picture.writes[0]?.row.alt_stale).toBe(false);
   expect(sent[1]?.prompt).toContain("use a noticeably different composition than before");
   expect(sent[1]?.prompt.match(/Aspect ratio:/g)).toHaveLength(1);
   expect(picture.writes.map((write) => write.table)).toEqual(["post_draft_pictures", "post_drafts"]);
@@ -490,7 +503,7 @@ test("redo picture follows the caption on the draft, and redo both writes the ca
     },
   });
   expect(aligned).toEqual({ error: null, saved: true });
-  expect(sent.map((request) => request.qualityTier)).toEqual(["draft", "best"]);
+  expect(sent.map((request) => request.qualityTier)).toEqual(["draft", "best", "draft"]);
   const picturePrompt = sent[1]?.prompt ?? "";
   expect(picturePrompt).toContain("FOCUS");
   expect(picturePrompt).toContain("a glass jar of hot sauce");
@@ -515,6 +528,9 @@ test("redo picture follows the caption on the draft, and redo both writes the ca
     pictureTier: "best",
     generateImpl: async (request) => {
       order.push(request.assetType);
+      if (request.assetType === "text" && request.images && request.images.length > 0) {
+        return resultOf("A jar of hot sauce seen from the side.");
+      }
       if (request.assetType === "image") {
         expect(request.prompt).toContain("Forge");
         expect(request.prompt).toContain("a jar of hot sauce");
@@ -536,7 +552,7 @@ test("redo picture follows the caption on the draft, and redo both writes the ca
     },
   });
   expect(redone).toEqual({ error: null, saved: true });
-  expect(order).toEqual(["text", "text", "image"]);
+  expect(order).toEqual(["text", "text", "image", "text"]);
   expect(both.writes.map((write) => write.table)).toEqual([
     "post_draft_caption_takes",
     "post_draft_pictures",
@@ -545,6 +561,8 @@ test("redo picture follows the caption on the draft, and redo both writes the ca
   expect(both.writes[0]?.row.caption).toBe("A second take, still about the hot sauce.");
   expect(JSON.stringify(both.writes[0]?.row.calls)).toContain("Forge");
   expect(JSON.stringify(both.writes[1]?.row.calls)).toContain("Forge");
+  expect(both.writes[1]?.row.alt_text).toBe("A jar of hot sauce seen from the side.");
+  expect(both.writes[1]?.row.alt_stale).toBe(false);
   expect(located.brief.imagePrompt).toBe(stored);
 
   const second = memoryDraft();
@@ -562,6 +580,9 @@ test("redo picture follows the caption on the draft, and redo both writes the ca
     pictureTier: "standard",
     generateImpl: async (request) => {
       secondOrder.push(request);
+      if (request.assetType === "text" && request.images && request.images.length > 0) {
+        return resultOf("A jar of hot sauce seen from the side.");
+      }
       if (request.assetType === "image") return resultOf("Image ready.", [PNG]);
       return resultOf(
         JSON.stringify({
@@ -579,6 +600,7 @@ test("redo picture follows the caption on the draft, and redo both writes the ca
     "text/best",
     "text/draft",
     "image/standard",
+    "text/draft",
   ]);
   const laterPrompt = secondOrder.find((request) => request.assetType === "image")?.prompt ?? "";
   expect(laterPrompt).toContain("FOCUS");
@@ -587,6 +609,25 @@ test("redo picture follows the caption on the draft, and redo both writes the ca
   expect(laterPrompt).not.toContain("sneakers");
   expect(second.writes[0]?.row).toMatchObject({ handle_id: secondHandle, caption: "A new caption for the second handle." });
 });
+
+function editTextRow(): Record<string, unknown> {
+  return {
+    asset_type: "text",
+    quality_tier: "draft",
+    model_id: "anthropic/claude-haiku-5.5",
+    max_cost_usd: "0.001140",
+    max_output_tokens: 1024,
+    max_prompt_usd_per_million: "0.125000",
+    max_completion_usd_per_million: "0.625000",
+    max_image_usd: "0",
+    enabled: true,
+    request_api: "chat",
+    image_resolution: null,
+    image_quality: null,
+    image_aspect_ratio: null,
+    fallback_quality_tier: null,
+  };
+}
 
 function editCatalogRow(tier: "draft" | "best"): Record<string, unknown> {
   const flux = tier === "draft";
@@ -633,7 +674,7 @@ function editClient(spendUsd = "0", capUsd = "5") {
           },
           maybeSingle: async () => ({
             data:
-              [editCatalogRow("draft"), editCatalogRow("best")].find(
+              [editCatalogRow("draft"), editCatalogRow("best"), editTextRow()].find(
                 (row) => row.asset_type === filters.asset_type && row.quality_tier === filters.quality_tier,
               ) ?? null,
             error: null,
@@ -687,6 +728,14 @@ const editPhoto = {
   base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
 };
 
+test("edit button prices include the alt-text read and the budget check stays the picture call", async () => {
+  const prices = await loadPictureEditPrices(editClient().supabase);
+  expect(prices.notesMicros - prices.preciseMicros).toBe(12_968);
+  expect(prices.preciseMicros).toBe(166_000);
+  expect(prices.notesUsd).toBeCloseTo(0.180108, 6);
+  expect(prices.preciseUsd).toBeCloseTo(0.16714, 6);
+});
+
 test("a notes edit saves a new picture and a cap block calls nothing", async () => {
   const blocked = editClient("0", "0.010000");
   const blockedCalls: GenerateRequest[] = [];
@@ -716,8 +765,10 @@ test("a notes edit saves a new picture and a cap block calls nothing", async () 
     note: "make the jar blue",
     mode: "notes",
     userId,
+    previousAlt: "A jar of red sauce on a wooden table.",
     generateImpl: async (request) => {
       sent.push(request);
+      if (request.assetType === "text") return resultOf("A blue glass jar of hot sauce on a wooden table.");
       if (request.qualityTier === "draft") throw new GatewayError("FLUX declined this edit.", 422);
       return {
         ...resultOf("Image ready.", [PNG]),
@@ -726,7 +777,15 @@ test("a notes edit saves a new picture and a cap block calls nothing", async () 
     },
   });
   expect(edited.saved).toBe(true);
-  expect(sent.map((request) => request.qualityTier)).toEqual(["draft", "best"]);
+  expect(sent.map((request) => `${request.assetType}/${request.qualityTier}`)).toEqual([
+    "image/draft",
+    "image/best",
+    "text/draft",
+  ]);
+  expect(sent[2]?.images).toHaveLength(1);
+  expect(sent[2]?.prompt).not.toContain(editPhoto.base64);
+  expect(saved.writes[0]?.row.alt_text).toBe("A blue glass jar of hot sauce on a wooden table.");
+  expect(saved.writes[0]?.row.alt_stale).toBe(false);
   expect(sent[0]?.imageAspectRatio).toBe("4:5");
   expect(sent[0]?.prompt.match(/Aspect ratio:/g)).toHaveLength(1);
   expect(sent[0]?.prompt).toContain("make the jar blue");
@@ -752,12 +811,35 @@ test("a notes edit saves a new picture and a cap block calls nothing", async () 
     note: "keep the people where they are",
     mode: "precise",
     userId,
+    previousAlt: "A jar of red sauce on a wooden table.",
     generateImpl: async (request) => {
       preciseSent.push(request);
+      if (request.assetType === "text") return resultOf("A glass jar of hot sauce with the lid on, on a wooden table.");
       return { ...resultOf("Image ready.", [PNG]), modelId: "openai/gpt-image-2.6-sunburst" };
     },
   });
   expect(preciseEdit.saved).toBe(true);
-  expect(preciseSent.map((request) => request.qualityTier)).toEqual(["best"]);
+  expect(preciseSent.map((request) => `${request.assetType}/${request.qualityTier}`)).toEqual(["image/best", "text/draft"]);
   expect(precise.uploads).toHaveLength(1);
+  expect(precise.writes[0]?.row.alt_text).toBe("A glass jar of hot sauce with the lid on, on a wooden table.");
+
+  const failedAlt = editClient();
+  const failed = await applyPictureEdit(failedAlt.supabase, {
+    located: { workspaceId, briefId, postInputId, version: 1, brief: creativeBrief() },
+    draftId,
+    image: editPhoto,
+    note: "add a spoon",
+    mode: "precise",
+    userId,
+    previousAlt: "A jar of red sauce on a wooden table.",
+    generateImpl: async (request) => {
+      if (request.assetType === "text") throw new GatewayError("The alt text didn't come back.", 502);
+      return { ...resultOf("Image ready.", [PNG]), modelId: "openai/gpt-image-2.6-sunburst" };
+    },
+  });
+  expect(failed.saved).toBe(true);
+  expect(failedAlt.uploads).toHaveLength(1);
+  expect(failedAlt.writes[0]?.row.alt_text).toBe("A jar of red sauce on a wooden table.");
+  expect(failedAlt.writes[0]?.row.alt_stale).toBe(true);
+  expect(failedAlt.writes[0]?.row.image_path).toBe(failedAlt.uploads[0]);
 });

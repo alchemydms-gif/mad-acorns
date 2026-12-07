@@ -9,8 +9,9 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { CostCeilingError, GatewayError, SpendCapError } from "@/lib/ai/gateway";
 import type { GenerateImageInput, GenerateRequest, GenerateResult } from "@/lib/ai/gateway";
-import { DEFAULT_IMAGE_EDITOR, editorDifferenceNote, versionMakerNote } from "@/lib/ai/image-edit";
+import { DEFAULT_IMAGE_EDITOR, editorDifferenceNote, isPictureAltCall, versionMakerNote } from "@/lib/ai/image-edit";
 import { getModel } from "@/lib/ai/models";
+import { describePicture } from "@/lib/alt-text";
 import { CAPTION_COST_ROW, IMAGE_COST_ROW } from "@/lib/brief-edit";
 import { IMAGE_PROMPT_ROW } from "@/lib/image-prompt";
 import { briefErrorMessage, loadShapeScreen } from "@/lib/brief-shape";
@@ -44,12 +45,14 @@ import { pictureTakePrompts, type PictureTakes } from "@/lib/picture-take";
 import { readPictureTier, type PictureTier } from "@/lib/picture-tier";
 import { imageFromBytes } from "@/lib/test-edits";
 import {
+  ALT_RETRY_FAILED,
   captionIsAhead,
   draftProgress,
   DRAFT_NOT_FOUND_MESSAGE,
   NO_BRIEF_MESSAGE,
   PICTURE_FORMAT_MESSAGE,
   PICTURE_LINK_MESSAGE,
+  altRewriteLabel,
   notesEditLabel,
   piecePrompts,
   preciseEditLabel,
@@ -120,6 +123,8 @@ type PictureRow = {
   image_path: string;
   created_at: string;
   calls: HistoryCall[];
+  alt_text: string;
+  alt_stale: boolean;
 };
 
 type ShownCaption = {
@@ -147,7 +152,7 @@ function errorText(error: unknown): string {
 
 function missingDraftStore(error: unknown): boolean {
   const text = errorText(error);
-  if (/could not find the 'calls' column/i.test(text)) return true;
+  if (/could not find the '(calls|alt_text|alt_stale)' column/i.test(text)) return true;
   return /post_drafts|post_draft_captions|post_draft_caption_takes|post_draft_pictures|post-draft-images/i.test(text);
 }
 
@@ -330,7 +335,7 @@ async function pictureRows(supabase: SupabaseClient, located: Located, draftIds:
   if (draftIds.length === 0) return [];
   const listed = await supabase
     .from("post_draft_pictures")
-    .select("id, post_draft_id, image_path, created_at, calls")
+    .select("id, post_draft_id, image_path, created_at, calls, alt_text, alt_stale")
     .eq("workspace_id", located.workspaceId)
     .in("post_draft_id", draftIds);
   if (listed.error) throw saveError(listed.error);
@@ -346,6 +351,8 @@ async function pictureRows(supabase: SupabaseClient, located: Located, draftIds:
         image_path: item.image_path,
         created_at: typeof item.created_at === "string" ? item.created_at : "",
         calls: parseCalls(item.calls),
+        alt_text: typeof item.alt_text === "string" ? item.alt_text : "",
+        alt_stale: item.alt_stale === true,
       },
     ];
   });
@@ -663,6 +670,7 @@ async function viewFrom(
     notesEditLabel: notesEditLabel(editPrices.notesUsd),
     preciseEditLabel: preciseEditLabel(editPrices.preciseUsd),
     redoBothLabel: redoBothLabel(ceilings.captionUsd, ceilings.imageUsd, ceilings.rewriteUsd ?? 0),
+    altRewriteLabel: altRewriteLabel(ceilings.rewriteUsd),
     variants,
   };
 }
@@ -756,7 +764,7 @@ function captionFields(row: CaptionRow & { id?: string; created_at?: string }): 
 function modelOf(calls: readonly HistoryCall[]): string {
   for (let index = calls.length - 1; index >= 0; index -= 1) {
     const call = calls[index];
-    if (call?.modelId && !call.refused) return call.modelId;
+    if (call?.modelId && !call.refused && !isPictureAltCall(call)) return call.modelId;
   }
   return "";
 }
@@ -770,8 +778,16 @@ async function versionViews(
     .filter((picture) => picture.post_draft_id === row.id)
     .sort((left, right) => left.created_at.localeCompare(right.created_at) || left.id.localeCompare(right.id));
   const sources = [
-    ...(row.image_path ? [{ id: ORIGINAL_PICTURE_ID, path: row.image_path, calls: row.calls }] : []),
-    ...later.map((picture) => ({ id: picture.id, path: picture.image_path, calls: picture.calls })),
+    ...(row.image_path
+      ? [{ id: ORIGINAL_PICTURE_ID, path: row.image_path, calls: row.calls, altText: "", altStale: false }]
+      : []),
+    ...later.map((picture) => ({
+      id: picture.id,
+      path: picture.image_path,
+      calls: picture.calls,
+      altText: picture.alt_text,
+      altStale: picture.alt_stale,
+    })),
   ];
   const views: DraftVariantView["pictures"] = [];
   for (const source of sources) {
@@ -783,6 +799,8 @@ async function versionViews(
       prompts: piecePrompts(source.calls),
       switchNote: editorDifferenceNote(DEFAULT_IMAGE_EDITOR.modelId, modelId),
       versionNote: versionMakerNote(source.calls),
+      altText: source.altText,
+      altStale: source.altStale,
     });
   }
   return views;
@@ -805,11 +823,19 @@ export async function loadPictureEditPrices(
     if (fluxMicros <= 0 || gptMicros <= 0) {
       return { notesUsd: null, preciseUsd: null, notesMicros: 0, preciseMicros: 0 };
     }
+    // The button shows the alt-text read as well. The budget check below stays
+    // the picture call, so a failed read does not block the edit.
+    let altMicros = 0;
+    try {
+      altMicros = Math.round((await getModel(supabase, IMAGE_PROMPT_ROW.assetType, IMAGE_PROMPT_ROW.qualityTier)).maxCostUsd * 1_000_000);
+    } catch {
+      altMicros = 0;
+    }
     return {
       notesMicros: fluxMicros + gptMicros,
       preciseMicros: gptMicros,
-      notesUsd: (fluxMicros + gptMicros) / 1_000_000,
-      preciseUsd: gptMicros / 1_000_000,
+      notesUsd: (fluxMicros + gptMicros + altMicros) / 1_000_000,
+      preciseUsd: (gptMicros + altMicros) / 1_000_000,
     };
   } catch {
     return { notesUsd: null, preciseUsd: null, notesMicros: 0, preciseMicros: 0 };
@@ -872,6 +898,60 @@ async function loadEditImage(
   return imageFromBytes(bytes, "");
 }
 
+type SavedAlt = { text: string; stale: boolean };
+
+async function withPictureAlt(input: {
+  workspaceId: string;
+  userId: string;
+  bytes: Uint8Array;
+  contentType: string;
+  previousAlt: string;
+  hint: string;
+  calls: HistoryCall[];
+  generateImpl?: GenerateFn;
+}): Promise<{ calls: HistoryCall[]; alt: SavedAlt; warning: string }> {
+  const loaded = imageFromBytes(input.bytes, input.contentType);
+  if ("error" in loaded) {
+    return { calls: input.calls, alt: { text: input.previousAlt, stale: true }, warning: "" };
+  }
+  const described = await describePicture({
+    workspaceId: input.workspaceId,
+    userId: input.userId,
+    image: loaded.image,
+    previousAlt: input.previousAlt,
+    hint: input.hint,
+    generateImpl: input.generateImpl,
+  });
+  return {
+    calls: callsPayload([...input.calls, ...described.calls]),
+    alt: { text: described.altText, stale: described.stale },
+    warning: described.warning,
+  };
+}
+
+function newestPictureAlt(pictures: readonly PictureRow[]): string {
+  const latest = newerPiece(pictures.map((picture) => ({ ...picture, createdAt: picture.created_at })));
+  return latest?.alt_text.trim() ?? "";
+}
+
+function firstCaptionAlt(
+  brief: CreativeBrief,
+  originals: readonly CaptionRow[],
+  takes: readonly CaptionTakeRow[],
+  draftId: string,
+): string {
+  const firstId = brief.handles[0]?.id ?? "";
+  if (!firstId) return "";
+  const original = originals.find((caption) => caption.post_draft_id === draftId && caption.handle_id === firstId) ?? null;
+  const shown = shownCaption(
+    original ? captionFields(original) : null,
+    takes
+      .filter((take) => take.post_draft_id === draftId && take.handle_id === firstId)
+      .map((take) => captionFields(take)),
+  );
+  return shown?.altText.trim() ?? "";
+}
+
 export async function applyPictureEdit(
   supabase: SupabaseClient,
   input: {
@@ -881,6 +961,7 @@ export async function applyPictureEdit(
     note: string;
     mode: PictureEditMode;
     userId: string;
+    previousAlt?: string;
     noticeDraftId?: string;
     generateImpl?: GenerateFn;
     fetchImpl?: typeof fetch;
@@ -908,12 +989,28 @@ export async function applyPictureEdit(
   if (!run.ok) return { error: pictureEditFailure(run.error), saved: false };
   const file = await imageFileFromEdit(run.imageSrc, input.fetchImpl ?? fetch);
   if (!file) return { error: PICTURE_FORMAT_MESSAGE, saved: false };
+  const described = await withPictureAlt({
+    workspaceId: input.located.workspaceId,
+    userId: input.userId,
+    bytes: file.bytes,
+    contentType: file.contentType,
+    previousAlt: input.previousAlt ?? "",
+    hint: input.note,
+    calls: run.calls,
+    generateImpl: input.generateImpl,
+  });
   try {
-    await saveRedoImage(supabase, input.located, input.draftId, {
-      variant: 1,
-      ...file,
-      calls: run.calls,
-    });
+    await saveRedoImage(
+      supabase,
+      input.located,
+      input.draftId,
+      {
+        variant: 1,
+        ...file,
+        calls: described.calls,
+      },
+      described.alt,
+    );
   } catch (error) {
     return { error: pictureEditFailure(error), saved: false };
   }
@@ -943,7 +1040,17 @@ async function editOnDraft(
     return { error: pictureEditFailure(error), saved: false };
   }
   if ("error" in loaded) return { error: loaded.error, saved: false };
-  return applyPictureEdit(supabase, { ...input, image: loaded.image });
+  let previousAlt = "";
+  try {
+    const captions = await captionRows(supabase, input.located, [input.draftId]);
+    const takes = await takeRows(supabase, input.located, [input.draftId]);
+    const pictures = await pictureRows(supabase, input.located, [input.draftId]);
+    const chosen = input.pictureId === ORIGINAL_PICTURE_ID ? null : pictures.find((picture) => picture.id === input.pictureId);
+    previousAlt = chosen?.alt_text.trim() || firstCaptionAlt(input.located.brief, captions, takes, input.draftId);
+  } catch (error) {
+    return { error: pictureEditFailure(error), saved: false };
+  }
+  return applyPictureEdit(supabase, { ...input, image: loaded.image, previousAlt });
 }
 
 export async function editDraftById(
@@ -1099,7 +1206,13 @@ async function saveCaptionTake(supabase: SupabaseClient, located: Located, draft
   if (inserted.error || !Array.isArray(inserted.data) || inserted.data.length !== 1) throw saveError(inserted.error);
 }
 
-async function saveRedoImage(supabase: SupabaseClient, located: Located, draftId: string, image: MadeImage): Promise<void> {
+async function saveRedoImage(
+  supabase: SupabaseClient,
+  located: Located,
+  draftId: string,
+  image: MadeImage,
+  alt: SavedAlt,
+): Promise<void> {
   const pictureId = crypto.randomUUID();
   const path = draftRedoImagePath(located.workspaceId, draftId, pictureId, image.extension);
   const uploaded = await supabase.storage.from(DRAFT_IMAGE_BUCKET).upload(path, image.bytes, {
@@ -1116,6 +1229,8 @@ async function saveRedoImage(supabase: SupabaseClient, located: Located, draftId
       image_path: path,
       image_content_type: image.contentType,
       calls: callsPayload(image.calls),
+      alt_text: clipField(alt.text, 500),
+      alt_stale: alt.stale,
     })
     .select("id");
   if (inserted.error || !Array.isArray(inserted.data) || inserted.data.length !== 1) {
@@ -1135,6 +1250,7 @@ export async function applyDraftRedo(
     storedHandles: readonly string[];
     hasImage: boolean;
     priorMatch: PictureMatch | null;
+    previousAlt?: string;
     pictureTakes?: PictureTakes;
     noticeDraftId?: string;
     userId: string;
@@ -1143,6 +1259,20 @@ export async function applyDraftRedo(
   },
 ): Promise<{ error: string | null; saved: boolean }> {
   const located = input.located;
+  const saveDescribed = async (image: MadeImage) => {
+    const hint = [...image.calls].reverse().find((call) => call.prompt.trim())?.prompt ?? "";
+    const described = await withPictureAlt({
+      workspaceId: located.workspaceId,
+      userId: input.userId,
+      bytes: image.bytes,
+      contentType: image.contentType,
+      previousAlt: input.previousAlt ?? "",
+      hint,
+      calls: image.calls,
+      generateImpl: input.generateImpl,
+    });
+    await saveRedoImage(supabase, located, input.draftId, { ...image, calls: described.calls }, described.alt);
+  };
   if (input.piece === "both") {
     const handle = located.brief.handles.find((item) => item.id === input.handleId);
     if (!handle || !input.storedHandles.includes(input.handleId) || !input.hasImage) {
@@ -1161,9 +1291,7 @@ export async function applyDraftRedo(
       onCaption: async (caption) => {
         await saveCaptionTake(supabase, located, input.draftId, caption);
       },
-      onImage: async (image) => {
-        await saveRedoImage(supabase, located, input.draftId, image);
-      },
+      onImage: saveDescribed,
     });
     if (!result.captionSaved) return { error: result.error, saved: false };
     await writeNotice(supabase, located, result.error ?? "", input.noticeDraftId);
@@ -1203,7 +1331,7 @@ export async function applyDraftRedo(
     pictureTakes: input.pictureTakes,
     generateImpl: input.generateImpl,
     onImage: async (image) => {
-      await saveRedoImage(supabase, located, input.draftId, image);
+      await saveDescribed(image);
       saved = true;
     },
   });
@@ -1243,6 +1371,7 @@ export async function redoDraftById(
     storedHandles: captions.map((caption) => caption.handle_id),
     hasImage: Boolean(pinned.row.image_path),
     priorMatch: shownDrivingMatch(pinned.located.brief, captions, takes, pinned.row.id),
+    previousAlt: newestPictureAlt(pictures) || firstCaptionAlt(pinned.located.brief, captions, takes, pinned.row.id),
     pictureTakes: takesForDraft(pinned.row.calls, pictures, pinned.row.id),
     noticeDraftId: pinned.row.id,
     userId: input.userId,
@@ -1282,11 +1411,66 @@ export async function redoCurrentPiece(
     storedHandles: captions.map((caption) => caption.handle_id),
     hasImage: Boolean(row.image_path),
     priorMatch: shownDrivingMatch(located.brief, captions, takes, row.id),
+    previousAlt: newestPictureAlt(pictures) || firstCaptionAlt(located.brief, captions, takes, row.id),
     pictureTakes: takesForDraft(row.calls, pictures, row.id),
     userId: input.userId,
     pictureTier: await readPictureTier(supabase),
     generateImpl: input.generateImpl,
   });
+}
+
+export async function rewritePictureAlt(
+  supabase: SupabaseClient,
+  input: {
+    workspaceId: string;
+    userId: string;
+    draftId: string;
+    pictureId: string;
+    generateImpl?: GenerateFn;
+  },
+): Promise<{ error: string | null; saved: boolean }> {
+  if (!UUID.test(input.draftId) || !UUID.test(input.pictureId)) return { error: REDO_MISSING_MESSAGE, saved: false };
+  let pinned: PinnedDraft | null;
+  try {
+    pinned = await readPinnedDraft(supabase, input.workspaceId, input.draftId);
+  } catch (error) {
+    if (missingDraftStore(error)) throw new PostDraftError(POST_MIGRATION_MESSAGE);
+    throw error;
+  }
+  if (!pinned) return { error: DRAFT_NOT_FOUND_MESSAGE, saved: false };
+  const pictures = await pictureRows(supabase, pinned.located, [pinned.row.id]);
+  const picture = pictures.find((item) => item.id === input.pictureId);
+  if (!picture) return { error: REDO_MISSING_MESSAGE, saved: false };
+  const downloaded = await supabase.storage.from(DRAFT_IMAGE_BUCKET).download(picture.image_path);
+  if (downloaded.error || !downloaded.data) return { error: PICTURE_CLOSED, saved: false };
+  const bytes = new Uint8Array(await downloaded.data.arrayBuffer());
+  const hint = [...picture.calls].reverse().find((call) => call.prompt.trim())?.prompt ?? "";
+  const described = await withPictureAlt({
+    workspaceId: pinned.located.workspaceId,
+    userId: input.userId,
+    bytes,
+    contentType: "",
+    previousAlt: picture.alt_text,
+    hint,
+    calls: picture.calls,
+    generateImpl: input.generateImpl,
+  });
+  if (described.warning) return { error: described.warning, saved: false };
+  const updated = await supabase
+    .from("post_draft_pictures")
+    .update({
+      alt_text: clipField(described.alt.text, 500),
+      alt_stale: described.alt.stale,
+      calls: described.calls,
+    })
+    .eq("workspace_id", pinned.located.workspaceId)
+    .eq("id", picture.id)
+    .select("id");
+  if (updated.error || !Array.isArray(updated.data) || updated.data.length !== 1) {
+    return { error: pictureEditFailure(updated.error), saved: false };
+  }
+  if (described.alt.stale) return { error: ALT_RETRY_FAILED, saved: false };
+  return { error: null, saved: true };
 }
 
 export function draftLoadMessage(error: unknown): string {

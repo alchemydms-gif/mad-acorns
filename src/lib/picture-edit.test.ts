@@ -41,6 +41,9 @@ test("button prices add the real edit ceilings", () => {
   expect(gptMicros).toBe(166_000);
   expect(notesEditLabel((fluxMicros + gptMicros) / 1_000_000)).toBe("Change with my notes · up to $0.179");
   expect(preciseEditLabel(gptMicros / 1_000_000)).toBe("Precise edit · up to $0.166");
+  const altMicros = 1_140;
+  expect(notesEditLabel((fluxMicros + gptMicros + altMicros) / 1_000_000)).toBe("Change with my notes · up to $0.180");
+  expect(preciseEditLabel((gptMicros + altMicros) / 1_000_000)).toBe("Precise edit · up to $0.167");
 });
 
 test("notes uses FLUX even when the original was GPT Image or MAI, and precise uses GPT Image", async () => {

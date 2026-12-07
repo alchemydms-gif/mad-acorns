@@ -1742,6 +1742,26 @@ test("another workspace cannot read a generated draft or its picture", async () 
       .select("id")
       .single();
     expect(laterPicture.error).toBeNull();
+    const rewritten = await memberA.client
+      .from("post_draft_pictures")
+      .update({ alt_text: "A private blue jar.", alt_stale: false })
+      .eq("id", pictureId)
+      .select("alt_text");
+    expect(rewritten.error).toBeNull();
+    expect(rewritten.data?.[0]?.alt_text).toBe("A private blue jar.");
+    const stolenAlt = await ownerB.client
+      .from("post_draft_pictures")
+      .update({ alt_text: "stolen" })
+      .eq("id", pictureId)
+      .select("alt_text");
+    expect(stolenAlt.data ?? []).toEqual([]);
+    const keptAlt = await memberA.client.from("post_draft_pictures").select("alt_text").eq("id", pictureId).single();
+    expect(keptAlt.data?.alt_text).toBe("A private blue jar.");
+    const moved = await memberA.client
+      .from("post_draft_pictures")
+      .update({ image_path: `${sessions.workspaceA}/${draftId}/picture.png` })
+      .eq("id", pictureId);
+    expect(moved.error).not.toBeNull();
     const redoUpload = await memberA.client.storage.from(bucket).upload(redoPath, png, {
       contentType: "image/png",
       upsert: false,

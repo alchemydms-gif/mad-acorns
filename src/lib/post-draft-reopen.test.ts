@@ -378,7 +378,7 @@ test("redo on an old draft updates only that draft and does not touch the open p
   });
 
   expect(outcome).toEqual({ error: null, saved: true });
-  expect(sent.map((request) => request.qualityTier)).toEqual(["draft", "best"]);
+  expect(sent.map((request) => request.qualityTier)).toEqual(["draft", "best", "draft"]);
   expect(sent[0]?.prompt).toContain(laterPicturePrompt);
   expect(sent[0]?.prompt).toContain(firstPicturePrompt);
   expect(sent[0]?.prompt).not.toContain(openImagePrompt);
@@ -446,6 +446,7 @@ test("redo both on a reopened post uses that post's caption, then a picture alig
     "text/best",
     "text/draft",
     "image/best",
+    "text/draft",
   ]);
   expect(sent[0]?.prompt).toContain("Hook from the first brief.");
   expect(sent[0]?.prompt).not.toContain("Hook from the open post.");

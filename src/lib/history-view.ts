@@ -65,6 +65,7 @@ export type HistoryPictureInput = {
   path: string;
   url: string | null;
   calls: HistoryCall[];
+  altText?: string;
 };
 
 export type HistoryDraftInput = {
@@ -440,7 +441,10 @@ function entryOf(draft: HistoryDraftInput): HistoryEntry {
     promptCount: calls.filter((call) => call.prompt.trim().length > 0).length,
     promptsMissing,
     pictureUrl: shownUrl,
-    pictureAlt: captions.find((caption) => caption.altText)?.altText || "Generated picture",
+    pictureAlt:
+      (newestPicture?.altText ?? "").trim() ||
+      captions.find((caption) => caption.altText)?.altText ||
+      "Generated picture",
     pictureNote: shownPath && !shownUrl ? PICTURE_LINK_MESSAGE : "",
     captions,
     prompts,

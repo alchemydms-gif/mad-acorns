@@ -2,9 +2,11 @@
 
 import { useState, useTransition } from "react";
 import Link from "next/link";
-import { editPictureAction, makePostAction, redoPostAction } from "@/app/shape/actions";
+import { editPictureAction, makePostAction, redoPostAction, rewriteAltAction } from "@/app/shape/actions";
 import { COST_UNAVAILABLE_MESSAGE } from "@/lib/brief-view";
 import {
+  ALT_RETRY_TITLE,
+  ALT_STALE_NOTE,
   BACK_TO_HISTORY,
   CAPTION_PICTURE_DRIFT,
   CAPTION_PROMPT_SENT,
@@ -30,6 +32,7 @@ import {
   REDO_IMAGE_HINT,
   REDO_IMAGE_TITLE,
   REOPENED_NOTE,
+  altForPicture,
   pictureNoteProblem,
   pictureVersionLabel,
   type DraftView,
@@ -78,12 +81,13 @@ export function DraftScreen({
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
   const [pictureIndex, setPictureIndex] = useState<number | null>(null);
-  const [pendingPiece, setPendingPiece] = useState<"image" | "caption" | "both" | "finish" | "notes" | "precise" | null>(null);
+  const [pendingPiece, setPendingPiece] = useState<"image" | "caption" | "both" | "finish" | "notes" | "precise" | "alt" | null>(null);
+  const [typedAlt, setTypedAlt] = useState<{ key: string; value: string } | null>(null);
   const variant = view.variants[Math.min(variantIndex, view.variants.length - 1)] ?? view.variants[0];
   const captionIndex = variant ? Math.min(tabIndex, Math.max(variant.captions.length - 1, 0)) : 0;
   const caption = variant?.captions[captionIndex];
   const text = texts[variantIndex]?.[captionIndex] ?? caption?.caption ?? "";
-  const alt = alts[variantIndex]?.[captionIndex] ?? caption?.altText ?? "";
+  const captionAlt = alts[variantIndex]?.[captionIndex] ?? caption?.altText ?? "";
   const limit = caption?.limit ?? 0;
   const over = limit > 0 && Array.from(text).length > limit;
   const versions: PictureVersionView[] =
@@ -98,12 +102,16 @@ export function DraftScreen({
               prompts: variant.imagePrompts,
               switchNote: "",
               versionNote: "",
+              altText: "",
+              altStale: false,
             },
           ]
         : [];
   const selectedIndex =
     versions.length === 0 ? 0 : Math.min(pictureIndex ?? versions.length - 1, versions.length - 1);
   const selected = versions[selectedIndex] ?? null;
+  const versionKey = `${variant?.draftId ?? variantIndex}:${selected?.id ?? "none"}:${selected?.altText ? "picture" : captionIndex}`;
+  const alt = typedAlt?.key === versionKey ? typedAlt.value : altForPicture(selected, captionAlt);
   const shownUrl = selected?.imageUrl ?? variant?.imageUrl ?? null;
   const shownPrompts = selected?.prompts ?? variant?.imagePrompts ?? [];
   const noteCount = Array.from(note).length;
@@ -132,7 +140,21 @@ export function DraftScreen({
   }
 
   function editAlt(value: string) {
-    setAlts((current) => current.map((row, index) => (index === variantIndex ? row.map((item, itemIndex) => (itemIndex === captionIndex ? value : item)) : row)));
+    setTypedAlt({ key: versionKey, value });
+    if (!selected?.altText) {
+      setAlts((current) => current.map((row, index) => (index === variantIndex ? row.map((item, itemIndex) => (itemIndex === captionIndex ? value : item)) : row)));
+    }
+  }
+
+  function rewriteAlt() {
+    if (!variant || !selected?.altStale) return;
+    setError("");
+    setPendingPiece("alt");
+    start(async () => {
+      const result = await rewriteAltAction(workspaceId, variant.draftId, selected.id, view.draftId);
+      setPendingPiece(null);
+      if (result?.error) setError(result.error);
+    });
   }
 
   async function copy() {
@@ -187,7 +209,9 @@ export function DraftScreen({
 
   if (pending) {
     const title =
-      pendingPiece === "notes" || pendingPiece === "precise"
+      pendingPiece === "alt"
+        ? ALT_RETRY_TITLE
+        : pendingPiece === "notes" || pendingPiece === "precise"
         ? EDIT_PICTURE_TITLE
         : pendingPiece === "image"
           ? REDO_IMAGE_TITLE
@@ -197,7 +221,9 @@ export function DraftScreen({
               ? REDO_BOTH_TITLE
               : GENERATING_TITLE;
     const hint =
-      pendingPiece === "notes" || pendingPiece === "precise"
+      pendingPiece === "alt"
+        ? "The picture stays as it is."
+        : pendingPiece === "notes" || pendingPiece === "precise"
         ? EDIT_PICTURE_HINT
         : pendingPiece === "image"
           ? REDO_IMAGE_HINT
@@ -423,6 +449,16 @@ export function DraftScreen({
             onChange={(event) => editAlt(event.target.value)}
             className="mt-1 min-h-16 w-full rounded-[10px] border border-line bg-bg px-3 py-[11px] text-base text-ink"
           />
+          {selected?.altStale ? (
+            <div className="mt-2">
+              <p role="status" className="text-sm text-danger">
+                {ALT_STALE_NOTE}
+              </p>
+              <button type="button" className={`${button} mt-2`} onClick={rewriteAlt}>
+                {view.altRewriteLabel}
+              </button>
+            </div>
+          ) : null}
           {variant?.captionAhead ? (
             <p role="status" className="mt-4 text-sm text-danger">
               {CAPTION_PICTURE_DRIFT}
