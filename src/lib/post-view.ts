@@ -50,13 +50,16 @@ export const REDO_MISSING_MESSAGE = "That piece isn't ready to redo yet.";
 export const REDO_IMAGE_TITLE = "Making a new image…";
 export const REDO_CAPTION_TITLE = "Writing a new caption…";
 export const REDO_BOTH_TITLE = "Writing a new caption and making the image…";
-export const REDO_IMAGE_HINT = "The captions stay as they are.";
+export const REDO_IMAGE_HINT = "The captions stay as they are. Alt text is rewritten from the new picture.";
 export const REDO_CAPTION_HINT = "The picture and the other captions stay as they are.";
-export const REDO_BOTH_HINT = "The caption is written first. The picture follows the first caption.";
+export const REDO_BOTH_HINT = "The caption is written first. The picture follows the first caption. Alt text is rewritten from the new picture.";
 export const CAPTION_PICTURE_DRIFT = "This caption was rewritten, so the picture may no longer match it.";
 export const PICTURE_NOTE_MAX = 300;
 export const EDIT_PICTURE_TITLE = "Changing the picture…";
-export const EDIT_PICTURE_HINT = "The caption stays as it is.";
+export const EDIT_PICTURE_HINT = "The caption stays as it is. Alt text is rewritten from the new picture.";
+export const ALT_STALE_NOTE = "Alt text may be out of date.";
+export const ALT_RETRY_TITLE = "Writing alt text…";
+export const ALT_RETRY_FAILED = "Alt text didn't come back. Try again in a moment.";
 export const PICTURE_NOTE_EMPTY = "Write a short note first.";
 
 const VERSION_LETTERS = "ABCDE";
@@ -107,6 +110,9 @@ export type PictureVersionView = {
   prompts: PiecePrompt[];
   switchNote: string;
   versionNote: string;
+  // Empty on the first picture, which still uses the caption's alt text.
+  altText: string;
+  altStale: boolean;
 };
 
 export type DraftCaptionView = {
@@ -148,6 +154,7 @@ export type DraftView = {
   notesEditLabel: string | null;
   preciseEditLabel: string | null;
   redoBothLabel: string;
+  altRewriteLabel: string;
   variants: DraftVariantView[];
 };
 
@@ -171,12 +178,13 @@ export function addUsd(left: number, right: number): number {
   return (micros(left) + micros(right)) / 1_000_000;
 }
 
-// The picture button prices the image row plus the cheap rewrite. A missing
-// rewrite ceiling leaves the image price, and Redo still runs on the fallback.
+// The picture button prices the image, the cheap rewrite, and the cheap
+// alt-text read. Both extra calls use the same text row, so the ceiling is
+// added twice. A missing rewrite ceiling leaves the image price.
 export function pictureRedoUsd(imageUsd: number | null, rewriteUsd: number | null): number | null {
   if (!priced(imageUsd)) return null;
   if (!priced(rewriteUsd)) return imageUsd;
-  return addUsd(imageUsd, rewriteUsd);
+  return addUsd(addUsd(imageUsd, rewriteUsd), rewriteUsd);
 }
 
 // The price on the button is that model row's ceiling, before the click.
@@ -189,9 +197,23 @@ export function redoControlLabel(piece: "image" | "caption", usd: number | null)
 
 export function redoBothLabel(captionUsd: number | null, imageUsd: number | null, rewriteUsd = 0): string {
   if (!priced(captionUsd) || !priced(imageUsd) || !priced(rewriteUsd)) return "Redo both";
-  const total = (micros(captionUsd) + micros(imageUsd) + micros(rewriteUsd)) / 1_000_000;
+  // The rewrite ceiling is also the alt-text read. Both are charged on this button.
+  const extra = rewriteUsd > 0 ? addUsd(rewriteUsd, rewriteUsd) : 0;
+  const total = (micros(captionUsd) + micros(imageUsd) + micros(extra)) / 1_000_000;
   const shown = rewriteUsd > 0 ? formatUpTo(total) : formatUsd(total);
   return `Redo both · up to ${shown}`;
+}
+
+export function altRewriteLabel(usd: number | null): string {
+  if (!priced(usd) || usd <= 0) return "Rewrite alt text";
+  return `Rewrite alt text · up to ${formatUpTo(usd)}`;
+}
+
+// A picture version with its own sentence wins. The first picture has none,
+// so the caption's alt text stays on screen.
+export function altForPicture(version: { altText: string } | null | undefined, captionAlt: string): string {
+  const own = version?.altText.trim() ?? "";
+  return own || captionAlt;
 }
 
 // A caption redo with no later picture means the picture may no longer match.

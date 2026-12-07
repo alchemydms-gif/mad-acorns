@@ -48,6 +48,12 @@ test("editModelFor switches a model that cannot edit, including MAI, to FLUX", (
   expect(versionMakerNote(decline)).toBe("FLUX declined this edit, so GPT Image made it.");
   expect(versionMakerNote([{ modelId: flux, prompt: "navy. Change only what this note says." }])).toBe(EDITED_WITH_FLUX);
   expect(versionMakerNote([{ modelId: flux, prompt: "A glass jar. Aspect ratio: 4:5" }])).toBe("");
+  const withAlt = [
+    ...decline,
+    { modelId: "anthropic/claude-haiku-5.5", prompt: "Look at the attached picture.\nContext: make it blue" },
+  ];
+  expect(versionMakerNote(withAlt)).toBe("FLUX declined this edit, so GPT Image made it.");
+  expect(fluxRetryNote(withAlt)).toBe("FLUX declined this edit, so GPT Image made it.");
   expect(fluxRetryNote([{ modelId: flux }])).toBe("");
 });
 

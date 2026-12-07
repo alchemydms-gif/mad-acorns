@@ -122,21 +122,31 @@ const EDIT_INSTRUCTION = "Change only what this note says";
 
 // The note that belongs to one saved picture: who made that version.
 // A first picture, or a redo that was not an edit, has no note.
+const ALT_READ = "Look at the attached picture.";
+
+// The alt-text read is stored with the picture so its cost is counted.
+// It is not the call that made the picture.
+export function isPictureAltCall(call: { prompt?: string }): boolean {
+  return (call.prompt ?? "").startsWith(ALT_READ);
+}
+
 export function versionMakerNote(
   calls: readonly { modelId: string; prompt?: string; refused?: boolean; fallbackFromModelId?: string }[],
 ): string {
-  const retry = fluxRetryNote(calls);
+  const pictureCalls = calls.filter((call) => !isPictureAltCall(call));
+  const retry = fluxRetryNote(pictureCalls);
   if (retry) return retry;
-  const success = [...calls].reverse().find((call) => call.modelId.trim() && !call.refused);
+  const success = [...pictureCalls].reverse().find((call) => call.modelId.trim() && !call.refused);
   if (!success || success.modelId !== DEFAULT_IMAGE_EDITOR.modelId) return "";
-  const edited = calls.some((call) => (call.prompt ?? "").includes(EDIT_INSTRUCTION));
+  const edited = pictureCalls.some((call) => (call.prompt ?? "").includes(EDIT_INSTRUCTION));
   return edited ? EDITED_WITH_FLUX : "";
 }
 
 export function fluxRetryNote(
-  calls: readonly { modelId: string; refused?: boolean; fallbackFromModelId?: string }[],
+  calls: readonly { modelId: string; prompt?: string; refused?: boolean; fallbackFromModelId?: string }[],
 ): string {
-  const success = [...calls].reverse().find((call) => call.modelId.trim() && !call.refused);
+  const pictureCalls = calls.filter((call) => !isPictureAltCall(call));
+  const success = [...pictureCalls].reverse().find((call) => call.modelId.trim() && !call.refused);
   if (!success || success.modelId !== PRECISE_IMAGE_EDITOR.modelId) return "";
   const fluxDeclined =
     success.fallbackFromModelId === DEFAULT_IMAGE_EDITOR.modelId ||

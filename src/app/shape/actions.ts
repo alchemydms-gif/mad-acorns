@@ -16,9 +16,10 @@ import {
   makeErrorMessage,
   redoCurrentPiece,
   redoDraftById,
+  rewritePictureAlt,
 } from "@/lib/post-drafts";
 import type { PictureEditMode } from "@/lib/picture-edit";
-import { DRAFT_NOT_FOUND_MESSAGE, REDO_MISSING_MESSAGE } from "@/lib/post-view";
+import { ALT_RETRY_FAILED, DRAFT_NOT_FOUND_MESSAGE, REDO_MISSING_MESSAGE } from "@/lib/post-view";
 import { createClient } from "@/lib/supabase/server";
 import { parseWorkspaceId } from "@/lib/workspace-choice";
 import { listMyWorkspaces } from "@/lib/workspaces";
@@ -98,11 +99,18 @@ function fixtureGenerate(mode: FixtureMode) {
   };
 }
 
-type PostFixtureMode = "off" | "ok" | "cap" | "provider" | "bad" | "redo" | "edit-refuse";
+type PostFixtureMode = "off" | "ok" | "cap" | "provider" | "bad" | "redo" | "edit-refuse" | "alt-fail";
 
 function postFixtureMode(cookie: string | undefined): PostFixtureMode {
   if (process.env.MAD_ACORNS_POST_FIXTURE !== "1" || process.env.NODE_ENV === "production") return "off";
-  if (cookie === "cap" || cookie === "provider" || cookie === "bad" || cookie === "redo" || cookie === "edit-refuse") {
+  if (
+    cookie === "cap" ||
+    cookie === "provider" ||
+    cookie === "bad" ||
+    cookie === "redo" ||
+    cookie === "edit-refuse" ||
+    cookie === "alt-fail"
+  ) {
     return cookie;
   }
   return "ok";
@@ -177,6 +185,29 @@ function postFixtureGenerate(
         throw new GatewayError("FLUX declined this edit.", 422);
       }
     }
+    if (request.assetType === "text" && request.images && request.images.length > 0) {
+      if (mode === "alt-fail") throw new GatewayError("The alt text didn't come back.", 502);
+      const described = postFixtureReply(request, fixtureAlt(request.prompt));
+      described.modelId = "anthropic/claude-haiku-5.5";
+      described.costUsd = 0.001;
+      described.ceilingUsd = 0.00114;
+      described.imageCount = null;
+      await writeFixtureGeneration({
+        id: described.generationId,
+        workspace_id: workspaceId,
+        user_id: userId,
+        model_id: described.modelId,
+        prompt: request.prompt,
+        input_tokens: described.inputTokens,
+        output_tokens: described.outputTokens,
+        image_count: described.imageCount,
+        cost_usd: described.costUsd,
+        provider_generation_id: described.providerGenerationId ?? null,
+        ceiling_usd: described.ceilingUsd ?? 0,
+        cost_is_actual: described.costIsActual === true,
+      });
+      return described;
+    }
     const result =
       request.assetType === "image"
         ? postFixtureReply(request, "Image ready.", [TINY_PNG])
@@ -225,6 +256,18 @@ function postFixtureGenerate(
     });
     return result;
   };
+}
+
+function fixtureAlt(prompt: string): string {
+  const mark = "Context: ";
+  const context = prompt.includes(mark) ? (prompt.split(mark).at(-1) ?? "") : prompt;
+  if (context.includes("ribbon")) return "A glass jar of hot sauce with a blue ribbon on a wooden table.";
+  if (context.includes("blue")) return "A blue glass jar of hot sauce on a wooden table.";
+  if (context.includes("lid")) return "A glass jar of hot sauce with the lid on, on a wooden table.";
+  if (context.includes("windowsill")) return "A glass jar of red sauce on a windowsill in morning light.";
+  if (context.includes("picnic")) return "A glass jar of red sauce on a picnic table.";
+  if (context.includes("stone ledge")) return "A glass jar of red sauce on a stone ledge.";
+  return "A glass jar of hot sauce on a wooden table, seen up close.";
 }
 
 function fixturePictureTake(prompt: string): string {
@@ -454,4 +497,37 @@ export async function editPictureAction(
     redirect(pinned ? `/draft/${pinned}` : "/draft");
   }
   return { error: outcome.error ?? (pinned ? DRAFT_NOT_FOUND_MESSAGE : REDO_MISSING_MESSAGE) };
+}
+
+export async function rewriteAltAction(
+  workspaceId: string,
+  draftId: string,
+  pictureId: string,
+  openedId = "",
+): Promise<ShapeActionResult> {
+  const access = await memberClient(workspaceId);
+  if (!access) redirect("/sign-in");
+  const target = typeof draftId === "string" ? draftId : "";
+  if (!DRAFT_ID.test(target)) return { error: REDO_MISSING_MESSAGE };
+  const opened = typeof openedId === "string" && DRAFT_ID.test(openedId) ? openedId : "";
+  const fixture = postFixtureMode((await cookies()).get(POST_FIXTURE_COOKIE)?.value);
+  let outcome: { error: string | null; saved: boolean };
+  try {
+    outcome = await rewritePictureAlt(access.supabase, {
+      workspaceId: access.workspaceId,
+      userId: access.userId,
+      draftId: target,
+      pictureId: typeof pictureId === "string" ? pictureId : "",
+      generateImpl: postFixtureGenerate(fixture, access.workspaceId, access.userId),
+    });
+  } catch (error) {
+    return { error: makeErrorMessage(error) };
+  }
+  if (outcome.saved) {
+    revalidatePath("/draft");
+    if (opened) revalidatePath(`/draft/${opened}`);
+    revalidatePath("/history");
+    redirect(opened ? `/draft/${opened}` : "/draft");
+  }
+  return { error: outcome.error ?? ALT_RETRY_FAILED };
 }

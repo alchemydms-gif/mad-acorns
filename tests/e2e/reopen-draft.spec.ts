@@ -55,15 +55,16 @@ test("history opens an older post in the draft screen and redo stays on that pos
   await page.screenshot({ path: `${artifacts}/reopen-draft.png`, fullPage: true });
 
   await setPostFixture(page, "ok");
-  await reopened.getByRole("button", { name: "Redo image · up to $0.151" }).click();
+  await reopened.getByRole("button", { name: "Redo image · up to $0.152" }).click();
   await expect(page).toHaveURL(new RegExp(`/draft/${olderId}$`));
   const after = page.locator("main:visible");
   await expect(after.getByRole("heading", { name: "Review the draft" })).toBeVisible();
   await expect(after.locator("#cap")).toHaveValue("Wear gloves when you bottle the hot sauce.");
   await expect(after.getByRole("alert")).toHaveCount(0);
   await after.getByText("Prompt sent for the picture").click();
-  await expect(after.getByText("stone ledge")).toBeVisible();
+  await expect(after.locator("pre", { hasText: "stone ledge" }).first()).toBeVisible();
   await expect(after.getByText("Aspect ratio: 4:5")).toHaveCount(1);
+  await expect(after.locator("#alt")).toHaveValue("A glass jar of red sauce on a stone ledge.");
   await page.screenshot({ path: `${artifacts}/reopen-draft-redo.png`, fullPage: true });
 
   const proof = dbQuery(
