@@ -620,6 +620,61 @@ test("MAI sends aspect ratio 1:1 and no resolution or quality", async () => {
   });
   expect(body.resolution).toBeUndefined();
   expect(body.quality).toBeUndefined();
+  expect(body.seed).toBeUndefined();
+});
+
+test("a seed is sent only for an image model whose OpenRouter endpoint lists one", async () => {
+  const prompt = "A jar on a table.";
+  const unsupported = [
+    { tier: "draft" as const, model: imageApiRow() },
+    { tier: "standard" as const, model: maiRow() },
+    { tier: "best" as const, model: gptImageRow() },
+  ];
+  for (const row of unsupported) {
+    const { deps, requests } = setup({
+      model: row.model,
+      spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+      body: imageApiBody,
+    });
+    await generate(
+      { ...request, assetType: "image", qualityTier: row.tier, prompt, imageSeed: 424242 },
+      deps,
+    );
+    expect(requestBody(requests[0]).seed).toBeUndefined();
+  }
+
+  const seedream = imageApiRow({
+    model_id: "bytedance-seed/seedream-4.5",
+    max_cost_usd: "0.040000",
+    max_image_usd: "0.040000",
+    image_resolution: null,
+    image_quality: null,
+    image_aspect_ratio: null,
+  });
+  const accepted = setup({
+    model: seedream,
+    spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+    body: imageApiBody,
+  });
+  await generate(
+    { ...request, assetType: "image", qualityTier: "draft", prompt, imageSeed: 424242 },
+    accepted.deps,
+  );
+  expect(requestBody(accepted.requests[0])).toMatchObject({
+    model: "bytedance-seed/seedream-4.5",
+    seed: 424242,
+  });
+
+  const skipped = setup({
+    model: seedream,
+    spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+    body: imageApiBody,
+  });
+  await generate(
+    { ...request, assetType: "image", qualityTier: "draft", prompt, imageSeed: 0 },
+    skipped.deps,
+  );
+  expect(requestBody(skipped.requests[0]).seed).toBeUndefined();
 });
 
 test("a MAI per-image ceiling does not grow with the prompt and the monthly cap still applies", async () => {

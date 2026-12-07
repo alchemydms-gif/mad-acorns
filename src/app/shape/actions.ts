@@ -165,29 +165,31 @@ function postFixtureGenerate(
     const result =
       request.assetType === "image"
         ? postFixtureReply(request, "Image ready.", [TINY_PNG])
-        : mode === "bad"
-          ? postFixtureReply(request, "{")
-          : mode === "redo"
-            ? postFixtureReply(
-                request,
-                JSON.stringify({
-                  caption: "A second take, still about the hot sauce.",
-                  hashtags: ["#secondtake"],
-                  altText: "The same jar, seen again.",
-                  onImageText: "Forge",
-                  subject: "a jar of hot sauce",
-                }),
-              )
-            : postFixtureReply(
-                request,
-                JSON.stringify({
-                  caption: "Wear gloves when you bottle the hot sauce.",
-                  hashtags: ["#hotsauce"],
-                  altText: "A jar of red sauce on a wooden table.",
-                  onImageText: "",
-                  subject: "a glass jar of red sauce",
-                }),
-              );
+        : request.qualityTier === "draft"
+          ? postFixtureReply(request, JSON.stringify({ imagePrompt: fixturePictureTake(request.prompt) }))
+          : mode === "bad"
+            ? postFixtureReply(request, "{")
+            : mode === "redo"
+              ? postFixtureReply(
+                  request,
+                  JSON.stringify({
+                    caption: "A second take, still about the hot sauce.",
+                    hashtags: ["#secondtake"],
+                    altText: "The same jar, seen again.",
+                    onImageText: "Forge",
+                    subject: "a jar of hot sauce",
+                  }),
+                )
+              : postFixtureReply(
+                  request,
+                  JSON.stringify({
+                    caption: "Wear gloves when you bottle the hot sauce.",
+                    hashtags: ["#hotsauce"],
+                    altText: "A jar of red sauce on a wooden table.",
+                    onImageText: "",
+                    subject: "a glass jar of red sauce",
+                  }),
+                );
     await writeFixtureGeneration({
       id: result.generationId,
       workspace_id: workspaceId,
@@ -204,6 +206,16 @@ function postFixtureGenerate(
     });
     return result;
   };
+}
+
+function fixturePictureTake(prompt: string): string {
+  if (prompt.includes("windowsill")) {
+    return "A close side view of the same glass jar of red sauce on a picnic table, late afternoon light, no words on the picture.";
+  }
+  if (prompt.includes("stone ledge")) {
+    return "A low three-quarter view of the same glass jar of red sauce on a windowsill, morning light from the left, no words on the picture.";
+  }
+  return "A wide overhead view of the same glass jar of red sauce on a stone ledge, cool side light, no words on the picture.";
 }
 
 function pictureDirectionFrom(prompt: string): string {

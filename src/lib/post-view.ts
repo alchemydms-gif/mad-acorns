@@ -112,25 +112,47 @@ export type DraftView = {
   variants: DraftVariantView[];
 };
 
-// The price on the button is that model row's ceiling, before the click.
-export function redoControlLabel(piece: "image" | "caption", usd: number | null): string | null {
-  if (usd === null || !Number.isFinite(usd) || usd < 0) return null;
-  const name = piece === "image" ? "Redo image" : "Redo caption";
-  return `${name} · up to ${formatUsd(usd)}`;
+function micros(amount: number): number {
+  return Math.round(amount * 1_000_000);
 }
 
-export function redoBothLabel(captionUsd: number | null, imageUsd: number | null): string {
-  if (
-    captionUsd === null ||
-    imageUsd === null ||
-    !Number.isFinite(captionUsd) ||
-    !Number.isFinite(imageUsd) ||
-    captionUsd < 0 ||
-    imageUsd < 0
-  ) {
-    return "Redo both";
-  }
-  return `Redo both · up to ${formatUsd(captionUsd + imageUsd)}`;
+function priced(value: number | null): value is number {
+  return value !== null && Number.isFinite(value) && value >= 0;
+}
+
+// A whole-cent ceiling stays at two decimals. A fraction of a cent, such as
+// the cheap rewrite added to the picture, is shown so the button is not low.
+function formatUpTo(amount: number): string {
+  const value = micros(amount);
+  if (value % 10_000 === 0) return formatUsd(value / 1_000_000);
+  return `$${(value / 1_000_000).toFixed(3)}`;
+}
+
+export function addUsd(left: number, right: number): number {
+  return (micros(left) + micros(right)) / 1_000_000;
+}
+
+// The picture button prices the image row plus the cheap rewrite. A missing
+// rewrite ceiling leaves the image price, and Redo still runs on the fallback.
+export function pictureRedoUsd(imageUsd: number | null, rewriteUsd: number | null): number | null {
+  if (!priced(imageUsd)) return null;
+  if (!priced(rewriteUsd)) return imageUsd;
+  return addUsd(imageUsd, rewriteUsd);
+}
+
+// The price on the button is that model row's ceiling, before the click.
+export function redoControlLabel(piece: "image" | "caption", usd: number | null): string | null {
+  if (!priced(usd)) return null;
+  const name = piece === "image" ? "Redo image" : "Redo caption";
+  const shown = piece === "image" ? formatUpTo(usd) : formatUsd(usd);
+  return `${name} · up to ${shown}`;
+}
+
+export function redoBothLabel(captionUsd: number | null, imageUsd: number | null, rewriteUsd = 0): string {
+  if (!priced(captionUsd) || !priced(imageUsd) || !priced(rewriteUsd)) return "Redo both";
+  const total = (micros(captionUsd) + micros(imageUsd) + micros(rewriteUsd)) / 1_000_000;
+  const shown = rewriteUsd > 0 ? formatUpTo(total) : formatUsd(total);
+  return `Redo both · up to ${shown}`;
 }
 
 // A caption redo with no later picture means the picture may no longer match.

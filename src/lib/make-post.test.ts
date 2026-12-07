@@ -291,16 +291,23 @@ test("caption and picture requests use the priced rows and the stored prompts", 
   expect(sentImage?.prompt).toContain("Aspect ratio: 4:5");
 });
 
-test("make and redo picture send the stored prompt, including the direction, and do not rewrite it", async () => {
+test("make sends the stored prompt, and redo picture asks for a different take", async () => {
   const direction = "close-up, warm evening light, no people, leave the top third empty";
-  const one = brief({
-    pictureDirection: direction,
-    imagePrompt: `A jar on a wooden table, ${direction}, no words on the picture.`,
-  });
+  const stored = `A jar on a wooden table, ${direction}, no words on the picture.`;
+  const one = brief({ pictureDirection: direction, imagePrompt: stored });
   const sent: GenerateRequest[] = [];
   const generateImpl = async (request: GenerateRequest) => {
     sent.push(request);
-    return request.assetType === "image" ? reply("Image ready.", [PNG]) : reply(captionJson);
+    if (request.assetType === "image") return reply("Image ready.", [PNG]);
+    if (request.qualityTier === "draft") {
+      return reply(
+        JSON.stringify({
+          imagePrompt:
+            "A low side view of the same jar on a stone ledge, cool morning light, the top third empty, no words on the picture.",
+        }),
+      );
+    }
+    return reply(captionJson);
   };
   await makePost({
     brief: one,
@@ -320,20 +327,35 @@ test("make and redo picture send the stored prompt, including the direction, and
   expect(images[0]?.prompt.endsWith("Aspect ratio: 4:5")).toBe(true);
   expect(sent.some((request) => request.qualityTier === "draft")).toBe(false);
 
+  const previous = images[0]?.prompt ?? "";
   sent.length = 0;
   await redoImagePiece({
     brief: one,
     workspaceId,
     userId,
     variant: 1,
+    match: { onImageText: "FOCUS", subject: "a glass jar of hot sauce" },
+    pictureTakes: { lastPrompt: previous, priorPrompts: ["An older wide shot of the jar on the table."] },
+    imageSeed: 424242,
     generateImpl,
     onImage: async () => undefined,
   });
-  expect(sent).toHaveLength(1);
-  expect(sent[0]?.assetType).toBe("image");
+  expect(sent.map((request) => `${request.assetType}/${request.qualityTier}`)).toEqual(["text/draft", "image/best"]);
+  expect(sent[0]?.prompt).toContain(previous);
+  expect(sent[0]?.prompt).toContain("An older wide shot of the jar on the table.");
   expect(sent[0]?.prompt).toContain(direction);
-  expect(sent[0]?.prompt.match(/Aspect ratio:/g)).toHaveLength(1);
-  expect(sent[0]?.qualityTier).not.toBe("draft");
+  expect(sent[0]?.prompt).toContain("FOCUS");
+  const next = sent[1]?.prompt ?? "";
+  expect(next).not.toBe(previous);
+  expect(next).toContain("stone ledge");
+  expect(next).toContain(direction);
+  expect(next).toContain("render exactly this and no other words: FOCUS");
+  expect(next).toContain("a glass jar of hot sauce");
+  expect(next.indexOf("stone ledge")).toBeLessThan(next.indexOf("FOCUS"));
+  expect(next.match(/Aspect ratio:/g)).toHaveLength(1);
+  expect(next.endsWith("Aspect ratio: 4:5")).toBe(true);
+  expect(sent[1]?.imageSeed).toBe(424242);
+  expect(one.imagePrompt).toBe(stored);
 });
 
 test("the picture follows the first caption, and the stored brief prompt is left as it is", async () => {
@@ -447,12 +469,20 @@ test("the picture follows the first caption, and the stored brief prompt is left
     },
     onImage: async () => undefined,
   });
-  expect(again.map((request) => request.assetType)).toEqual(["text", "image"]);
-  expect(again[1]?.prompt).toContain("render exactly this and no other words: Forge");
-  expect(again[1]?.prompt).toContain("a jar of hot sauce");
-  expect(again[1]?.prompt).not.toContain("OLD");
-  expect(again[1]?.prompt).toContain(direction);
-  expect(again[1]?.prompt.match(/Aspect ratio:/g)).toHaveLength(1);
+  expect(again.map((request) => `${request.assetType}/${request.qualityTier}`)).toEqual([
+    "text/best",
+    "text/draft",
+    "image/best",
+  ]);
+  const bothPicture = again.find((request) => request.assetType === "image")?.prompt ?? "";
+  expect(bothPicture).toContain("use a noticeably different composition than before");
+  expect(bothPicture).toContain("render exactly this and no other words: Forge");
+  expect(bothPicture).toContain("a jar of hot sauce");
+  expect(bothPicture).not.toContain("OLD");
+  expect(bothPicture).toContain(direction);
+  expect(bothPicture.match(/Aspect ratio:/g)).toHaveLength(1);
+  expect(bothPicture.endsWith("Aspect ratio: 4:5")).toBe(true);
+  expect(bothPicture).not.toBe(images[0]?.prompt);
   expect(one.imagePrompt).toBe(stored);
 
   const skipped: GenerateRequest[] = [];
@@ -647,6 +677,19 @@ type ModelRow = {
   fallback_quality_tier?: string | null;
 };
 
+const draftTextRow: ModelRow = {
+  asset_type: "text",
+  quality_tier: "draft",
+  model_id: "anthropic/claude-haiku-5.5",
+  max_cost_usd: "0.001140",
+  max_output_tokens: 1024,
+  max_prompt_usd_per_million: "0.125000",
+  max_completion_usd_per_million: "0.625000",
+  max_image_usd: "0",
+  enabled: true,
+  request_api: "chat",
+};
+
 const textRow: ModelRow = {
   asset_type: "text",
   quality_tier: "best",
@@ -710,6 +753,7 @@ function chain(result: { data: unknown; error: { message: string } | null }) {
 function ledger(options: {
   spend: { monthly_spend_cap_usd: string; spend_usd: string }[];
   responses: { status?: number; body: unknown }[];
+  draft?: boolean;
 }) {
   const inserted: Record<string, unknown>[] = [];
   const requests: { url: string; body: unknown }[] = [];
@@ -732,10 +776,10 @@ function ledger(options: {
             return filter;
           },
           maybeSingle() {
+            const catalog = options.draft ? [draftTextRow, textRow, imageRow, standardImageRow] : [textRow, imageRow, standardImageRow];
             const match =
-              [textRow, imageRow, standardImageRow].find(
-                (row) => row.asset_type === filters.asset_type && row.quality_tier === filters.quality_tier,
-              ) ?? null;
+              catalog.find((row) => row.asset_type === filters.asset_type && row.quality_tier === filters.quality_tier) ??
+              null;
             return Promise.resolve({ data: match, error: null });
           },
         };
@@ -878,12 +922,77 @@ test("each paid call writes a generations cost row, including a picture that fai
   }
 });
 
+test("a rewrite that fails still redos the picture with one different-composition line", async () => {
+  const direction = "close-up, warm evening light, no people";
+  const stored = `A jar on a wooden table, ${direction}.`;
+  const one = brief({ pictureDirection: direction, imagePrompt: stored });
+  const previous = alignImagePrompt(stored, "4:5", { onImageText: "FOCUS", subject: "a glass jar of hot sauce" });
+  const sent: GenerateRequest[] = [];
+  const image = await redoImagePiece({
+    brief: one,
+    workspaceId,
+    userId,
+    variant: 1,
+    match: { onImageText: "FOCUS", subject: "a glass jar of hot sauce" },
+    pictureTakes: { lastPrompt: previous, priorPrompts: [] },
+    generateImpl: async (request) => {
+      sent.push(request);
+      if (request.qualityTier === "draft") return reply("nope");
+      return reply("Image ready.", [PNG]);
+    },
+    onImage: async () => undefined,
+  });
+  expect(image.complete).toBe(true);
+  expect(sent.map((request) => request.qualityTier)).toEqual(["draft", "best"]);
+  const prompt = sent[1]?.prompt ?? "";
+  expect(prompt).toContain("use a noticeably different composition than before");
+  expect(prompt).toContain(direction);
+  expect(prompt).toContain("render exactly this and no other words: FOCUS");
+  expect(prompt).toContain("a glass jar of hot sauce");
+  expect(prompt.match(/Aspect ratio:/g)).toHaveLength(1);
+  expect(prompt.endsWith("Aspect ratio: 4:5")).toBe(true);
+  expect(prompt).not.toBe(previous);
+  expect(one.imagePrompt).toBe(stored);
+});
+
+test("the monthly cap blocks the cheap rewrite before any provider call", async () => {
+  const spies = ["log", "info", "warn", "error", "debug"].map((method) =>
+    vi.spyOn(console, method as "error").mockImplementation(() => undefined),
+  );
+  try {
+    const capped = ledger({
+      draft: true,
+      spend: [{ monthly_spend_cap_usd: "0.000500", spend_usd: "0" }],
+      responses: [{ body: textBody }, { body: imageBody }],
+    });
+    const stored: string[] = [];
+    const image = await redoImagePiece({
+      brief: brief(),
+      workspaceId,
+      userId,
+      variant: 1,
+      pictureTier: "best",
+      generateImpl: (request) => generate(request, { supabase: capped.supabase, fetchImpl: capped.fetchImpl, apiKey: KEY }),
+      onImage: async () => {
+        stored.push("image");
+      },
+    });
+    expect(image).toEqual({ error: POST_CAP_MESSAGE, complete: false });
+    expect(stored).toEqual([]);
+    expect(capped.requests).toHaveLength(0);
+    expect(capped.inserted).toHaveLength(0);
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
+});
+
 test("a redo blocked by the monthly cap logs nothing and keeps the other piece", async () => {
   const spies = ["log", "info", "warn", "error", "debug"].map((method) =>
     vi.spyOn(console, method as "error").mockImplementation(() => undefined),
   );
   try {
     const capped = ledger({
+      draft: true,
       spend: [{ monthly_spend_cap_usd: "0.150000", spend_usd: "0.150000" }],
       responses: [{ body: imageBody }, { body: textBody }],
     });
