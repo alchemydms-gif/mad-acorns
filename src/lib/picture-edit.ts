@@ -16,6 +16,8 @@ import {
 import { DEFAULT_IMAGE_EDITOR, editCallCeilingMicros } from "@/lib/ai/image-edit";
 import { imageFileFromSrc } from "@/lib/make-post";
 import { pieceCall, type HistoryCall } from "@/lib/piece-calls";
+import type { LogoCorner } from "@/lib/logo-copy";
+import { withClearCorners } from "@/lib/logo-overlay";
 import { composeImagePrompt } from "@/lib/platform-norms";
 import { COST_UNLOGGED_MESSAGE, pictureNoteProblem } from "@/lib/post-view";
 import { editPrompt } from "@/lib/test-edits-view";
@@ -30,8 +32,8 @@ export type PictureEditRun =
   | { ok: true; calls: HistoryCall[]; imageSrc: string; warning: string }
   | { ok: false; error: unknown };
 
-export function pictureEditPrompt(note: string, ratio: string): string {
-  return composeImagePrompt(editPrompt(note.trim()), ratio);
+export function pictureEditPrompt(note: string, ratio: string, corners: readonly LogoCorner[] = []): string {
+  return withClearCorners(composeImagePrompt(editPrompt(note.trim()), ratio), corners);
 }
 
 export function ceilingMicros(maxCostUsd: number, modelId: string): number {
@@ -118,11 +120,12 @@ export async function runPictureEdit(input: {
   ratio: string;
   image: GenerateImageInput;
   mode: PictureEditMode;
+  logoCorners?: readonly LogoCorner[];
   generateImpl?: GenerateFn;
 }): Promise<PictureEditRun> {
   const problem = pictureNoteProblem(input.note);
   if (problem) return { ok: false, error: new Error(problem) };
-  const prompt = pictureEditPrompt(input.note, input.ratio);
+  const prompt = pictureEditPrompt(input.note, input.ratio, input.logoCorners ?? []);
   if (prompt.includes(input.image.base64)) return { ok: false, error: new Error("The note could not be sent.") };
   const call = input.generateImpl ?? generate;
   let tier: "draft" | "best" = input.mode === "precise" ? "best" : "draft";

@@ -13,6 +13,9 @@ import {
 } from "@/lib/ai/image-edit";
 import { ModelConfigError, getModel } from "@/lib/ai/models";
 import { DRAFT_IMAGE_BUCKET, DRAFT_URL_SECONDS, isDraftImageUrl } from "@/lib/draft-image";
+import type { LogoCorner } from "@/lib/logo-copy";
+import { withClearCorners } from "@/lib/logo-overlay";
+import { cornersOf, displayImagePath, parseStoredPlacements } from "@/lib/picture-logos";
 import { formatUsdExact, historyTimeLabel } from "@/lib/history-view";
 import {
   EDIT_PICTURE_MAX_BYTES,
@@ -50,7 +53,7 @@ async function signedPreview(supabase: SupabaseClient, path: string): Promise<st
 export async function listTestEditSources(supabase: SupabaseClient, workspaceId: string): Promise<TestEditSource[]> {
   const drafts = await supabase
     .from("post_drafts")
-    .select("id, workspace_id, created_at, image_path")
+    .select("id, workspace_id, created_at, image_path, finished_image_path")
     .eq("workspace_id", workspaceId)
     .order("created_at", { ascending: false })
     .limit(12);
@@ -59,7 +62,7 @@ export async function listTestEditSources(supabase: SupabaseClient, workspaceId:
   const pictures = ids.length
     ? await supabase
         .from("post_draft_pictures")
-        .select("id, post_draft_id, workspace_id, image_path, created_at")
+        .select("id, post_draft_id, workspace_id, image_path, finished_image_path, created_at")
         .eq("workspace_id", workspaceId)
         .in("post_draft_id", ids)
     : { data: [], error: null };
@@ -77,7 +80,15 @@ export async function listTestEditSources(supabase: SupabaseClient, workspaceId:
       if (!best) return row;
       return String(row.created_at ?? "") > String(best.created_at ?? "") ? row : best;
     }, null);
-    const path = typeof newest?.image_path === "string" ? newest.image_path : typeof draft.image_path === "string" ? draft.image_path : "";
+    const path =
+      displayImagePath(
+        typeof newest?.image_path === "string" ? newest.image_path : typeof draft.image_path === "string" ? draft.image_path : "",
+        typeof newest?.finished_image_path === "string"
+          ? newest.finished_image_path
+          : typeof draft.finished_image_path === "string"
+            ? draft.finished_image_path
+            : null,
+      ) ?? "";
     if (!path) continue;
     const previewUrl = await signedPreview(supabase, path);
     if (!previewUrl) continue;
@@ -93,11 +104,11 @@ export async function loadTestEditPicture(
   supabase: SupabaseClient,
   workspaceId: string,
   sourceId: string,
-): Promise<{ image: GenerateImageInput } | { error: string }> {
+): Promise<{ image: GenerateImageInput; logoCorners: LogoCorner[] } | { error: string }> {
   const parsed = parseSourceId(sourceId);
   if (!parsed) return { error: PICTURE_CLOSED };
   const table = parsed.kind === "draft" ? "post_drafts" : "post_draft_pictures";
-  const row = await supabase.from(table).select("id, workspace_id, image_path").eq("id", parsed.id).maybeSingle();
+  const row = await supabase.from(table).select("id, workspace_id, image_path, logo_placements").eq("id", parsed.id).maybeSingle();
   if (row.error || !row.data) return { error: PICTURE_CLOSED };
   if (asUuid(row.data.workspace_id) !== workspaceId) return { error: PICTURE_CLOSED };
   const path = typeof row.data.image_path === "string" ? row.data.image_path : "";
@@ -105,7 +116,9 @@ export async function loadTestEditPicture(
   const downloaded = await supabase.storage.from(DRAFT_IMAGE_BUCKET).download(path);
   if (downloaded.error || !downloaded.data) return { error: PICTURE_CLOSED };
   const bytes = new Uint8Array(await downloaded.data.arrayBuffer());
-  return imageFromBytes(bytes, "");
+  const loaded = imageFromBytes(bytes, "");
+  if ("error" in loaded) return loaded;
+  return { ...loaded, logoCorners: cornersOf(parseStoredPlacements(row.data.logo_placements)) };
 }
 
 export function imageFromBytes(bytes: Uint8Array, hinted: string): { image: GenerateImageInput } | { error: string } {
@@ -184,6 +197,7 @@ export async function runTestEdits(input: {
   userId: string;
   note: string;
   image: GenerateImageInput;
+  logoCorners?: readonly LogoCorner[];
   generateImpl?: typeof generate;
   fixture?: boolean;
 }): Promise<{ error: string; tiles: TestEditTile[] }> {
@@ -191,7 +205,7 @@ export async function runTestEdits(input: {
   const problem = noteProblem(input.note);
   if (problem) return { error: problem, tiles: [] };
   if (input.fixture) return { error: "", tiles: fixtureTiles() };
-  const prompt = editPrompt(input.note);
+  const prompt = withClearCorners(editPrompt(input.note), input.logoCorners ?? []);
   const generateImpl = input.generateImpl ?? generate;
   const tiles: TestEditTile[] = [];
   for (const modelId of IMAGE_EDIT_MODELS) {

@@ -8,6 +8,7 @@ import { AppShell } from "@/components/app-shell";
 import { BriefScreen } from "@/components/brief-screen";
 import { ShapeScreen } from "@/components/shape-screen";
 import { briefErrorMessage, loadPostEstimate, loadShapeScreen, loadTypicalPerVersion } from "@/lib/brief-shape";
+import { listWorkspaceLogos } from "@/lib/logos";
 import { loadDraftProgress, makeErrorMessage } from "@/lib/post-drafts";
 import type { DraftProgress } from "@/lib/post-view";
 import { LOAD_MESSAGE, NO_IDEA_MESSAGE } from "@/lib/brief-view";
@@ -96,6 +97,7 @@ async function ShapeGate() {
     const estimate = await loadPostEstimate(supabase, screen.brief.variations, handleCount);
     const typicalPerVersionUsd = await loadTypicalPerVersion(supabase, current.id, handleCount);
     let draftState: DraftProgress = "none";
+    let logoLibrary: { id: string; name: string }[] = [];
     try {
       draftState = await loadDraftProgress(supabase, current.id, screen.version, screen.brief.variations);
     } catch (error) {
@@ -105,6 +107,11 @@ async function ShapeGate() {
           <LoadError message={makeErrorMessage(error)} />
         </>
       );
+    }
+    try {
+      logoLibrary = (await listWorkspaceLogos(supabase, current.id)).map((logo) => ({ id: logo.id, name: logo.name }));
+    } catch {
+      logoLibrary = [];
     }
     return (
       <>
@@ -122,6 +129,7 @@ async function ShapeGate() {
           estimate={estimate}
           typicalPerVersionUsd={typicalPerVersionUsd}
           draftState={draftState}
+          logoLibrary={logoLibrary}
         />
       </>
     );

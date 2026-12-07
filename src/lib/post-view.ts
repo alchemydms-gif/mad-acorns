@@ -115,6 +115,8 @@ export type PictureVersionView = {
   // Empty on the first picture, which still uses the caption's alt text.
   altText: string;
   altStale: boolean;
+  logoNote?: string;
+  logoOverlayFailed?: boolean;
 };
 
 export type DraftCaptionView = {

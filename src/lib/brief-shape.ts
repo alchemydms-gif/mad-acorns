@@ -64,7 +64,9 @@ import {
   SAVE_MESSAGE,
   TOO_BIG_MESSAGE,
 } from "@/lib/brief-view";
-import { listHandles, type Handle } from "@/lib/handles";
+import { HandleDataError, listHandles, type Handle } from "@/lib/handles";
+import { LogoDataError, type LogoCorner } from "@/lib/logo-copy";
+import { rememberHandleLogo, saveExactLogos } from "@/lib/picture-logos";
 import {
   INSPIRATION_BUCKET,
   loadPostDraft,
@@ -102,6 +104,10 @@ export type ShapeHandleChoice = {
   name: string;
   platform: string;
   defaultTones: string[];
+  defaultLogoId?: string | null;
+  logoCorner?: LogoCorner;
+  logoSizePercent?: number;
+  logoMarginPercent?: number;
 };
 
 export type ShapeScreenData = {
@@ -373,6 +379,10 @@ function choice(handle: Handle): ShapeHandleChoice {
     name: handle.name,
     platform: handle.platform,
     defaultTones: [...handle.defaultTones],
+    defaultLogoId: handle.defaultLogoId,
+    logoCorner: handle.logoCorner,
+    logoSizePercent: handle.logoSizePercent,
+    logoMarginPercent: handle.logoMarginPercent,
   };
 }
 
@@ -653,16 +663,26 @@ export async function saveBriefEdit(
     handles.map((handle) => briefHandleFromProfile(handle)),
   );
   if ("error" in edited) throw new BriefFlowError(edited.error);
+  let prepared = edited.brief;
+  if (prepared.logos && prepared.logos.some((slot) => slot.saveToLibrary)) {
+    try {
+      const logos = await saveExactLogos(supabase, input.workspaceId, prepared, prepared.logos);
+      prepared = { ...prepared, logos };
+    } catch (error) {
+      if (error instanceof LogoDataError) throw new BriefFlowError(error.message);
+      throw error;
+    }
+  }
   let next: CreativeBrief;
   try {
     const imagePrompt = await imagePromptForSavedEdit({
       before: current,
-      after: edited.brief,
+      after: prepared,
       workspaceId: input.workspaceId,
       userId: input.userId,
       generateImpl: input.generateImpl,
     });
-    const parsed = parseCreativeBrief({ ...edited.brief, imagePrompt });
+    const parsed = parseCreativeBrief({ ...prepared, imagePrompt });
     if (!parsed) throw new BriefFlowError(SAVE_MESSAGE);
     next = parsed;
   } catch (error) {
@@ -671,6 +691,12 @@ export async function saveBriefEdit(
   }
   if (sameBrief(current, next)) return { notice: "" };
   await persistEditedBrief(supabase, { working, previousHook: current.idea.hook, next });
+  try {
+    await rememberHandleLogo(supabase, next, handles);
+  } catch (error) {
+    if (error instanceof LogoDataError || error instanceof HandleDataError) throw new BriefFlowError(error.message);
+    throw error;
+  }
   return { notice: BRIEF_SAVED_MESSAGE };
 }
 

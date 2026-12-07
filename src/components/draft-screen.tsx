@@ -2,7 +2,8 @@
 
 import { useState, useTransition } from "react";
 import Link from "next/link";
-import { editPictureAction, makePostAction, redoPostAction, rewriteAltAction } from "@/app/shape/actions";
+import { addLogoAgainAction, editPictureAction, makePostAction, redoPostAction, rewriteAltAction } from "@/app/shape/actions";
+import { ADD_LOGO_AGAIN, LOGO_OVERLAY_FAILED } from "@/lib/logo-copy";
 import { COST_UNAVAILABLE_MESSAGE } from "@/lib/brief-view";
 import {
   ALT_RETRY_TITLE,
@@ -81,7 +82,7 @@ export function DraftScreen({
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
   const [pictureIndex, setPictureIndex] = useState<number | null>(null);
-  const [pendingPiece, setPendingPiece] = useState<"image" | "caption" | "both" | "finish" | "notes" | "precise" | "alt" | null>(null);
+  const [pendingPiece, setPendingPiece] = useState<"image" | "caption" | "both" | "finish" | "notes" | "precise" | "alt" | "logo" | null>(null);
   const [typedAlt, setTypedAlt] = useState<{ key: string; value: string } | null>(null);
   const variant = view.variants[Math.min(variantIndex, view.variants.length - 1)] ?? view.variants[0];
   const captionIndex = variant ? Math.min(tabIndex, Math.max(variant.captions.length - 1, 0)) : 0;
@@ -181,6 +182,17 @@ export function DraftScreen({
     });
   }
 
+  function addLogoAgain() {
+    if (!variant?.draftId || !selected) return;
+    setError("");
+    setPendingPiece("logo");
+    start(async () => {
+      const result = await addLogoAgainAction(workspaceId, variant.draftId, selected.id);
+      setPendingPiece(null);
+      if (result?.error) setError(result.error);
+    });
+  }
+
   function changePicture(mode: "notes" | "precise") {
     if (!variant || !selected) return;
     const problem = pictureNoteProblem(note);
@@ -210,7 +222,9 @@ export function DraftScreen({
 
   if (pending) {
     const title =
-      pendingPiece === "alt"
+      pendingPiece === "logo"
+        ? "Adding the logo"
+        : pendingPiece === "alt"
         ? ALT_RETRY_TITLE
         : pendingPiece === "notes" || pendingPiece === "precise"
         ? EDIT_PICTURE_TITLE
@@ -222,7 +236,9 @@ export function DraftScreen({
               ? REDO_BOTH_TITLE
               : GENERATING_TITLE;
     const hint =
-      pendingPiece === "alt"
+      pendingPiece === "logo"
+        ? "This does not use a model."
+        : pendingPiece === "alt"
         ? "The picture stays as it is."
         : pendingPiece === "notes" || pendingPiece === "precise"
         ? EDIT_PICTURE_HINT
@@ -303,6 +319,17 @@ export function DraftScreen({
               {variant?.hasImage ? view.pictureNote || "The picture is saved. Reload to see it." : "The picture is not ready yet."}
             </div>
           )}
+          {selected?.logoNote ? <p className="mt-2 text-sm text-muted">{selected.logoNote}</p> : null}
+          {selected?.logoOverlayFailed ? (
+            <div className="mt-2">
+              <p role="alert" className="text-sm text-danger">
+                {LOGO_OVERLAY_FAILED}
+              </p>
+              <button type="button" className={`${button} mt-2`} onClick={addLogoAgain}>
+                {ADD_LOGO_AGAIN}
+              </button>
+            </div>
+          ) : null}
           {versions.length > 1 ? (
             <div className="mt-3">
               <p className="text-sm font-semibold">{pictureVersionLabel(selectedIndex, versions.length)}</p>

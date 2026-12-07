@@ -24,6 +24,8 @@ import { type PictureTier } from "@/lib/picture-tier";
 import { VARIATIONS_MAX, VARIATIONS_MIN, type CreativeBrief } from "@/lib/brief-schema";
 import { PICK_HANDLE_MESSAGE, POST_CAP_MESSAGE } from "@/lib/brief-view";
 import { callsPayload, pieceCall, type HistoryCall } from "@/lib/piece-calls";
+import type { LogoCorner } from "@/lib/logo-copy";
+import { withClearCorners } from "@/lib/logo-overlay";
 import { ASPECT_RATIO_MARK, composeImagePrompt, pictureAspectRatio } from "@/lib/platform-norms";
 import {
   freshImageSeed,
@@ -267,6 +269,7 @@ export function buildImageRequest(input: {
   pictureTier?: PictureTier;
   match?: PictureMatch | null;
   referenceImages?: readonly ReferenceImage[];
+  logoCorners?: readonly LogoCorner[];
 }): GenerateRequest {
   const ratio = pictureAspectRatio(input.brief);
   // The stored picture prompt already includes the owner's picture direction
@@ -282,7 +285,7 @@ export function buildImageRequest(input: {
       userId: input.userId,
       assetType: IMAGE_COST_ROW.assetType,
       qualityTier: input.pictureTier === "standard" ? "standard" : IMAGE_COST_ROW.qualityTier,
-      prompt: alignImagePrompt(input.brief.imagePrompt, ratio, input.match ?? null),
+      prompt: withClearCorners(alignImagePrompt(input.brief.imagePrompt, ratio, input.match ?? null), input.logoCorners ?? []),
       imageAspectRatio: ratio,
     },
     input.referenceImages,
@@ -580,6 +583,7 @@ export async function makePost(input: {
   existing?: readonly StoredPiece[];
   pictureTier?: PictureTier;
   referenceImages?: readonly ReferenceImage[];
+  logoCorners?: readonly LogoCorner[];
   generateImpl?: GenerateFn;
   fetchImpl?: typeof fetch;
   onCaption: (caption: MadeCaption) => Promise<void>;
@@ -598,6 +602,7 @@ export async function makePost(input: {
     userId: input.userId,
     pictureTier: input.pictureTier,
     referenceImages: input.referenceImages,
+    logoCorners: input.logoCorners,
   };
   const picture = buildImageRequest(pictureRequest).prompt;
   if (!picture) return { error: NO_IMAGE_PROMPT_MESSAGE, complete: false };
@@ -715,6 +720,7 @@ export async function redoImagePiece(input: {
   pictureTakes?: PictureTakes;
   imageSeed?: number;
   referenceImages?: readonly ReferenceImage[];
+  logoCorners?: readonly LogoCorner[];
   generateImpl?: GenerateFn;
   fetchImpl?: typeof fetch;
   onImage: (image: MadeImage) => Promise<void>;
@@ -741,7 +747,8 @@ export async function redoImagePiece(input: {
     subject: match?.subject ?? "",
     generateImpl: call,
   });
-  const prompt = rewritten ? alignImagePrompt(rewritten, ratio, match) : withDifferentComposition(aligned, current);
+  const written = rewritten ? alignImagePrompt(rewritten, ratio, match) : withDifferentComposition(aligned, current);
+  const prompt = withClearCorners(written, input.logoCorners ?? []);
   if (!prompt) return { error: NO_IMAGE_PROMPT_MESSAGE, complete: false };
   const request: GenerateRequest = attachReferenceImages(
     {
@@ -793,6 +800,7 @@ export async function redoCaptionAndImage(input: {
   pictureTier?: PictureTier;
   pictureTakes?: PictureTakes;
   referenceImages?: readonly ReferenceImage[];
+  logoCorners?: readonly LogoCorner[];
   generateImpl?: GenerateFn;
   fetchImpl?: typeof fetch;
   onCaption: (caption: MadeCaption) => Promise<void>;
@@ -837,6 +845,7 @@ export async function redoCaptionAndImage(input: {
     match,
     pictureTakes: input.pictureTakes,
     referenceImages: input.referenceImages,
+    logoCorners: input.logoCorners,
     generateImpl: call,
     fetchImpl: input.fetchImpl,
     onImage: input.onImage,

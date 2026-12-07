@@ -19,9 +19,25 @@ import {
   PICTURE_ASPECT_RATIOS,
   PICTURE_DIRECTION_MAX,
   POST_TYPES,
+  type BriefLogoSlot,
   type CreativeBrief,
   type ShapeAnswers,
 } from "@/lib/brief-schema";
+import {
+  DEFAULT_LOGO_CORNER,
+  DEFAULT_LOGO_MARGIN,
+  DEFAULT_LOGO_SIZE,
+  LOGO_CORNER_LABELS,
+  LOGO_CORNERS,
+  LOGO_MARGIN_MAX,
+  LOGO_MARGIN_MIN,
+  LOGO_SIZE_MAX,
+  LOGO_SIZE_MIN,
+  CORNER_TAKEN_MESSAGE,
+  LOGO_LIMIT_MESSAGE,
+  SAVE_TO_LIBRARY_LABEL,
+  type LogoCorner,
+} from "@/lib/logo-copy";
 import {
   COST_UNAVAILABLE_MESSAGE,
   IMAGE_REWRITE_NOTE,
@@ -58,9 +74,20 @@ const button =
 const ghost =
   "inline-flex min-h-11 cursor-pointer items-center justify-center rounded-[10px] px-3 py-2.5 text-sm font-semibold text-oak disabled:cursor-not-allowed disabled:opacity-50";
 
-type HandleChoice = { id: string; name: string; platform: string; defaultTones: readonly string[] };
+type HandleChoice = {
+  id: string;
+  name: string;
+  platform: string;
+  defaultTones: readonly string[];
+  defaultLogoId?: string | null;
+  logoCorner?: LogoCorner;
+  logoSizePercent?: number;
+  logoMarginPercent?: number;
+};
 
-type PhotoChoice = { id: string; use: "inspiration" | "likeness"; consent: boolean };
+type LogoOption = { id: string; name: string };
+
+type PhotoChoice = { id: string; use: "inspiration" | "likeness" | "exact"; consent: boolean };
 
 type Draft = {
   hook: string;
@@ -84,9 +111,33 @@ const NO_KEPT_POSTS: KeptPostExamples = [];
 function photosFromBrief(brief: CreativeBrief): PhotoChoice[] {
   return brief.inspiration.items.flatMap((item) => {
     if (item.kind !== "image" || !item.id) return [];
-    const use = item.use === "likeness" ? "likeness" : "inspiration";
+    const use = item.use === "likeness" || item.use === "exact" ? item.use : "inspiration";
     return [{ id: item.id, use, consent: use === "likeness" && item.consent === true }];
   });
+}
+
+function initialLogoSlots(brief: CreativeBrief, handles: readonly HandleChoice[]): BriefLogoSlot[] {
+  if (Array.isArray(brief.logos)) return brief.logos;
+  const firstId = brief.handles[0]?.id ?? "";
+  const first = handles.find((handle) => handle.id === firstId);
+  if (!first?.defaultLogoId) return [];
+  return [
+    {
+      source: "library",
+      logoId: first.defaultLogoId,
+      photoId: "",
+      corner: first.logoCorner ?? DEFAULT_LOGO_CORNER,
+      sizePercent: first.logoSizePercent ?? DEFAULT_LOGO_SIZE,
+      marginPercent: first.logoMarginPercent ?? DEFAULT_LOGO_MARGIN,
+      saveToLibrary: false,
+    },
+  ];
+}
+
+function freeCorner(slots: readonly BriefLogoSlot[], prefer: LogoCorner): LogoCorner | null {
+  const used = new Set(slots.map((slot) => slot.corner));
+  const order = [prefer, ...LOGO_CORNERS.filter((corner) => corner !== prefer)];
+  return order.find((corner) => !used.has(corner)) ?? null;
 }
 
 function chipClass(on: boolean) {
@@ -108,6 +159,7 @@ export function BriefScreen({
   estimate,
   typicalPerVersionUsd,
   draftState,
+  logoLibrary = [],
 }: {
   workspaceId: string;
   workspaceName: string;
@@ -121,6 +173,7 @@ export function BriefScreen({
   estimate: PostEstimate | null;
   typicalPerVersionUsd: number | null;
   draftState: DraftProgress;
+  logoLibrary?: readonly LogoOption[];
 }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -156,6 +209,7 @@ export function BriefScreen({
         estimate={estimate}
         typicalPerVersionUsd={typicalPerVersionUsd}
         draftState={draftState}
+        logoLibrary={logoLibrary}
         onDone={onDone}
       />
     </main>
@@ -173,6 +227,7 @@ function Editor({
   estimate,
   typicalPerVersionUsd,
   draftState,
+  logoLibrary,
   onDone,
 }: {
   workspaceId: string;
@@ -185,6 +240,7 @@ function Editor({
   estimate: PostEstimate | null;
   typicalPerVersionUsd: number | null;
   draftState: DraftProgress;
+  logoLibrary: readonly LogoOption[];
   onDone: (result: ShapeActionResult) => void;
 }) {
   const router = useRouter();
@@ -207,6 +263,9 @@ function Editor({
   const [imageAspectRatio, setImageAspectRatio] = useState(brief.imageAspectRatio ?? "");
   const [photoChoices, setPhotoChoices] = useState(() => photosFromBrief(brief));
   const [photoError, setPhotoError] = useState("");
+  const [logosTouched, setLogosTouched] = useState(Array.isArray(brief.logos));
+  const [logoSlots, setLogoSlots] = useState(() => initialLogoSlots(brief, handles));
+  const [logoError, setLogoError] = useState("");
   const directionCount = Array.from(pictureDirection.replace(/\s+/g, " ").trim()).length;
   const defaults = new Set(handles.filter((handle) => handleIds.includes(handle.id)).flatMap((handle) => handle.defaultTones));
   const customTones = tones.filter((tone) => !(DEFAULT_TONES as readonly string[]).includes(tone));
@@ -281,9 +340,33 @@ function Editor({
     setImageAspectRatio(brief.imageAspectRatio ?? "");
     setPhotoChoices(photosFromBrief(brief));
     setPhotoError("");
+    setLogosTouched(Array.isArray(brief.logos));
+    setLogoSlots(initialLogoSlots(brief, handles));
+    setLogoError("");
   }
 
-  function changePhoto(id: string, use: "inspiration" | "likeness", consent?: boolean) {
+  function preferCorner(): LogoCorner {
+    const first = handles.find((handle) => handle.id === handleIds[0]);
+    return first?.logoCorner ?? DEFAULT_LOGO_CORNER;
+  }
+
+  function saveLogoSlots(nextSlots: BriefLogoSlot[], photos: PhotoChoice[] = photoChoices) {
+    setLogosTouched(true);
+    setLogoSlots(nextSlots);
+    setLogoError("");
+    enqueue(async () => {
+      const result = await briefEditAction(payload(draft(), { photoUses: photos, logos: nextSlots }));
+      if (result.error) {
+        revert();
+        onDone(result);
+        return;
+      }
+      onDone(result);
+      if (result.notice) router.refresh();
+    });
+  }
+
+  function changePhoto(id: string, use: "inspiration" | "likeness" | "exact", consent?: boolean) {
     const chosen = choosePhotoUse(photoChoices, id, use, consent);
     if ("error" in chosen) {
       setPhotoError(chosen.error);
@@ -291,31 +374,35 @@ function Editor({
     }
     setPhotoError("");
     setPhotoChoices(chosen.photos);
+    let nextSlots = logoSlots.filter((slot) => slot.source !== "exact" || chosen.photos.some((photo) => photo.id === slot.photoId && photo.use === "exact"));
+    if (use === "exact" && !nextSlots.some((slot) => slot.photoId === id)) {
+      const corner = freeCorner(nextSlots, preferCorner());
+      if (!corner) {
+        setLogoError(LOGO_LIMIT_MESSAGE);
+        setPhotoChoices(photoChoices);
+        return;
+      }
+      nextSlots = [
+        ...nextSlots,
+        {
+          source: "exact",
+          logoId: "",
+          photoId: id,
+          corner,
+          sizePercent: handles.find((handle) => handle.id === handleIds[0])?.logoSizePercent ?? DEFAULT_LOGO_SIZE,
+          marginPercent: handles.find((handle) => handle.id === handleIds[0])?.logoMarginPercent ?? DEFAULT_LOGO_MARGIN,
+          saveToLibrary: false,
+        },
+      ];
+    }
+    const sendLogos = use === "exact" || logoSlots.some((slot) => slot.photoId === id);
+    if (sendLogos) {
+      setLogosTouched(true);
+      setLogoSlots(nextSlots);
+    }
     const next = draft();
     enqueue(async () => {
-      const body = new FormData();
-      body.set("workspaceId", workspaceId);
-      const line = (value: string) => value.replace(/\s+/g, " ").trim();
-      body.set(
-        "edit",
-        JSON.stringify({
-          hook: next.hook,
-          tones: next.tones,
-          goal: line(next.goal),
-          takeaway: next.takeaway,
-          handleIds: next.handleIds,
-          postType: line(next.postType),
-          look: line(next.look),
-          mustInclude: next.mustInclude,
-          callToAction: next.callToAction,
-          angle: next.angle,
-          keyMessage: next.keyMessage,
-          visualConcept: next.visualConcept,
-          pictureDirection: next.pictureDirection,
-          imageAspectRatio: next.imageAspectRatio,
-          photoUses: chosen.photos,
-        }),
-      );
+      const body = payload(next, { photoUses: chosen.photos, ...(sendLogos ? { logos: nextSlots } : {}) });
       const result = await briefEditAction(body);
       if (result.error) {
         revert();
@@ -327,7 +414,7 @@ function Editor({
     });
   }
 
-  function payload(next: Draft) {
+  function payload(next: Draft, extra?: { photoUses?: PhotoChoice[]; logos?: BriefLogoSlot[] }) {
     const line = (value: string) => value.replace(/\s+/g, " ").trim();
     const body = new FormData();
     body.set("workspaceId", workspaceId);
@@ -348,7 +435,8 @@ function Editor({
         visualConcept: next.visualConcept,
         pictureDirection: next.pictureDirection,
         imageAspectRatio: next.imageAspectRatio,
-        ...(photoChoices.length > 0 ? { photoUses: photoChoices } : {}),
+        ...(extra?.photoUses ? { photoUses: extra.photoUses } : photoChoices.length > 0 ? { photoUses: photoChoices } : {}),
+        ...(extra?.logos ? { logos: extra.logos } : logosTouched ? { logos: logoSlots } : {}),
       }),
     );
     return body;
@@ -485,15 +573,14 @@ function Editor({
                           value={choice.use}
                           disabled={pending}
                           onChange={(event) => {
-                            const value = event.target.value === "likeness" ? "likeness" : "inspiration";
-                            changePhoto(choice.id, value);
+                            const value = event.target.value;
+                            const use = value === "likeness" || value === "exact" ? value : "inspiration";
+                            changePhoto(choice.id, use);
                           }}
                         >
                           <option value="inspiration">{INSPIRATION_OPTION}</option>
                           <option value="likeness">{LIKENESS_OPTION}</option>
-                          <option value="exact" disabled>
-                            {EXACT_OPTION}
-                          </option>
+                          <option value="exact">{EXACT_OPTION}</option>
                         </select>
                         {choice.use === "likeness" ? (
                           <label className="mt-2 flex min-h-11 items-center gap-2">
@@ -504,6 +591,22 @@ function Editor({
                               onChange={(event) => changePhoto(choice.id, "likeness", event.target.checked)}
                             />
                             {CONSENT_LABEL}
+                          </label>
+                        ) : null}
+                        {choice.use === "exact" ? (
+                          <label className="mt-2 flex min-h-11 items-center gap-2">
+                            <input
+                              type="checkbox"
+                              checked={logoSlots.some((slot) => slot.photoId === choice.id && slot.saveToLibrary)}
+                              disabled={pending}
+                              onChange={(event) => {
+                                const next = logoSlots.map((slot) =>
+                                  slot.photoId === choice.id ? { ...slot, saveToLibrary: event.target.checked } : slot,
+                                );
+                                saveLogoSlots(next, photoChoices.map((photo) => (photo.id === choice.id ? { ...photo, use: "exact" as const, consent: false } : photo)));
+                              }}
+                            />
+                            {SAVE_TO_LIBRARY_LABEL}
                           </label>
                         ) : null}
                       </div>
@@ -524,6 +627,153 @@ function Editor({
               ) : null}
             </div>
           )}
+        </Field>
+        <Field label="Logo">
+          <p className="text-sm text-muted">
+            Drawn on the finished picture. The picture model never sees it. One logo per corner, up to four.
+          </p>
+          <div className="mt-3 space-y-3">
+            {logoSlots.map((slot) => {
+              const exact = slot.source === "exact";
+              const photo = brief.inspiration.items.find((item) => item.id === slot.photoId);
+              return (
+                <div key={`${slot.source}:${slot.logoId || slot.photoId}`} className="rounded-[10px] border border-line p-3">
+                  {exact ? (
+                    <p className="font-semibold">{photo?.label ?? "As-is photo"}</p>
+                  ) : (
+                    <label className="block font-semibold" htmlFor={`logo-${slot.logoId}`}>
+                      Logo
+                      <select
+                        id={`logo-${slot.logoId}`}
+                        className={`${control} mt-1`}
+                        value={slot.logoId}
+                        disabled={pending}
+                        onChange={(event) => {
+                          const logoId = event.target.value;
+                          if (logoSlots.some((item) => item.logoId === logoId && item !== slot)) return;
+                          saveLogoSlots(logoSlots.map((item) => (item === slot ? { ...item, logoId } : item)));
+                        }}
+                      >
+                        {logoLibrary.map((logo) => (
+                          <option key={logo.id} value={logo.id}>
+                            {logo.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  <div className="mt-2 grid gap-2 min-[640px]:grid-cols-3">
+                    <label className="text-sm font-semibold">
+                      Corner
+                      <select
+                        className={`${control} mt-1`}
+                        value={slot.corner}
+                        disabled={pending}
+                        aria-label={`Corner for ${exact ? (photo?.label ?? "as-is photo") : "logo"}`}
+                        onChange={(event) => {
+                          const corner = event.target.value as LogoCorner;
+                          if (logoSlots.some((item) => item !== slot && item.corner === corner)) {
+                            setLogoError(CORNER_TAKEN_MESSAGE);
+                            return;
+                          }
+                          saveLogoSlots(logoSlots.map((item) => (item === slot ? { ...item, corner } : item)));
+                        }}
+                      >
+                        {LOGO_CORNERS.map((corner) => (
+                          <option key={corner} value={corner} disabled={logoSlots.some((item) => item !== slot && item.corner === corner)}>
+                            {LOGO_CORNER_LABELS[corner]}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="text-sm font-semibold">
+                      Size (% of width)
+                      <input
+                        type="number"
+                        min={LOGO_SIZE_MIN}
+                        max={LOGO_SIZE_MAX}
+                        step="1"
+                        className={`${control} mt-1`}
+                        value={slot.sizePercent}
+                        disabled={pending}
+                        aria-label="Logo size"
+                        onChange={(event) => {
+                          const sizePercent = Number(event.target.value);
+                          setLogoSlots(logoSlots.map((item) => (item === slot ? { ...item, sizePercent } : item)));
+                        }}
+                        onBlur={() => saveLogoSlots(logoSlots)}
+                      />
+                    </label>
+                    <label className="text-sm font-semibold">
+                      Gap (% of width)
+                      <input
+                        type="number"
+                        min={LOGO_MARGIN_MIN}
+                        max={LOGO_MARGIN_MAX}
+                        step="1"
+                        className={`${control} mt-1`}
+                        value={slot.marginPercent}
+                        disabled={pending}
+                        aria-label="Logo gap"
+                        onChange={(event) => {
+                          const marginPercent = Number(event.target.value);
+                          setLogoSlots(logoSlots.map((item) => (item === slot ? { ...item, marginPercent } : item)));
+                        }}
+                        onBlur={() => saveLogoSlots(logoSlots)}
+                      />
+                    </label>
+                  </div>
+                  {exact ? null : (
+                    <button
+                      type="button"
+                      className={`${ghost} mt-2`}
+                      disabled={pending}
+                      onClick={() => saveLogoSlots(logoSlots.filter((item) => item !== slot))}
+                    >
+                      Remove logo
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          {logoError ? (
+            <p role="alert" className="mt-2 text-sm text-danger">
+              {logoError}
+            </p>
+          ) : null}
+          <button
+            type="button"
+            className={`${button} mt-3`}
+            disabled={pending || logoSlots.length >= 4}
+            onClick={() => {
+              const corner = freeCorner(logoSlots, preferCorner());
+              const unused = logoLibrary.find((logo) => !logoSlots.some((slot) => slot.logoId === logo.id));
+              if (!unused) {
+                setLogoError(logoLibrary.length === 0 ? "Add a logo on the Handles page first." : "That logo is already on this picture.");
+                return;
+              }
+              if (!corner) {
+                setLogoError(LOGO_LIMIT_MESSAGE);
+                return;
+              }
+              const first = handles.find((handle) => handle.id === handleIds[0]);
+              saveLogoSlots([
+                ...logoSlots,
+                {
+                  source: "library",
+                  logoId: unused.id,
+                  photoId: "",
+                  corner,
+                  sizePercent: first?.logoSizePercent ?? DEFAULT_LOGO_SIZE,
+                  marginPercent: first?.logoMarginPercent ?? DEFAULT_LOGO_MARGIN,
+                  saveToLibrary: false,
+                },
+              ]);
+            }}
+          >
+            Add a logo
+          </button>
         </Field>
         <Field label="Angle" htmlFor="b-angle">
           <textarea
@@ -642,6 +892,24 @@ function Editor({
                   onClick={() => {
                     const next = on ? handleIds.filter((id) => id !== handle.id) : [...handleIds, handle.id];
                     setHandleIds(next);
+                    if (!logosTouched) {
+                      const first = handles.find((item) => item.id === next[0]);
+                      setLogoSlots(
+                        first?.defaultLogoId
+                          ? [
+                              {
+                                source: "library",
+                                logoId: first.defaultLogoId,
+                                photoId: "",
+                                corner: first.logoCorner ?? DEFAULT_LOGO_CORNER,
+                                sizePercent: first.logoSizePercent ?? DEFAULT_LOGO_SIZE,
+                                marginPercent: first.logoMarginPercent ?? DEFAULT_LOGO_MARGIN,
+                                saveToLibrary: false,
+                              },
+                            ]
+                          : logoSlots.filter((slot) => slot.source === "exact"),
+                      );
+                    }
                     commit(draft({ handleIds: next }));
                   }}
                 >

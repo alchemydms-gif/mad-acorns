@@ -4,6 +4,8 @@ import { revalidatePath } from "next/cache";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { LogoDataError } from "@/lib/logo-copy";
+import { prepareLogoPng } from "@/lib/logo-file";
 import {
   addPostLink,
   addPostPhoto,
@@ -144,13 +146,26 @@ export async function addPhotoAction(formData: FormData): Promise<PostInputActio
   const access = await memberClient(String(formData.get("workspaceId") ?? ""));
   if (!access.workspaceId) return { error: "Unknown workspace.", field: "form" };
   try {
-    const bytes = parsePhotoBytes(new Uint8Array(await file.arrayBuffer()));
+    let bytes = parsePhotoBytes(new Uint8Array(await file.arrayBuffer()));
+    let contentType = file.type;
+    let fileName = file.name;
+    const svg = contentType.trim().toLowerCase() === "image/svg+xml" || fileName.toLowerCase().endsWith(".svg");
+    if (svg) {
+      try {
+        const prepared = await prepareLogoPng(bytes);
+        bytes = prepared.bytes;
+        contentType = "image/png";
+        if (fileName.toLowerCase().endsWith(".svg")) fileName = `${fileName.slice(0, -4)}.png`;
+      } catch (error) {
+        throw error instanceof LogoDataError ? new PostInputError(error.message) : error;
+      }
+    }
     await addPostPhoto(access.supabase, {
       workspaceId: access.workspaceId,
       note: String(formData.get("note") ?? ""),
       bytes,
-      contentType: file.type,
-      fileName: file.name,
+      contentType,
+      fileName,
     });
   } catch (error) {
     return { error: actionMessage(error), field: noteField(error) };

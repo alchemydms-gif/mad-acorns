@@ -629,9 +629,9 @@ export async function addPostPhoto(
     fileName: string;
   },
 ): Promise<PostImage> {
-  const contentType = parsePhotoContentType(input.contentType);
   const bytes = parsePhotoBytes(input.bytes);
   const fileName = parsePhotoFileName(input.fileName);
+  const contentType = parsePhotoContentType(input.contentType);
   const row = await ensureOpen(supabase, input.workspaceId, parseNote(input.note));
   const items = await listForInput(supabase, row.id);
   if (items.filter((item) => item.kind === "image").length >= PHOTO_MAX_COUNT) {
