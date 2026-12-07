@@ -12,6 +12,7 @@ export const HISTORY_LOAD_MESSAGE = "We couldn't load history. Try again.";
 export const HISTORY_EMPTY = "No posts yet. When you make a post, it shows up here.";
 export const HISTORY_NONE = "No posts match. Try another word.";
 export const HISTORY_READ = "This page only reads what was already made.";
+export const OPEN_IN_DRAFT = "Open in draft";
 export const HISTORY_EARLIER = "Earlier takes stay in the record. The captions and picture above are the latest.";
 export const HISTORY_PROMPTS_MISSING = "Prompts and models were not saved with this post.";
 export const HISTORY_OLDER_COST = "Posts made before this update don't have a saved cost.";

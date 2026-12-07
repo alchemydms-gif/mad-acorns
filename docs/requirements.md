@@ -36,6 +36,8 @@ The creative brief is the product's core object: every prompt is compiled from i
 
 Dave decided the brief grows three editable fields the model fills in the same brief call: angle (why the post works), key message (one sentence), and visual concept (one sentence for the picture). A plain-code compiler writes one caption prompt per handle. The same brief call writes the picture prompt; a later edit that changes the picture rewrites only that prompt with the cheap text model. Older briefs without the new fields still open. Captions are priced one per handle: versions × (handles × top text ceiling + one image ceiling). The interview table below is the earlier draft. Where it disagrees with this paragraph or with `docs/mocks/README.md`, those later decisions win.
 
+Recorded 7 December 2026. A post in History can be opened again on the draft screen. That screen uses the brief version the post was made from, and shows the prompt that was sent for each piece. Redoing a piece stays on that post and does not change the post currently being written. `/draft` with no id is still the latest post.
+
 *User flow: interview to publish. One editable brief drives every asset; nothing posts without approval.*
 
 ```mermaid

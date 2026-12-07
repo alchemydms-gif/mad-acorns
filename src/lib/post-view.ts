@@ -36,6 +36,14 @@ export const OPEN_PICTURE = "Open picture";
 export const PICTURE_LINK_MESSAGE = "The picture link needs a reload. Refresh this page.";
 export const PARTIAL_MESSAGE = "Part of this post is still missing.";
 export const NO_DRAFT_MESSAGE = "This brief doesn't have a draft yet.";
+export const DRAFT_NOT_FOUND_MESSAGE = "That post isn't in this workspace.";
+export const PROMPT_SENT = "Prompt sent";
+export const PICTURE_PROMPT_SENT = "Prompt sent for the picture";
+export const CAPTION_PROMPT_SENT = "Prompt sent for the caption";
+export const PROMPT_NOT_SAVED = "The prompt for this piece wasn't saved.";
+export const REOPENED_NOTE =
+  "This is a saved post. Redo stays on this post and does not change the one you're writing now.";
+export const BACK_TO_HISTORY = "Back to history";
 export const MAKE_ONE = "Make the post";
 export const MAKE_MANY = "Make the posts";
 export const REDO_MISSING_MESSAGE = "That piece isn't ready to redo yet.";
@@ -48,6 +56,20 @@ const VERSION_LETTERS = "ABCDE";
 
 export type DraftProgress = "none" | "partial" | "ready";
 
+export type PiecePrompt = {
+  label: string;
+  prompt: string;
+};
+
+// The exact text that was sent. An empty prompt is left out.
+export function piecePrompts(calls: readonly { prompt: string }[]): PiecePrompt[] {
+  const kept = calls.filter((call) => call.prompt.trim().length > 0);
+  return kept.map((call, index) => ({
+    label: kept.length > 1 ? `${PROMPT_SENT} ${index + 1}` : PROMPT_SENT,
+    prompt: call.prompt,
+  }));
+}
+
 export type DraftCaptionView = {
   handleId: string;
   handleName: string;
@@ -56,9 +78,11 @@ export type DraftCaptionView = {
   hashtags: string[];
   altText: string;
   limit: number;
+  prompts: PiecePrompt[];
 };
 
 export type DraftVariantView = {
+  draftId: string;
   variant: number;
   label: string;
   status: "partial" | "ready";
@@ -66,10 +90,13 @@ export type DraftVariantView = {
   imageUrl: string | null;
   // The one picture's shape, the same frame for every handle on this version.
   ratio: string;
+  imagePrompts: PiecePrompt[];
   captions: DraftCaptionView[];
 };
 
 export type DraftView = {
+  // Set when this screen is one saved post. Empty on /draft, which is the latest.
+  draftId: string;
   hook: string;
   notice: string;
   canFinish: boolean;

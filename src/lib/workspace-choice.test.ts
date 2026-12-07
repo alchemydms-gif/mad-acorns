@@ -22,6 +22,9 @@ test("a Handles visit survives the cookie hop, and other addresses do not", () =
   expect(continueDestination(enter, "/shape")).toBe("/shape");
   expect(continueDestination(enter, "/history")).toBe("/history");
   expect(continueDestination(enter, "/draft")).toBe("/draft");
+  expect(continueDestination(enter, `/draft/${garden}`)).toBe(`/draft/${garden}`);
+  expect(continueDestination(enter, "/draft/not-a-uuid")).toBe("/");
+  expect(continueDestination(enter, `/draft/${garden}/extra`)).toBe("/");
   expect(continueDestination(enter, null)).toBe("/");
   expect(continueDestination(enter, "/settings")).toBe("/");
   expect(continueDestination(enter, "https://example.com")).toBe("/");

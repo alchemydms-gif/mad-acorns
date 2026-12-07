@@ -9,6 +9,7 @@ import { DraftScreen } from "@/components/draft-screen";
 import type { DraftView } from "@/lib/post-view";
 
 const view: DraftView = {
+  draftId: "",
   hook: "This year everyone's getting hot sauce.",
   notice: "This would go over the monthly budget. Ask Dave to raise the cap.",
   canFinish: true,
@@ -17,12 +18,14 @@ const view: DraftView = {
   imageRedoLabel: "Redo image · up to $0.15",
   variants: [
     {
+      draftId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
       variant: 1,
       label: "Version A",
       status: "partial",
       hasImage: true,
       imageUrl: "https://files.example/storage/v1/object/sign/post-draft-images/a/b/picture.png?token=short-lived",
       ratio: "4:5",
+      imagePrompts: [{ label: "Prompt sent", prompt: "EXACT PICTURE PROMPT" }],
       captions: [
         {
           handleId: "22222222-2222-4222-8222-222222222222",
@@ -32,6 +35,7 @@ const view: DraftView = {
           hashtags: ["#hotsauce"],
           altText: "A jar of red sauce on a wooden table.",
           limit: 2200,
+          prompts: [{ label: "Prompt sent", prompt: "EXACT CAPTION PROMPT" }],
         },
       ],
     },
@@ -56,7 +60,28 @@ test("the draft screen shows each redo with its ceiling before the click", () =>
   expect(html).toContain("Nothing is posted.");
   expect(html).toContain("Redo image · up to $0.15");
   expect(html).toContain("Redo caption · up to $0.18");
+  expect(html).toContain("EXACT PICTURE PROMPT");
+  expect(html).toContain("EXACT CAPTION PROMPT");
+  expect(html).toContain("Prompt sent for the picture");
+  expect(html).toContain("Prompt sent for the caption");
   expect(html).not.toContain("Approve");
+  expect(html).not.toContain("This is a saved post.");
+});
+
+test("a reopened post shows the saved prompts and does not offer to finish the open post", () => {
+  const html = renderToStaticMarkup(
+    <DraftScreen
+      workspaceId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+      view={{ ...view, draftId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", canFinish: true }}
+    />,
+  );
+  expect(html).toContain("This is a saved post.");
+  expect(html).toContain("Back to history");
+  expect(html).toContain("<details");
+  expect(html).not.toContain("Finish the post");
+  expect(html).toContain("Wear gloves when you bottle the hot sauce.");
+  expect(html).toContain("<pre");
+  expect(html).toContain("EXACT CAPTION PROMPT");
 });
 
 test("the picture frame stays on the picture's ratio when another handle is selected", () => {
