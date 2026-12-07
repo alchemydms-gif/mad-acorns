@@ -9,7 +9,15 @@ import { IMAGE_PROMPT_MAX } from "@/lib/brief-schema";
 import type { GenerateRequest, GenerateResult } from "@/lib/ai/gateway";
 import { applyShapeIntent, briefErrorMessage, saveBriefEdit } from "@/lib/brief-shape";
 import { SAVE_MESSAGE, type ShapeActionResult } from "@/lib/brief-view";
-import { makeCurrentPost, makeErrorMessage, redoCurrentPiece, redoDraftById } from "@/lib/post-drafts";
+import {
+  editCurrentPicture,
+  editDraftById,
+  makeCurrentPost,
+  makeErrorMessage,
+  redoCurrentPiece,
+  redoDraftById,
+} from "@/lib/post-drafts";
+import type { PictureEditMode } from "@/lib/picture-edit";
 import { DRAFT_NOT_FOUND_MESSAGE, REDO_MISSING_MESSAGE } from "@/lib/post-view";
 import { createClient } from "@/lib/supabase/server";
 import { parseWorkspaceId } from "@/lib/workspace-choice";
@@ -90,11 +98,13 @@ function fixtureGenerate(mode: FixtureMode) {
   };
 }
 
-type PostFixtureMode = "off" | "ok" | "cap" | "provider" | "bad" | "redo";
+type PostFixtureMode = "off" | "ok" | "cap" | "provider" | "bad" | "redo" | "edit-refuse";
 
 function postFixtureMode(cookie: string | undefined): PostFixtureMode {
   if (process.env.MAD_ACORNS_POST_FIXTURE !== "1" || process.env.NODE_ENV === "production") return "off";
-  if (cookie === "cap" || cookie === "provider" || cookie === "bad" || cookie === "redo") return cookie;
+  if (cookie === "cap" || cookie === "provider" || cookie === "bad" || cookie === "redo" || cookie === "edit-refuse") {
+    return cookie;
+  }
   return "ok";
 }
 
@@ -162,6 +172,11 @@ function postFixtureGenerate(
   return async (request) => {
     if (mode === "cap") throw new SpendCapError("This call could cost up to $0.18 and $0.00 is left this month.");
     if (mode === "provider") throw new GatewayError("The provider returned an error.", 502);
+    if (request.assetType === "image" && request.images && request.images.length > 0) {
+      if (mode === "edit-refuse" && request.qualityTier === "draft") {
+        throw new GatewayError("FLUX declined this edit.", 422);
+      }
+    }
     const result =
       request.assetType === "image"
         ? postFixtureReply(request, "Image ready.", [TINY_PNG])
@@ -190,6 +205,10 @@ function postFixtureGenerate(
                     subject: "a glass jar of red sauce",
                   }),
                 );
+    if (request.assetType === "image" && request.images && request.images.length > 0) {
+      result.modelId =
+        request.qualityTier === "best" ? "openai/gpt-image-2.6-sunburst" : "black-forest-labs/flux-3-1-image";
+    }
     await writeFixtureGeneration({
       id: result.generationId,
       workspace_id: workspaceId,
@@ -372,6 +391,56 @@ export async function redoPostAction(
           piece: kind,
           variant: Number(variant),
           handleId: typeof handleId === "string" ? handleId : "",
+          generateImpl,
+        });
+  } catch (error) {
+    return { error: makeErrorMessage(error) };
+  }
+  if (outcome.saved) {
+    revalidatePath("/draft");
+    if (pinned) revalidatePath(`/draft/${pinned}`);
+    revalidatePath("/shape");
+    revalidatePath("/history");
+    redirect(pinned ? `/draft/${pinned}` : "/draft");
+  }
+  return { error: outcome.error ?? (pinned ? DRAFT_NOT_FOUND_MESSAGE : REDO_MISSING_MESSAGE) };
+}
+
+export async function editPictureAction(
+  workspaceId: string,
+  mode: string,
+  variant: number,
+  pictureId: string,
+  note: string,
+  draftId = "",
+): Promise<ShapeActionResult> {
+  const access = await memberClient(workspaceId);
+  if (!access) redirect("/sign-in");
+  const kind: PictureEditMode | null = mode === "notes" || mode === "precise" ? mode : null;
+  if (!kind) return { error: REDO_MISSING_MESSAGE };
+  const pinned = typeof draftId === "string" ? draftId : "";
+  if (pinned && !DRAFT_ID.test(pinned)) return { error: DRAFT_NOT_FOUND_MESSAGE };
+  const fixture = postFixtureMode((await cookies()).get(POST_FIXTURE_COOKIE)?.value);
+  const generateImpl = postFixtureGenerate(fixture, access.workspaceId, access.userId);
+  let outcome: { error: string | null; saved: boolean };
+  try {
+    outcome = pinned
+      ? await editDraftById(access.supabase, {
+          workspaceId: access.workspaceId,
+          userId: access.userId,
+          draftId: pinned,
+          pictureId: typeof pictureId === "string" ? pictureId : "",
+          note: typeof note === "string" ? note : "",
+          mode: kind,
+          generateImpl,
+        })
+      : await editCurrentPicture(access.supabase, {
+          workspaceId: access.workspaceId,
+          userId: access.userId,
+          variant: Number(variant),
+          pictureId: typeof pictureId === "string" ? pictureId : "",
+          note: typeof note === "string" ? note : "",
+          mode: kind,
           generateImpl,
         });
   } catch (error) {

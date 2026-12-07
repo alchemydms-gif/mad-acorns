@@ -2304,11 +2304,11 @@ test("editModelFor switches a non-editor before the provider call", async () => 
   expect(JSON.stringify(requests)).not.toContain("vendor/painter");
 });
 
-test("an edit keeps the configured fallback when that model can edit", async () => {
+test("an edit on MAI's tier switches to FLUX and never calls MAI", async () => {
   const { deps, requests } = setup({
-    models: imagePair,
+    models: [maiRow(), gptImageRow(), imageApiRow()],
     spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
-    responses: [{ status: 403, body: refusalBody({}, 0) }, { body: fallbackImage }],
+    body: imageApiBody,
   });
   const result = await generate(
     {
@@ -2320,20 +2320,19 @@ test("an edit keeps the configured fallback when that model can edit", async () 
     },
     deps,
   );
-  expect(requestBody(requests[0]).model).toBe("microsoft/mai-image-2.7");
-  expect(requestBody(requests[1]).model).toBe("openai/gpt-image-2.6-sunburst");
-  expect(result.fallbackFromModelId).toBe("microsoft/mai-image-2.7");
-  expect(result.editSwitched).toBe(false);
+  expect(requests).toHaveLength(1);
+  expect(requestBody(requests[0]).model).toBe("black-forest-labs/flux-3-1-image");
+  expect(JSON.stringify(requests)).not.toContain("mai-image");
+  expect(result).toMatchObject({
+    modelId: "black-forest-labs/flux-3-1-image",
+    editSwitched: true,
+    editSwitchedFromModelId: "microsoft/mai-image-2.7",
+  });
 });
 
-test("an edit fallback stays on an editor when the configured fallback cannot edit", async () => {
-  const painter = gptImageRow({
-    model_id: "vendor/painter",
-    fallback_quality_tier: null,
-  });
-  const mai = maiRow({ fallback_quality_tier: "best" });
+test("an edit fallback never reaches MAI", async () => {
   const { deps, requests } = setup({
-    models: [mai, painter, imageApiRow()],
+    models: [maiRow(), gptImageRow(), imageApiRow()],
     spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
     responses: [{ status: 403, body: refusalBody({}, 0) }, { body: imageApiBody }],
   });
@@ -2341,16 +2340,41 @@ test("an edit fallback stays on an editor when the configured fallback cannot ed
     {
       ...request,
       assetType: "image",
-      qualityTier: "standard",
+      qualityTier: "best",
       prompt: "make the jar blue",
       images: [{ mediaType: "image/png", base64: photo }],
     },
     deps,
   );
   expect(requests).toHaveLength(2);
-  expect(requestBody(requests[0]).model).toBe("microsoft/mai-image-2.7");
+  expect(requestBody(requests[0]).model).toBe("openai/gpt-image-2.6-sunburst");
   expect(requestBody(requests[1]).model).toBe("black-forest-labs/flux-3-1-image");
-  expect(JSON.stringify(requests).includes("vendor/painter")).toBe(false);
+  expect(JSON.stringify(requests)).not.toContain("mai-image");
   expect(result.modelId).toBe("black-forest-labs/flux-3-1-image");
-  expect(result.fallbackFromModelId).toBe("microsoft/mai-image-2.7");
+  expect(result.fallbackFromModelId).toBe("openai/gpt-image-2.6-sunburst");
+});
+
+test("a picture edit can turn the fallback off so a refusal is one call", async () => {
+  const { deps, requests } = setup({
+    models: [maiRow(), gptImageRow(), imageApiRow()],
+    spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+    responses: [{ status: 403, body: refusalBody({}, 0) }, { body: imageApiBody }],
+  });
+  await expect(
+    generate(
+      {
+        ...request,
+        assetType: "image",
+        qualityTier: "draft",
+        prompt: "make the jar blue",
+        images: [{ mediaType: "image/png", base64: photo }],
+        retryImageFallback: false,
+      },
+      deps,
+    ),
+  ).rejects.toThrow(/declined this prompt/);
+  expect(requests).toHaveLength(1);
+  expect(requestBody(requests[0]).model).toBe("black-forest-labs/flux-3-1-image");
+  expect(JSON.stringify(requests)).not.toContain("mai-image");
+  expect(JSON.stringify(requests)).not.toContain("gpt-image");
 });

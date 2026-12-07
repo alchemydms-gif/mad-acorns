@@ -2,11 +2,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { SpendCapError, type GenerateRequest } from "@/lib/ai/gateway";
+import { GatewayError, SpendCapError, type GenerateRequest } from "@/lib/ai/gateway";
 import { parseCreativeBrief, type CreativeBrief } from "@/lib/brief-schema";
 import { POST_CAP_MESSAGE } from "@/lib/brief-view";
 import {
   applyDraftRedo,
+  applyPictureEdit,
   draftImagePath,
   draftRedoImagePath,
   isDraftImageUrl,
@@ -585,4 +586,178 @@ test("redo picture follows the caption on the draft, and redo both writes the ca
   expect(laterPrompt).not.toContain("SECOND");
   expect(laterPrompt).not.toContain("sneakers");
   expect(second.writes[0]?.row).toMatchObject({ handle_id: secondHandle, caption: "A new caption for the second handle." });
+});
+
+function editCatalogRow(tier: "draft" | "best"): Record<string, unknown> {
+  const flux = tier === "draft";
+  return {
+    asset_type: "image",
+    quality_tier: tier,
+    model_id: flux ? "black-forest-labs/flux-3-1-image" : "openai/gpt-image-2.6-sunburst",
+    max_cost_usd: flux ? "0.009375" : "0.150000",
+    max_output_tokens: 1,
+    max_prompt_usd_per_million: "0",
+    max_completion_usd_per_million: "0",
+    max_image_usd: flux ? "0.009375" : "0.150000",
+    enabled: true,
+    request_api: "images",
+    image_resolution: flux ? "1K" : null,
+    image_quality: flux ? "low" : "high",
+    image_aspect_ratio: null,
+    fallback_quality_tier: flux ? null : "standard",
+  };
+}
+
+function editClient(spendUsd = "0", capUsd = "5") {
+  const writes: { table: string; row: Record<string, unknown> }[] = [];
+  const uploads: string[] = [];
+  const chain = (result: { data: unknown; error: { message: string } | null }) => {
+    const query = {
+      eq() {
+        return query;
+      },
+      select() {
+        return Promise.resolve(result);
+      },
+    };
+    return query;
+  };
+  const supabase = {
+    from(table: string) {
+      if (table === "model_configs") {
+        const filters: Record<string, string> = {};
+        const query = {
+          eq(column: string, value: string) {
+            filters[column] = value;
+            return query;
+          },
+          maybeSingle: async () => ({
+            data:
+              [editCatalogRow("draft"), editCatalogRow("best")].find(
+                (row) => row.asset_type === filters.asset_type && row.quality_tier === filters.quality_tier,
+              ) ?? null,
+            error: null,
+          }),
+        };
+        return { select: () => query };
+      }
+      if (table === "workspace_monthly_spend") {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { monthly_spend_cap_usd: capUsd, spend_usd: spendUsd },
+                error: null,
+              }),
+            }),
+          }),
+        };
+      }
+      return {
+        insert(row: Record<string, unknown>) {
+          writes.push({ table, row });
+          return chain({ data: [{ id: row.id ?? "picture" }], error: null });
+        },
+        update(row: Record<string, unknown>) {
+          writes.push({ table, row });
+          if ("image_path" in row || "image_content_type" in row) throw new Error("picture column overwritten");
+          return chain({ data: [{ id: draftId }], error: null });
+        },
+      };
+    },
+    storage: {
+      from() {
+        return {
+          upload(path: string) {
+            uploads.push(path);
+            return Promise.resolve({ error: null });
+          },
+          remove() {
+            return Promise.resolve({ error: null });
+          },
+        };
+      },
+    },
+  };
+  return { writes, uploads, supabase: supabase as unknown as SupabaseClient };
+}
+
+const editPhoto = {
+  mediaType: "image/png" as const,
+  base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+};
+
+test("a notes edit saves a new picture and a cap block calls nothing", async () => {
+  const blocked = editClient("0", "0.010000");
+  const blockedCalls: GenerateRequest[] = [];
+  const stopped = await applyPictureEdit(blocked.supabase, {
+    located: { workspaceId, briefId, postInputId, version: 1, brief: creativeBrief() },
+    draftId,
+    image: editPhoto,
+    note: "make the jar blue",
+    mode: "notes",
+    userId,
+    generateImpl: async (request) => {
+      blockedCalls.push(request);
+      return resultOf("Image ready.", [PNG]);
+    },
+  });
+  expect(stopped.saved).toBe(false);
+  expect(stopped.error).toMatch(/monthly budget/i);
+  expect(blockedCalls).toHaveLength(0);
+  expect(blocked.uploads).toHaveLength(0);
+
+  const saved = editClient();
+  const sent: GenerateRequest[] = [];
+  const edited = await applyPictureEdit(saved.supabase, {
+    located: { workspaceId, briefId, postInputId, version: 1, brief: creativeBrief() },
+    draftId,
+    image: editPhoto,
+    note: "make the jar blue",
+    mode: "notes",
+    userId,
+    generateImpl: async (request) => {
+      sent.push(request);
+      if (request.qualityTier === "draft") throw new GatewayError("FLUX declined this edit.", 422);
+      return {
+        ...resultOf("Image ready.", [PNG]),
+        modelId: "openai/gpt-image-2.6-sunburst",
+      };
+    },
+  });
+  expect(edited.saved).toBe(true);
+  expect(sent.map((request) => request.qualityTier)).toEqual(["draft", "best"]);
+  expect(sent[0]?.imageAspectRatio).toBe("4:5");
+  expect(sent[0]?.prompt.match(/Aspect ratio:/g)).toHaveLength(1);
+  expect(sent[0]?.prompt).toContain("make the jar blue");
+  expect(sent.every((request) => !request.prompt.includes(editPhoto.base64))).toBe(true);
+  expect(sent.every((request) => request.qualityTier === "draft" || request.qualityTier === "best")).toBe(true);
+  expect(sent.some((request) => request.qualityTier === "standard")).toBe(false);
+  expect(saved.uploads).toHaveLength(1);
+  expect(saved.uploads[0]).not.toContain("picture.png");
+  expect(saved.writes.map((write) => write.table)).toEqual(["post_draft_pictures", "post_drafts"]);
+  expect(saved.writes[1]?.row).toEqual({ notice: "" });
+  const calls = JSON.stringify(saved.writes[0]?.row.calls);
+  expect(calls).toContain("make the jar blue");
+  expect(calls).toContain("openai/gpt-image-2.6-sunburst");
+  expect(calls).toContain("black-forest-labs/flux-3-1-image");
+  expect(calls).not.toContain(editPhoto.base64);
+
+  const precise = editClient();
+  const preciseSent: GenerateRequest[] = [];
+  const preciseEdit = await applyPictureEdit(precise.supabase, {
+    located: { workspaceId, briefId, postInputId, version: 1, brief: creativeBrief() },
+    draftId,
+    image: editPhoto,
+    note: "keep the people where they are",
+    mode: "precise",
+    userId,
+    generateImpl: async (request) => {
+      preciseSent.push(request);
+      return { ...resultOf("Image ready.", [PNG]), modelId: "openai/gpt-image-2.6-sunburst" };
+    },
+  });
+  expect(preciseEdit.saved).toBe(true);
+  expect(preciseSent.map((request) => request.qualityTier)).toEqual(["best"]);
+  expect(precise.uploads).toHaveLength(1);
 });

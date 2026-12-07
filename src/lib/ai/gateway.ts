@@ -105,6 +105,8 @@ const DUPLICATE_KEY = "23505";
 
 export class GatewayError extends Error {
   readonly status: number;
+  // Set when a charged moderation refusal is thrown instead of retried.
+  chargedRefusal?: ChargedRefusal;
 
   constructor(message: string, status = 502) {
     super(message);
@@ -144,8 +146,11 @@ export type GenerateRequest = {
   // Image calls only. Sent as seed when that model's Image API lists seed.
   // Omitted for every other model so an unsupported seed cannot reject the call.
   imageSeed?: number;
-  // Read by a text model. Omitted from the logged prompt.
+  // Read by a text model, or the picture an edit changes. Omitted from the logged prompt.
   images?: readonly GenerateImageInput[];
+  // Image calls only. False skips the moderation fallback. Picture edits set
+  // this so a refusal is not tried on another model inside generate().
+  retryImageFallback?: boolean;
 };
 
 export type ChargedRefusal = {
@@ -1199,8 +1204,21 @@ type RefusalRecord = {
   calledAt: string;
 };
 
-function declined(modelId: string, apiKey: string): GatewayError {
-  return new GatewayError(scrub(`${modelId} declined this prompt. No image was made.`, apiKey), 422);
+function declined(modelId: string, apiKey: string, prior: RefusalRecord | null = null): GatewayError {
+  const error = new GatewayError(scrub(`${modelId} declined this prompt. No image was made.`, apiKey), 422);
+  if (prior && prior.costMicros > 0) {
+    error.chargedRefusal = {
+      generationId: prior.logged ? prior.generationId : "",
+      modelId: prior.modelId,
+      costUsd: prior.costMicros / MICRO,
+      ...(prior.logged ? {} : { costLogged: false as const }),
+      providerGenerationId: prior.providerGenerationId,
+      costIsActual: prior.costIsActual,
+      ceilingUsd: prior.ceilingMicros / MICRO,
+      calledAt: prior.calledAt,
+    };
+  }
+  return error;
 }
 
 async function attemptModel(model: ModelChoice, ctx: CallContext, requestedAspect: string | null): Promise<ModelAttempt> {
@@ -1568,7 +1586,8 @@ async function completeCall(
 }
 
 async function findEditModel(supabase: SupabaseClient, skip: ReadonlySet<string>): Promise<ModelChoice | null> {
-  for (const tier of ["best", "standard", "draft"] as const) {
+  // FLUX first, then GPT Image. A tier whose model cannot edit, including MAI, is skipped.
+  for (const tier of ["draft", "best", "standard"] as const) {
     let row: ModelChoice;
     try {
       row = await getModel(supabase, "image", tier);
@@ -1660,8 +1679,9 @@ export async function generate(request: GenerateRequest, deps: GatewayDeps = {})
 
   const priorRefusal = await recordRefusal(model, first, ctx);
   const editing = request.assetType === "image" && images.length > 0;
-  const fallback = await imageFallback(supabase, model, editing);
-  if (fallback.kind === "none") throw declined(model.modelId, apiKey);
+  const fallback =
+    request.retryImageFallback === false ? { kind: "none" as const } : await imageFallback(supabase, model, editing);
+  if (fallback.kind === "none") throw declined(model.modelId, apiKey, priorRefusal);
   if (fallback.kind === "missing") {
     throw new GatewayError(
       scrub(`${model.modelId} declined this prompt, and the fallback model is not available.`, apiKey),
