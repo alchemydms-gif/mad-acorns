@@ -134,6 +134,7 @@ test("an older brief without the direction fields still loads", () => {
   expect(brief?.keyMessage).toBe("");
   expect(brief?.visualConcept).toBe("");
   expect(brief?.imagePrompt).toBe("");
+  expect(brief?.imageAspectRatio).toBe("");
   expect(brief?.idea.hook).toBe(idea.hook);
   expect(brief?.handles[0]?.learnedStyle).toBe("Short and jokey.");
   expect(brief?.handles[0]?.wordsToAvoid).toEqual([]);

@@ -164,7 +164,10 @@ export function DraftScreen({
       <div className="mt-4 grid items-start gap-6 min-[861px]:grid-cols-2">
         <div>
           {variant?.imageUrl ? (
-            <div className="overflow-hidden rounded-[14px] bg-panel" style={{ aspectRatio: caption ? caption.ratio.replace(":", " / ") : "1 / 1" }}>
+            <div
+              className="overflow-hidden rounded-[14px] bg-panel"
+              style={{ aspectRatio: /^\d{1,2}:\d{1,2}$/.test(variant.ratio) ? variant.ratio.replace(":", " / ") : "1 / 1" }}
+            >
               {/* Signed link only. A public object URL is never rendered. */}
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={variant.imageUrl} alt={alt || "Generated picture"} className="h-full max-h-[620px] w-full object-contain" />
@@ -174,11 +177,7 @@ export function DraftScreen({
               {variant?.hasImage ? view.pictureNote || "The picture is saved. Reload to see it." : "The picture is not ready yet."}
             </div>
           )}
-          {caption ? (
-            <p className="mt-2 text-sm text-muted">
-              {caption.ratio} for {caption.platform}
-            </p>
-          ) : null}
+          {variant ? <p className="mt-2 text-sm text-muted">Picture shape {variant.ratio}</p> : null}
           {variant?.hasImage && view.imageRedoLabel ? (
             <button type="button" className={`${button} mt-3`} onClick={() => redo("image")}>
               {view.imageRedoLabel}

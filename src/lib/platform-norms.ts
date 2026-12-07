@@ -3,7 +3,7 @@
 // Where it gives no number, the value is a conservative mainstream default.
 // The caption compiler and the picture prompt both read this file. It does not call a model.
 
-import { POST_TYPES } from "@/lib/brief-schema";
+import { PICTURE_ASPECT_RATIOS, POST_TYPES } from "@/lib/brief-schema";
 import { PLATFORMS, type Platform } from "@/lib/handles";
 
 type PostType = (typeof POST_TYPES)[number];
@@ -136,29 +136,25 @@ export function aspectRatio(platform: string, postType: string): string {
   return row[postType as PostType] || FALLBACK_ASPECT_RATIO;
 }
 
-export function aspectRatioClause(handles: readonly { platform: string }[], postType: string): string {
-  const parts: string[] = [];
-  const seen = new Set<string>();
-  for (const handle of handles) {
-    const part = `${handle.platform} ${aspectRatio(handle.platform, postType)}`;
-    if (seen.has(part)) continue;
-    seen.add(part);
-    parts.push(part);
-  }
-  return parts.join("; ");
+// One picture per post. A saved choice wins. Otherwise the first selected
+// handle's ratio for this post type. No handle, or an unknown one, is 1:1.
+export function pictureAspectRatio(input: {
+  imageAspectRatio?: string | null;
+  handles?: readonly { platform: string }[];
+  postType?: string;
+}): string {
+  const chosen = (input.imageAspectRatio ?? "").trim();
+  if ((PICTURE_ASPECT_RATIOS as readonly string[]).includes(chosen)) return chosen;
+  const platform = input.handles?.[0]?.platform ?? "";
+  return aspectRatio(platform, input.postType ?? "");
 }
 
-export function composeImagePrompt(
-  stored: string,
-  handles: readonly { platform: string }[],
-  postType: string,
-): string {
+export function composeImagePrompt(stored: string, ratio: string): string {
   const text = stored.replace(/\s+/g, " ").trim();
   const at = text.lastIndexOf(ASPECT_RATIO_MARK);
   const tail = at >= 0 ? text.slice(at + ASPECT_RATIO_MARK.length) : "";
   const body = at >= 0 && tail.length <= 200 ? text.slice(0, at).trim() : text;
   if (!body) return "";
-  const clause = aspectRatioClause(handles, postType);
-  if (!clause) return body;
-  return `${body} ${ASPECT_RATIO_MARK}${clause}`;
+  const shape = pictureAspectRatio({ imageAspectRatio: ratio });
+  return `${body} ${ASPECT_RATIO_MARK}${shape}`;
 }

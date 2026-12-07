@@ -7,7 +7,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { CostCeilingError, GatewayError, SpendCapError, generate, type GenerateRequest, type GenerateResult } from "@/lib/ai/gateway";
 import { imagePromptForSavedEdit } from "@/lib/image-prompt";
-import { composeImagePrompt } from "@/lib/platform-norms";
+import { composeImagePrompt, pictureAspectRatio } from "@/lib/platform-norms";
 import { getModel } from "@/lib/ai/models";
 import { readPictureTier } from "@/lib/picture-tier";
 import {
@@ -213,7 +213,7 @@ export async function fillBrief(input: {
   };
   const written = (model: Awaited<ReturnType<typeof once>>) => {
     const brief = mergeBrief({ ...input.facts, model, answers: input.answers });
-    return { ...brief, imagePrompt: composeImagePrompt(brief.imagePrompt, brief.handles, brief.postType) };
+    return { ...brief, imagePrompt: composeImagePrompt(brief.imagePrompt, pictureAspectRatio(brief)) };
   };
   try {
     return written(await once(false));

@@ -12,10 +12,11 @@ import {
   type PostEstimate,
 } from "@/lib/brief-edit";
 import { compileCaptionPrompt, type KeptPostExamples } from "@/lib/prompt-compiler";
-import { composeImagePrompt } from "@/lib/platform-norms";
+import { composeImagePrompt, pictureAspectRatio } from "@/lib/platform-norms";
 import {
   GOALS,
   LOOKS,
+  PICTURE_ASPECT_RATIOS,
   POST_TYPES,
   type CreativeBrief,
   type ShapeAnswers,
@@ -62,6 +63,7 @@ type Draft = {
   angle: string;
   keyMessage: string;
   visualConcept: string;
+  imageAspectRatio: string;
 };
 
 const NO_KEPT_POSTS: KeptPostExamples = [];
@@ -180,6 +182,7 @@ function Editor({
   const [angle, setAngle] = useState(brief.angle);
   const [keyMessage, setKeyMessage] = useState(brief.keyMessage);
   const [visualConcept, setVisualConcept] = useState(brief.visualConcept);
+  const [imageAspectRatio, setImageAspectRatio] = useState(brief.imageAspectRatio ?? "");
   const defaults = new Set(handles.filter((handle) => handleIds.includes(handle.id)).flatMap((handle) => handle.defaultTones));
   const customTones = tones.filter((tone) => !(DEFAULT_TONES as readonly string[]).includes(tone));
   const leftUsd = Math.max(capUsd - spendUsd, 0);
@@ -189,7 +192,12 @@ function Editor({
     label: `${handle.name} on ${handle.platform}`,
     prompt: compileCaptionPrompt(brief, handle, NO_KEPT_POSTS),
   }));
-  const imagePrompt = composeImagePrompt(brief.imagePrompt, brief.handles, brief.postType);
+  const previewHandles = handleIds.flatMap((id) => {
+    const known = handles.find((handle) => handle.id === id) ?? brief.handles.find((handle) => handle.id === id);
+    return known ? [{ platform: known.platform }] : [];
+  });
+  const shape = pictureAspectRatio({ imageAspectRatio, handles: previewHandles, postType });
+  const imagePrompt = composeImagePrompt(brief.imagePrompt, shape);
 
   function draft(patch: Partial<Draft> = {}): Draft {
     return {
@@ -205,6 +213,7 @@ function Editor({
       angle,
       keyMessage,
       visualConcept,
+      imageAspectRatio,
       ...patch,
     };
   }
@@ -223,7 +232,8 @@ function Editor({
       line(next.callToAction) !== brief.callToAction ||
       line(next.angle) !== brief.angle ||
       line(next.keyMessage) !== brief.keyMessage ||
-      line(next.visualConcept) !== brief.visualConcept
+      line(next.visualConcept) !== brief.visualConcept ||
+      next.imageAspectRatio !== (brief.imageAspectRatio ?? "")
     );
   }
 
@@ -240,6 +250,7 @@ function Editor({
     setAngle(brief.angle);
     setKeyMessage(brief.keyMessage);
     setVisualConcept(brief.visualConcept);
+    setImageAspectRatio(brief.imageAspectRatio ?? "");
   }
 
   function payload(next: Draft) {
@@ -261,6 +272,7 @@ function Editor({
         angle: next.angle,
         keyMessage: next.keyMessage,
         visualConcept: next.visualConcept,
+        imageAspectRatio: next.imageAspectRatio,
       }),
     );
     return body;
@@ -518,6 +530,28 @@ function Editor({
               <option key={option}>{option}</option>
             ))}
           </select>
+        </Field>
+        <Field label="Picture shape" htmlFor="b-shape">
+          <select
+            id="b-shape"
+            value={shape}
+            disabled={pending}
+            onChange={(event) => {
+              const value = event.target.value;
+              const platformDefault = pictureAspectRatio({ handles: previewHandles, postType });
+              const stored = value === platformDefault ? "" : value;
+              setImageAspectRatio(stored);
+              commit(draft({ imageAspectRatio: stored }));
+            }}
+            className={control}
+          >
+            {PICTURE_ASPECT_RATIOS.map((option) => (
+              <option key={option} value={option}>
+                {option}
+              </option>
+            ))}
+          </select>
+          <p className="mt-1 text-sm text-muted">The first handle sets this. Pick another shape for this post.</p>
         </Field>
         <Field label="Look" htmlFor="b-style">
           <select

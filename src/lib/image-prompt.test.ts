@@ -111,7 +111,8 @@ test("a picture edit rewrites once, and other edits only refresh the aspect rati
   });
   expect(calls).toBe(1);
   expect(rewritten).toContain("labeled jar");
-  expect(rewritten).toContain("Aspect ratio: Instagram 4:5");
+  expect(rewritten).toContain("Aspect ratio: 4:5");
+  expect(rewritten).not.toContain("Instagram");
   expect(rewritten).not.toContain("glass jar");
 
   calls = 0;
@@ -123,7 +124,7 @@ test("a picture edit rewrites once, and other edits only refresh the aspect rati
     generateImpl,
   });
   expect(calls).toBe(0);
-  expect(moved).toBe("A glass jar of red sauce on a wooden table. Aspect ratio: Pinterest 2:3");
+  expect(moved).toBe("A glass jar of red sauce on a wooden table. Aspect ratio: 2:3");
 
   calls = 0;
   const angled = await imagePromptForSavedEdit({
@@ -134,7 +135,19 @@ test("a picture edit rewrites once, and other edits only refresh the aspect rati
     generateImpl,
   });
   expect(calls).toBe(0);
-  expect(angled).toBe(current.imagePrompt);
+  expect(angled).toBe("A glass jar of red sauce on a wooden table. Aspect ratio: 4:5");
+
+  calls = 0;
+  const shaped = await imagePromptForSavedEdit({
+    before: current,
+    after: brief({ imageAspectRatio: "16:9" }),
+    workspaceId,
+    userId,
+    generateImpl,
+  });
+  expect(calls).toBe(0);
+  expect(shaped).toBe("A glass jar of red sauce on a wooden table. Aspect ratio: 16:9");
+  expect(imagePromptNeedsRewrite(current, brief({ imageAspectRatio: "16:9" }))).toBe(false);
 });
 
 test("a bad picture prompt is tried once, and a cap is not tried again", async () => {

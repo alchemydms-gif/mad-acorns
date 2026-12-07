@@ -56,7 +56,6 @@ export type DraftCaptionView = {
   hashtags: string[];
   altText: string;
   limit: number;
-  ratio: string;
 };
 
 export type DraftVariantView = {
@@ -65,6 +64,8 @@ export type DraftVariantView = {
   status: "partial" | "ready";
   hasImage: boolean;
   imageUrl: string | null;
+  // The one picture's shape, the same frame for every handle on this version.
+  ratio: string;
   captions: DraftCaptionView[];
 };
 

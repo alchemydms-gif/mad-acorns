@@ -1484,6 +1484,110 @@ test("draft has no moderation fallback", async () => {
   }
 });
 
+test("a requested 16:9 is sent to every image model, and the prompt states 16:9", async () => {
+  const prompt = "A jar on a table. Aspect ratio: 16:9";
+  const rows = [
+    { tier: "draft" as const, model: imageApiRow(), extra: { resolution: "1K", quality: "low" } },
+    { tier: "standard" as const, model: maiRow(), extra: {} },
+    { tier: "best" as const, model: gptImageRow(), extra: { quality: "high" } },
+  ];
+  for (const row of rows) {
+    const { deps, requests, inserted } = setup({
+      model: row.model,
+      spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+      body: imageApiBody,
+    });
+    await generate(
+      { ...request, assetType: "image", qualityTier: row.tier, prompt, imageAspectRatio: "16:9" },
+      deps,
+    );
+    const body = requestBody(requests[0]);
+    expect(body.aspect_ratio).toBe("16:9");
+    expect(body.prompt).toBe(prompt);
+    expect(body).toMatchObject(row.extra);
+    expect(inserted[0]?.prompt).toBe(prompt);
+  }
+});
+
+test("4:5 stays 4:5 on GPT Image and FLUX, and MAI uses the recorded 3:4 stand-in", async () => {
+  const prompt = "A jar on a table. Aspect ratio: 4:5";
+  const exact = [
+    { tier: "draft" as const, model: imageApiRow() },
+    { tier: "best" as const, model: gptImageRow() },
+  ];
+  for (const row of exact) {
+    const { deps, requests } = setup({
+      model: row.model,
+      spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+      body: imageApiBody,
+    });
+    await generate(
+      { ...request, assetType: "image", qualityTier: row.tier, prompt, imageAspectRatio: "4:5" },
+      deps,
+    );
+    const body = requestBody(requests[0]);
+    expect(body.aspect_ratio).toBe("4:5");
+    expect(body.prompt).toBe(prompt);
+  }
+
+  const mai = setup({
+    model: maiRow(),
+    spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+    body: imageApiBody,
+  });
+  await generate(
+    { ...request, assetType: "image", qualityTier: "standard", prompt, imageAspectRatio: "4:5" },
+    mai.deps,
+  );
+  const mapped = requestBody(mai.requests[0]);
+  expect(mapped.aspect_ratio).toBe("3:4");
+  expect(mapped.prompt).toBe("A jar on a table. Aspect ratio: 3:4");
+  expect(mai.inserted[0]?.prompt).toBe("A jar on a table. Aspect ratio: 3:4");
+});
+
+test("the moderation fallback keeps the requested shape instead of the row default", async () => {
+  const prompt = "A jar on a table. Aspect ratio: 16:9";
+  const { deps, requests } = setup({
+    models: imagePair,
+    spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+    responses: [{ status: 403, body: refusalBody() }, { body: fallbackImage }],
+  });
+  await generate(
+    { ...request, assetType: "image", qualityTier: "best", prompt, imageAspectRatio: "16:9" },
+    deps,
+  );
+  expect(requestBody(requests[0])).toMatchObject({
+    model: "openai/gpt-image-2.6-sunburst",
+    aspect_ratio: "16:9",
+    quality: "high",
+    prompt,
+  });
+  expect(requestBody(requests[1])).toMatchObject({
+    model: "microsoft/mai-image-2.7",
+    aspect_ratio: "16:9",
+    prompt,
+  });
+  expect(requestBody(requests[1]).quality).toBeUndefined();
+});
+
+test("a chat image row cannot drop a requested picture shape", async () => {
+  const { deps, requests } = setup({
+    model: {
+      ...draft,
+      asset_type: "image",
+      max_image_usd: "0.040000",
+    },
+    spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
+  });
+  await expect(
+    generate(
+      { ...request, assetType: "image", prompt: "A jar. Aspect ratio: 16:9", imageAspectRatio: "16:9" },
+      deps,
+    ),
+  ).rejects.toThrow(/picture-shape/);
+  expect(requests).toHaveLength(0);
+});
+
 test("only a moderation refusal triggers the one retry", async () => {
   const cases: { status?: number; body?: unknown; fetchError?: Error; raw?: string }[] = [
     { status: 400, body: { error: { code: 400, message: "invalid parameter" } } },

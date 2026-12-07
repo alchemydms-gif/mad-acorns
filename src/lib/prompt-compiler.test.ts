@@ -257,15 +257,13 @@ test("a long learned summary is copied onto the brief without ending mid-word", 
   expect(parseCreativeBrief(JSON.parse(JSON.stringify(longBrief)))?.handles[0]?.learnedStyle).toBe(trimmed);
 });
 
-test("the picture prompt gains an aspect ratio and keeps the same wording", () => {
-  const once = composeImagePrompt(
-    "A jar on a table.",
-    [{ platform: "Instagram" }, { platform: "Instagram" }, { platform: "Pinterest" }],
-    "Single image",
+test("the picture prompt states one aspect ratio and keeps the same wording", () => {
+  const once = composeImagePrompt("A jar on a table.", "4:5");
+  expect(once).toBe("A jar on a table. Aspect ratio: 4:5");
+  expect(composeImagePrompt(once, "4:5")).toBe(once);
+  expect(composeImagePrompt("A jar on a table. Aspect ratio: Instagram 4:5; Pinterest 2:3", "9:16")).toBe(
+    "A jar on a table. Aspect ratio: 9:16",
   );
-  expect(once).toBe("A jar on a table. Aspect ratio: Instagram 4:5; Pinterest 2:3");
-  expect(composeImagePrompt(once, [{ platform: "Instagram" }, { platform: "Pinterest" }], "Single image")).toBe(once);
-  expect(composeImagePrompt(once, [{ platform: "TikTok" }], "Story")).toBe("A jar on a table. Aspect ratio: TikTok 9:16");
-  expect(composeImagePrompt("", [{ platform: "Instagram" }], "Single image")).toBe("");
-  expect(composeImagePrompt("A jar.", [], "Single image")).toBe("A jar.");
+  expect(composeImagePrompt("", "4:5")).toBe("");
+  expect(composeImagePrompt("A jar.", "nope")).toBe("A jar. Aspect ratio: 1:1");
 });

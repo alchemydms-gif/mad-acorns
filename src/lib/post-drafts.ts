@@ -12,7 +12,7 @@ import { CAPTION_COST_ROW, IMAGE_COST_ROW } from "@/lib/brief-edit";
 import { briefErrorMessage, loadShapeScreen } from "@/lib/brief-shape";
 import type { CreativeBrief } from "@/lib/brief-schema";
 import { POST_CAP_MESSAGE } from "@/lib/brief-view";
-import { aspectRatio, captionNorm } from "@/lib/platform-norms";
+import { captionNorm, pictureAspectRatio } from "@/lib/platform-norms";
 import { openPostInput } from "@/lib/post-inputs";
 import {
   makePost,
@@ -541,6 +541,7 @@ export async function loadDraftView(supabase: SupabaseClient, workspaceId: strin
       status: row.status,
       hasImage: Boolean(imagePath),
       imageUrl,
+      ratio: pictureAspectRatio(located.brief),
       captions: ordered.map((caption) => ({
         handleId: caption.handleId,
         handleName: caption.handleName,
@@ -549,7 +550,6 @@ export async function loadDraftView(supabase: SupabaseClient, workspaceId: strin
         hashtags: caption.hashtags,
         altText: caption.altText,
         limit: captionNorm(caption.platform).captionCharacters,
-        ratio: aspectRatio(caption.platform, located.brief.postType),
       })),
     });
   }

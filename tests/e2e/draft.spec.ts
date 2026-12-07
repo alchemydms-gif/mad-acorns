@@ -52,7 +52,7 @@ test("make the post shows the caption and the picture, and the cap blocks with a
     "A jar of red sauce on a wooden table.",
   );
   await expect(page.getByRole("img", { name: "A jar of red sauce on a wooden table." })).toBeVisible();
-  await expect(page.getByText("4:5 for Instagram")).toBeVisible();
+  await expect(page.getByText("Picture shape 4:5")).toBeVisible();
   await expect(page.getByText("Nothing is posted.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Redo image · up to $0.15" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Redo caption · up to $0.18" })).toBeVisible();

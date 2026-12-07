@@ -192,11 +192,23 @@ test("the brief can be edited into a new version, and a bad edit is kept off the
   await expect(caption).toContainText("Words to avoid: #blessed");
   await expect(caption).toContainText("Angle: A homemade gift feels personal, and hot sauce is funny.");
   await expect(page.getByRole("region", { name: "Image prompt" })).toContainText("glass jar of red sauce");
-  await expect(page.getByRole("region", { name: "Image prompt" })).toContainText("Aspect ratio: Instagram 4:5");
-  await page.screenshot({ path: `${artifacts}/brief-screen.png`, fullPage: true });
+  await expect(page.getByLabel("Picture shape")).toHaveValue("4:5");
+  await expect(page.getByRole("region", { name: "Image prompt" })).toContainText("Aspect ratio: 4:5");
+  await page.getByLabel("Picture shape").selectOption("16:9");
+  await expect(page.getByRole("status").filter({ hasText: "Saved." })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Image prompt" })).toContainText("Aspect ratio: 16:9");
+  await page.reload();
+  await expect(page.getByLabel("Picture shape")).toHaveValue("16:9");
+  await page.getByLabel("Picture shape").selectOption("4:5");
+  await expect(page.getByRole("status").filter({ hasText: "Saved." })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Image prompt" })).toContainText("Aspect ratio: 4:5");
+  await page.reload();
+  await expect(page.getByLabel("Picture shape")).toHaveValue("4:5");
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: `${artifacts}/brief-screen-mobile.png`, fullPage: true });
   await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(page.getByLabel("Picture shape")).toHaveValue("4:5");
+  await page.screenshot({ path: `${artifacts}/brief-screen.png`, fullPage: true });
 
   const idea = page.getByRole("textbox", { name: "Idea", exact: true });
   await idea.fill("Wear gloves. Trust me.");
@@ -226,7 +238,7 @@ test("the brief can be edited into a new version, and a bad edit is kept off the
   await visual.blur();
   await expect(page.getByRole("status").filter({ hasText: "Saved." })).toBeVisible();
   await expect(page.getByRole("region", { name: "Image prompt" })).toContainText("labeled jar of hot sauce");
-  await expect(page.getByRole("region", { name: "Image prompt" })).toContainText("Aspect ratio: Instagram 4:5");
+  await expect(page.getByRole("region", { name: "Image prompt" })).toContainText("Aspect ratio: 4:5");
   await expect(page.getByRole("region", { name: "Image prompt" })).not.toContainText("glass jar of red sauce");
   await page.reload();
   await expect(page.getByLabel("Visual concept")).toHaveValue("A labeled jar in a sunny kitchen.");

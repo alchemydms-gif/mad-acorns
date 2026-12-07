@@ -118,11 +118,13 @@ One brief should produce a package per platform, not one asset reused everywhere
 | TikTok | Video, photo carousel | 9:16 | Long captions allowed; first line matters | High |
 | YouTube Shorts | Vertical video up to 3 min | 9:16 | Title \~100 chars | High |
 | Facebook | Reels, image, link post | 9:16, 4:5, 1:1 | Long text allowed | Medium |
-| X | Text, image, short video | 16:9, 1:1 | 280 chars free tier | Medium |
+| X | Text, image, short video | 16:9 or 1:1, by post type | 280 chars free tier | Medium |
 | Threads | Text, image, carousel | 4:5, 1:1 | 500 chars | Medium |
 | Pinterest | Pins, video pins | 2:3 | Title 100, description 500 | Medium |
 | Bluesky | Text, image, short video | Flexible | 300 chars | Low |
 | LinkedIn | Text, document carousel, image, video | 1:1, 4:5 | 3,000 chars | Low (per Dave) |
+
+One post has one picture. Its shape is the first selected platform's ratio for that post type. On X, a single image, a text post, or a pin is 16:9, and a carousel, a quote or stat card, a story, or a meme is 1:1. The brief shows that shape, and the owner can pick another supported ratio. The choice is saved on the brief. An older brief with no saved shape uses the first platform's ratio for the post type.
 
 **Asset types the generator must produce:** caption and hashtags, on-image text, still images, multi-slide carousels, short video with captions burned in or as a file, voice-over, background music, thumbnail or cover frame, and alt text for accessibility.
 

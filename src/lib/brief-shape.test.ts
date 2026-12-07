@@ -116,7 +116,8 @@ test("a bad brief is tried once, then a friendly error, and a cap is not tried a
   expect(brief.postType).toBe(valid.postType);
   expect(brief.angle).toBe(valid.angle);
   expect(brief.imagePrompt).toContain("glass jar of red sauce");
-  expect(brief.imagePrompt).toContain("Aspect ratio: Instagram 4:5");
+  expect(brief.imagePrompt).toContain("Aspect ratio: 4:5");
+  expect(brief.imagePrompt).not.toContain("Instagram 4:5");
 
   calls = 0;
   await expect(

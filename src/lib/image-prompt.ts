@@ -6,12 +6,12 @@
 
 import { generate, type GenerateRequest, type GenerateResult } from "@/lib/ai/gateway";
 import { BriefSchemaError, IMAGE_PROMPT_MAX, parseImagePrompt, type CreativeBrief } from "@/lib/brief-schema";
-import { composeImagePrompt } from "@/lib/platform-norms";
+import { composeImagePrompt, pictureAspectRatio } from "@/lib/platform-norms";
 
 export const IMAGE_PROMPT_ROW = { assetType: "text" as const, qualityTier: "draft" as const };
 
-// Fields the picture prompt is written from. Aspect ratio is appended in code
-// from the handles and the post type, so a handle change does not call a model.
+// Fields the picture prompt is written from. The one picture shape is appended
+// in code, so a handle change or a shape change does not call a model.
 export const IMAGE_PROMPT_INPUTS = ["visualConcept", "look", "postType", "keyMessage"] as const;
 
 // The cheap text row reserves its whole ceiling at 4,000 characters.
@@ -83,5 +83,5 @@ export async function imagePromptForSavedEdit(input: {
         generateImpl: input.generateImpl,
       })
     : input.after.imagePrompt;
-  return composeImagePrompt(written, input.after.handles, input.after.postType);
+  return composeImagePrompt(written, pictureAspectRatio(input.after));
 }
