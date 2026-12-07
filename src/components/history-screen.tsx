@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { isDraftImageUrl } from "@/lib/draft-image";
 import {
   filterHistory,
@@ -12,6 +13,7 @@ import {
   HISTORY_OLDER_COST,
   HISTORY_PROMPTS_MISSING,
   HISTORY_READ,
+  OPEN_IN_DRAFT,
   type HistoryEntry,
   type HistoryFilterStatus,
 } from "@/lib/history-view";
@@ -308,6 +310,11 @@ export function HistoryScreen({
                   {entry.statusLabel}
                 </span>
               </button>
+              <div className="border-t border-line px-4 py-2">
+                <Link href={`/draft/${entry.id}`} className="inline-flex min-h-11 items-center font-semibold text-oak no-underline">
+                  {OPEN_IN_DRAFT}
+                </Link>
+              </div>
               {expanded ? <EntryDetail entry={entry} /> : null}
             </article>
           );

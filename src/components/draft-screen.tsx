@@ -5,6 +5,8 @@ import Link from "next/link";
 import { makePostAction, redoPostAction } from "@/app/shape/actions";
 import { COST_UNAVAILABLE_MESSAGE } from "@/lib/brief-view";
 import {
+  BACK_TO_HISTORY,
+  CAPTION_PROMPT_SENT,
   CHANGE_BRIEF,
   COPY_CAPTION,
   COPY_DONE,
@@ -15,16 +17,40 @@ import {
   NOTHING_POSTED,
   OPEN_PICTURE,
   PARTIAL_MESSAGE,
+  PICTURE_PROMPT_SENT,
+  PROMPT_NOT_SAVED,
   REDO_CAPTION_HINT,
   REDO_CAPTION_TITLE,
   REDO_IMAGE_HINT,
   REDO_IMAGE_TITLE,
+  REOPENED_NOTE,
   type DraftView,
+  type PiecePrompt,
 } from "@/lib/post-view";
 
 const button =
   "inline-flex min-h-11 cursor-pointer items-center justify-center rounded-[10px] border border-line bg-bg px-[18px] py-2.5 font-semibold text-ink no-underline disabled:cursor-not-allowed disabled:opacity-50";
 const primary = `${button} border-oak bg-oak text-on-oak`;
+
+function SavedPrompt({ title, prompts, missing }: { title: string; prompts: PiecePrompt[]; missing: boolean }) {
+  if (prompts.length === 0) {
+    if (!missing) return null;
+    return <p className="mt-3 text-sm text-muted">{PROMPT_NOT_SAVED}</p>;
+  }
+  return (
+    <details className="mt-3">
+      <summary className="min-h-11 cursor-pointer text-sm font-semibold">{title}</summary>
+      {prompts.map((item, index) => (
+        <div key={`${item.label}-${index}`}>
+          {prompts.length > 1 ? <p className="mt-2 text-sm font-semibold">{item.label}</p> : null}
+          <pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap rounded-[12px] border border-line bg-bg p-3 font-sans text-sm text-ink">
+            {item.prompt}
+          </pre>
+        </div>
+      ))}
+    </details>
+  );
+}
 
 export function DraftScreen({
   workspaceId,
@@ -99,7 +125,7 @@ export function DraftScreen({
     setError("");
     setPendingPiece(piece);
     start(async () => {
-      const result = await redoPostAction(workspaceId, piece, variant.variant, caption?.handleId ?? "");
+      const result = await redoPostAction(workspaceId, piece, variant.variant, caption?.handleId ?? "", view.draftId);
       setPendingPiece(null);
       if (result?.error) setError(result.error);
     });
@@ -120,6 +146,7 @@ export function DraftScreen({
     <main className="mx-auto w-full max-w-[1180px] px-[max(1rem,3vw)] pt-8 pb-16">
       <h1>Review the draft</h1>
       {view.hook ? <p className="mt-2 text-muted">{view.hook}</p> : null}
+      {view.draftId ? <p className="mt-2 text-sm text-muted">{REOPENED_NOTE}</p> : null}
       {error || view.notice ? (
         <p role="alert" className="mt-4 text-sm text-danger">
           {error || view.notice}
@@ -178,6 +205,9 @@ export function DraftScreen({
             </div>
           )}
           {variant ? <p className="mt-2 text-sm text-muted">Picture shape {variant.ratio}</p> : null}
+          {variant ? (
+            <SavedPrompt title={PICTURE_PROMPT_SENT} prompts={variant.imagePrompts} missing={variant.hasImage} />
+          ) : null}
           {variant?.hasImage && view.imageRedoLabel ? (
             <button type="button" className={`${button} mt-3`} onClick={() => redo("image")}>
               {view.imageRedoLabel}
@@ -214,6 +244,7 @@ export function DraftScreen({
               Tagged to {caption.handleName} on {caption.platform}, written in the voice of that handle.
             </p>
           ) : null}
+          {caption ? <SavedPrompt title={CAPTION_PROMPT_SENT} prompts={caption.prompts} missing /> : null}
           {caption && caption.hashtags.length > 0 ? (
             <div className="mt-4">
               <span className="text-sm font-semibold">Hashtags</span>
@@ -247,6 +278,11 @@ export function DraftScreen({
             <Link href="/shape" className={`${button} border-transparent text-oak`}>
               {CHANGE_BRIEF}
             </Link>
+            {view.draftId ? (
+              <Link href="/history" className={`${button} border-transparent text-oak`}>
+                {BACK_TO_HISTORY}
+              </Link>
+            ) : null}
           </div>
           {caption && !view.captionRedoLabel ? <p className="mt-2 text-sm text-muted">{COST_UNAVAILABLE_MESSAGE}</p> : null}
           {copied ? (
@@ -260,7 +296,7 @@ export function DraftScreen({
             </p>
           ) : null}
           <div className="mt-5 flex flex-wrap items-center gap-3">
-            {view.canFinish ? (
+            {view.canFinish && !view.draftId ? (
               <button type="button" className={primary} onClick={finish}>
                 {FINISH_POST}
               </button>

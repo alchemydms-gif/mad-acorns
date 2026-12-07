@@ -8,8 +8,8 @@ import { GatewayError, SpendCapError } from "@/lib/ai/gateway";
 import type { GenerateRequest, GenerateResult } from "@/lib/ai/gateway";
 import { applyShapeIntent, briefErrorMessage, saveBriefEdit } from "@/lib/brief-shape";
 import { SAVE_MESSAGE, type ShapeActionResult } from "@/lib/brief-view";
-import { makeCurrentPost, makeErrorMessage, redoCurrentPiece } from "@/lib/post-drafts";
-import { REDO_MISSING_MESSAGE } from "@/lib/post-view";
+import { makeCurrentPost, makeErrorMessage, redoCurrentPiece, redoDraftById } from "@/lib/post-drafts";
+import { DRAFT_NOT_FOUND_MESSAGE, REDO_MISSING_MESSAGE } from "@/lib/post-view";
 import { createClient } from "@/lib/supabase/server";
 import { parseWorkspaceId } from "@/lib/workspace-choice";
 import { listMyWorkspaces } from "@/lib/workspaces";
@@ -294,34 +294,50 @@ export async function makePostAction(workspaceId: string): Promise<ShapeActionRe
   return { error: outcome.error ?? SAVE_MESSAGE };
 }
 
+const DRAFT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function redoPostAction(
   workspaceId: string,
   piece: string,
   variant: number,
   handleId: string,
+  draftId = "",
 ): Promise<ShapeActionResult> {
   const access = await memberClient(workspaceId);
   if (!access) redirect("/sign-in");
   if (piece !== "image" && piece !== "caption") return { error: REDO_MISSING_MESSAGE };
+  const pinned = typeof draftId === "string" ? draftId : "";
+  if (pinned && !DRAFT_ID.test(pinned)) return { error: DRAFT_NOT_FOUND_MESSAGE };
   const fixture = postFixtureMode((await cookies()).get(POST_FIXTURE_COOKIE)?.value);
+  const generateImpl = postFixtureGenerate(fixture, access.workspaceId, access.userId);
   let outcome: { error: string | null; saved: boolean };
   try {
-    outcome = await redoCurrentPiece(access.supabase, {
-      workspaceId: access.workspaceId,
-      userId: access.userId,
-      piece,
-      variant: Number(variant),
-      handleId: typeof handleId === "string" ? handleId : "",
-      generateImpl: postFixtureGenerate(fixture, access.workspaceId, access.userId),
-    });
+    outcome = pinned
+      ? await redoDraftById(access.supabase, {
+          workspaceId: access.workspaceId,
+          userId: access.userId,
+          draftId: pinned,
+          piece,
+          handleId: typeof handleId === "string" ? handleId : "",
+          generateImpl,
+        })
+      : await redoCurrentPiece(access.supabase, {
+          workspaceId: access.workspaceId,
+          userId: access.userId,
+          piece,
+          variant: Number(variant),
+          handleId: typeof handleId === "string" ? handleId : "",
+          generateImpl,
+        });
   } catch (error) {
     return { error: makeErrorMessage(error) };
   }
   if (outcome.saved) {
     revalidatePath("/draft");
+    if (pinned) revalidatePath(`/draft/${pinned}`);
     revalidatePath("/shape");
     revalidatePath("/history");
-    redirect("/draft");
+    redirect(pinned ? `/draft/${pinned}` : "/draft");
   }
-  return { error: outcome.error ?? REDO_MISSING_MESSAGE };
+  return { error: outcome.error ?? (pinned ? DRAFT_NOT_FOUND_MESSAGE : REDO_MISSING_MESSAGE) };
 }

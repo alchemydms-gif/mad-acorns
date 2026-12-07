@@ -53,19 +53,19 @@ export function showWorkspacePicker(workspaceCount: number): boolean {
  * A missing workspace cookie must not drop a Handles or Admin visit onto New post.
  * Anything other than those screens is ignored.
  */
+const DRAFT_REOPEN = /^\/draft\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export function continueDestination(decision: AfterSignIn, requested: string | null): string {
   if (decision.destination === "pick") return "/workspaces";
-  if (
-    decision.destination === "enter" &&
-    (requested === "/handles" ||
-      requested === "/admin" ||
-      requested === "/ideas" ||
-      requested === "/shape" ||
-      requested === "/history" ||
-      requested === "/draft")
-  ) {
-    return requested;
-  }
+  const allowed =
+    requested === "/handles" ||
+    requested === "/admin" ||
+    requested === "/ideas" ||
+    requested === "/shape" ||
+    requested === "/history" ||
+    requested === "/draft" ||
+    (requested !== null && DRAFT_REOPEN.test(requested));
+  if (decision.destination === "enter" && allowed && requested) return requested;
   return "/";
 }
 

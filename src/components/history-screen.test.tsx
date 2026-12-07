@@ -99,6 +99,8 @@ test("the history screen is read-only and renders the signed picture, the model,
   expect(html).not.toContain("Make the post");
   expect(html).not.toContain(">Delete<");
   expect(html).toContain("This page only reads what was already made.");
+  expect(html).toContain("Open in draft");
+  expect(html).toContain(`href="/draft/${draft.id}"`);
 });
 
 test("a public picture address is not rendered", () => {
