@@ -8,6 +8,16 @@ import {
   type LogoCorner,
   type LogoRole,
 } from "@/lib/logo-copy";
+import {
+  clampLogoBox,
+  fractionsToPixels,
+  logoBox,
+  pixelsToFractions,
+  roundFraction,
+  type LogoBox,
+} from "@/lib/logo-placement";
+
+export { logoBox, type LogoBox };
 
 export {
   ADD_LOGO_AGAIN,
@@ -58,17 +68,6 @@ export type StoredLogoPlacement = {
   width: number;
   height: number;
   lowContrast: boolean;
-};
-
-export type LogoBox = {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  nx: number;
-  ny: number;
-  nw: number;
-  nh: number;
 };
 
 export type OverlayResult =
@@ -144,56 +143,7 @@ export function pickContrastingRole(
 }
 
 function fraction(value: number): number {
-  return Math.round(value * 10000) / 10000;
-}
-
-// Size is a percent of the picture width. The logo's own shape is kept.
-// Margin is a percent of the width from both edges. The box is clamped so it
-// stays fully inside, including tall frames such as 9:16 and 3:4.
-export function logoBox(input: {
-  pictureWidth: number;
-  pictureHeight: number;
-  logoWidth: number;
-  logoHeight: number;
-  corner: LogoCorner;
-  sizePercent: number;
-  marginPercent: number;
-}): LogoBox | null {
-  const pictureWidth = Math.round(input.pictureWidth);
-  const pictureHeight = Math.round(input.pictureHeight);
-  if (pictureWidth < 1 || pictureHeight < 1 || input.logoWidth < 1 || input.logoHeight < 1) return null;
-  const size = Math.min(Math.max(input.sizePercent, 1), 80) / 100;
-  const margin = Math.min(Math.max(input.marginPercent, 0), 40) / 100;
-  let marginPx = Math.round(pictureWidth * margin);
-  let drawW = Math.max(1, Math.round(pictureWidth * size));
-  const maxW = Math.max(1, pictureWidth - 1);
-  const maxH = Math.max(1, pictureHeight - 1);
-  if (marginPx * 2 >= pictureWidth) marginPx = Math.max(0, Math.floor((pictureWidth - 1) / 2));
-  if (marginPx * 2 >= pictureHeight) marginPx = Math.min(marginPx, Math.max(0, Math.floor((pictureHeight - 1) / 2)));
-  const roomW = Math.max(1, pictureWidth - marginPx * 2);
-  const roomH = Math.max(1, pictureHeight - marginPx * 2);
-  drawW = Math.min(drawW, roomW, maxW);
-  let drawH = Math.max(1, Math.round((drawW * input.logoHeight) / input.logoWidth));
-  if (drawH > roomH) {
-    drawH = Math.min(roomH, maxH);
-    drawW = Math.max(1, Math.round((drawH * input.logoWidth) / input.logoHeight));
-  drawW = Math.min(drawW, roomW, maxW);
-  drawH = Math.max(1, Math.min(roomH, maxH, Math.round((drawW * input.logoHeight) / input.logoWidth)));
-  }
-  let x = input.corner.endsWith("right") ? pictureWidth - marginPx - drawW : marginPx;
-  let y = input.corner.startsWith("bottom") ? pictureHeight - marginPx - drawH : marginPx;
-  x = Math.max(0, Math.min(x, pictureWidth - drawW));
-  y = Math.max(0, Math.min(y, pictureHeight - drawH));
-  return {
-    x,
-    y,
-    width: drawW,
-    height: drawH,
-    nx: fraction(x / pictureWidth),
-    ny: fraction(y / pictureHeight),
-    nw: fraction(drawW / pictureWidth),
-    nh: fraction(drawH / pictureHeight),
-  };
+  return roundFraction(value);
 }
 
 export function clearCornerInstruction(corners: readonly LogoCorner[]): string {
@@ -362,6 +312,124 @@ export async function overlayLogos(input: {
         y: box.ny,
         width: box.nw,
         height: box.nh,
+        lowContrast: picked.lowContrast,
+      });
+    }
+    const pipeline = sharp(input.clean, SHARP_LIMIT).composite(layers);
+    const finished = await encode(pipeline, input.contentType);
+    if (finished.byteLength < 1 || finished.byteLength > FINISHED_MAX_BYTES || !matchesType(finished, input.contentType)) {
+      return { ok: false, placements };
+    }
+    return {
+      ok: true,
+      finished,
+      contentType: input.contentType,
+      placements,
+      lowContrast: placements.some((placement) => placement.lowContrast),
+      separateFile: true,
+    };
+  } catch {
+    return { ok: false, placements: planned };
+  }
+}
+
+type PlacedItem = {
+  placement: StoredLogoPlacement;
+  versions: OverlayVersion[];
+  x: number;
+  y: number;
+  width: number;
+};
+
+// Redraws logos onto the clean picture at the boxes the person chose.
+// Light or dark is picked again for each new box. No model is called.
+export async function replacePlacedLogos(input: {
+  clean: Uint8Array;
+  contentType: ImageContentType;
+  items: readonly PlacedItem[];
+}): Promise<OverlayResult> {
+  const planned = input.items.map((item) => item.placement);
+  if (input.items.length === 0) {
+    return { ok: true, finished: input.clean, contentType: input.contentType, placements: [], lowContrast: false, separateFile: false };
+  }
+  try {
+    const meta = await sharp(input.clean, SHARP_LIMIT).metadata();
+    const pictureWidth = meta.width ?? 0;
+    const pictureHeight = meta.height ?? 0;
+    if (pictureWidth < 1 || pictureHeight < 1) return { ok: false, placements: planned };
+    const layers: { input: Buffer; left: number; top: number }[] = [];
+    const placements: StoredLogoPlacement[] = [];
+    for (const item of input.items) {
+      if (item.versions.length === 0) return { ok: false, placements: planned };
+      const measured = [];
+      for (const version of item.versions) {
+        const read = await versionLuminance(version.bytes);
+        measured.push({ version, ...read });
+      }
+      const usable = measured.filter((entry) => entry.width > 0 && entry.height > 0);
+      if (usable.length === 0) return { ok: false, placements: planned };
+      const current =
+        usable.find((entry) => entry.version.role === item.placement.role) ??
+        usable.find((entry) => entry.version.role === "main") ??
+        usable[0];
+      if (!current) return { ok: false, placements: planned };
+      const readings = () => usable.map((entry) => ({ role: entry.version.role, luminance: entry.luminance }));
+      const fitted = (logoWidth: number, logoHeight: number) => {
+        const fractions = clampLogoBox({
+          x: item.x,
+          y: item.y,
+          width: item.width,
+          pictureWidth,
+          pictureHeight,
+          logoWidth,
+          logoHeight,
+        });
+        if (!fractions) return null;
+        const pixels = fractionsToPixels(fractions, pictureWidth, pictureHeight);
+        if (!pixels) return null;
+        return { fractions, pixels };
+      };
+      const probe = fitted(current.width, current.height);
+      if (!probe) return { ok: false, placements: planned };
+      let background = await backgroundLuminance(input.clean, { ...probe.pixels, nx: 0, ny: 0, nw: 0, nh: 0 });
+      let picked = pickContrastingRole(background, readings());
+      let chosen = usable.find((entry) => entry.version.role === picked.role) ?? current;
+      let box = fitted(chosen.width, chosen.height);
+      if (!box) return { ok: false, placements: planned };
+      const moved =
+        box.pixels.x !== probe.pixels.x ||
+        box.pixels.y !== probe.pixels.y ||
+        box.pixels.width !== probe.pixels.width ||
+        box.pixels.height !== probe.pixels.height;
+      if (moved) {
+        background = await backgroundLuminance(input.clean, { ...box.pixels, nx: 0, ny: 0, nw: 0, nh: 0 });
+        const again = pickContrastingRole(background, readings());
+        if (again.role !== picked.role) {
+          picked = again;
+          chosen = usable.find((entry) => entry.version.role === picked.role) ?? chosen;
+          box = fitted(chosen.width, chosen.height);
+          if (!box) return { ok: false, placements: planned };
+        } else {
+          picked = again;
+        }
+      }
+      if (box.pixels.x < 0 || box.pixels.y < 0 || box.pixels.x + box.pixels.width > pictureWidth || box.pixels.y + box.pixels.height > pictureHeight) {
+        return { ok: false, placements: planned };
+      }
+      const resized = await sharp(chosen.version.bytes, SHARP_LIMIT)
+        .resize(box.pixels.width, box.pixels.height, { fit: "fill" })
+        .png()
+        .toBuffer();
+      layers.push({ input: resized, left: box.pixels.x, top: box.pixels.y });
+      const stored = pixelsToFractions(box.pixels, pictureWidth, pictureHeight) ?? box.fractions;
+      placements.push({
+        ...item.placement,
+        role: chosen.version.role,
+        filePath: chosen.version.filePath,
+        x: stored.x,
+        y: stored.y,
+        width: stored.width,
+        height: stored.height,
         lowContrast: picked.lowContrast,
       });
     }

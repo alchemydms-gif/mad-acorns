@@ -18,6 +18,7 @@ import {
   redoDraftById,
   retryLogoOverlay,
   rewritePictureAlt,
+  saveLogoPlacements,
 } from "@/lib/post-drafts";
 import type { PictureEditMode } from "@/lib/picture-edit";
 import { ALT_RETRY_FAILED, DRAFT_NOT_FOUND_MESSAGE, REDO_MISSING_MESSAGE } from "@/lib/post-view";
@@ -544,6 +545,36 @@ export async function addLogoAgainAction(workspaceId: string, draftId: string, p
       workspaceId: access.workspaceId,
       draftId: target,
       pictureId: typeof pictureId === "string" ? pictureId : "",
+    });
+  } catch (error) {
+    return { error: makeErrorMessage(error) };
+  }
+  if (outcome.saved) {
+    revalidatePath("/draft");
+    revalidatePath(`/draft/${target}`);
+    revalidatePath("/history");
+    redirect(`/draft/${target}`);
+  }
+  return { error: outcome.error ?? REDO_MISSING_MESSAGE };
+}
+
+export async function placeLogosAction(
+  workspaceId: string,
+  draftId: string,
+  pictureId: string,
+  edits: unknown,
+): Promise<ShapeActionResult> {
+  const access = await memberClient(workspaceId);
+  if (!access) redirect("/sign-in");
+  const target = typeof draftId === "string" ? draftId : "";
+  if (!DRAFT_ID.test(target)) return { error: REDO_MISSING_MESSAGE };
+  let outcome: { error: string | null; saved: boolean };
+  try {
+    outcome = await saveLogoPlacements(access.supabase, {
+      workspaceId: access.workspaceId,
+      draftId: target,
+      pictureId: typeof pictureId === "string" ? pictureId : "",
+      edits,
     });
   } catch (error) {
     return { error: makeErrorMessage(error) };
