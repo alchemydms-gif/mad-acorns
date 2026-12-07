@@ -23,6 +23,7 @@ import {
   HOOK_REQUIRED_MESSAGE,
   KEY_MESSAGE_LONG_MESSAGE,
   LATER_TYPE_MESSAGE,
+  PICTURE_SHAPE_MESSAGE,
   POST_TYPE_MESSAGE,
   TEXT_LONG_MESSAGE,
   TONE_LONG_MESSAGE,
@@ -226,6 +227,17 @@ test("a bad edit is rejected and does not change the brief", () => {
     error: TONES_LONG_MESSAGE,
   });
   expect(editBrief(current, edit({ handleIds: ["not-a-handle"] }), handles)).toEqual({ error: HANDLE_MESSAGE });
+  expect(editBrief(current, edit({ imageAspectRatio: "21:9" }), handles)).toEqual({ error: PICTURE_SHAPE_MESSAGE });
+  const shaped = editBrief(current, edit({ imageAspectRatio: "16:9" }), handles);
+  expect("brief" in shaped && shaped.brief.imageAspectRatio).toBe("16:9");
+  const kept = editBrief(current, edit({ hook: "Wear gloves. Trust me." }), handles);
+  expect("brief" in kept && kept.brief.imageAspectRatio).toBe("");
+  const cleared = editBrief(
+    "brief" in shaped ? shaped.brief : current,
+    edit({ imageAspectRatio: "" }),
+    handles,
+  );
+  expect("brief" in cleared && cleared.brief.imageAspectRatio).toBe("");
   expect(readBriefEdit(null)).toBeNull();
   expect(readBriefEdit({ ...edit(), tones: [1] })).toBeNull();
   expect(readBriefEdit({ ...edit(), angle: undefined })).toBeNull();

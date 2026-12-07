@@ -19,7 +19,7 @@ import { type PictureTier } from "@/lib/picture-tier";
 import { VARIATIONS_MAX, VARIATIONS_MIN, type CreativeBrief } from "@/lib/brief-schema";
 import { PICK_HANDLE_MESSAGE, POST_CAP_MESSAGE } from "@/lib/brief-view";
 import { pieceCall, type HistoryCall } from "@/lib/piece-calls";
-import { composeImagePrompt } from "@/lib/platform-norms";
+import { composeImagePrompt, pictureAspectRatio } from "@/lib/platform-norms";
 import { compileCaptionPrompt, type KeptPostExamples } from "@/lib/prompt-compiler";
 import {
   CAPTION_BAD_MESSAGE,
@@ -138,12 +138,14 @@ export function buildImageRequest(input: {
   userId: string;
   pictureTier?: PictureTier;
 }): GenerateRequest {
+  const ratio = pictureAspectRatio(input.brief);
   return {
     workspaceId: input.workspaceId,
     userId: input.userId,
     assetType: IMAGE_COST_ROW.assetType,
     qualityTier: input.pictureTier === "standard" ? "standard" : IMAGE_COST_ROW.qualityTier,
-    prompt: composeImagePrompt(input.brief.imagePrompt, input.brief.handles, input.brief.postType),
+    prompt: composeImagePrompt(input.brief.imagePrompt, ratio),
+    imageAspectRatio: ratio,
   };
 }
 

@@ -13,6 +13,7 @@ import {
   KEY_MESSAGE_MAX,
   LATER_POST_TYPE,
   LOOKS,
+  PICTURE_ASPECT_RATIOS,
   POST_TYPES,
   TEXT_MAX,
   TONE_MAX,
@@ -36,6 +37,7 @@ import {
   KEY_MESSAGE_LONG_MESSAGE,
   LATER_TYPE_MESSAGE,
   LOOK_MESSAGE,
+  PICTURE_SHAPE_MESSAGE,
   POST_TYPE_MESSAGE,
   SAVE_MESSAGE,
   TEXT_LONG_MESSAGE,
@@ -81,6 +83,8 @@ export type BriefEdit = {
   angle: string;
   keyMessage: string;
   visualConcept: string;
+  // Absent on an older edit payload. Empty uses the first handle's shape.
+  imageAspectRatio?: string;
 };
 
 export function estimatePostCost(ceilings: CostCeilings, variations: number, handleCount: number): PostEstimate | null {
@@ -167,6 +171,7 @@ export function readBriefEdit(value: unknown): BriefEdit | null {
     "visualConcept",
   ] as const;
   if (text.some((key) => typeof row[key] !== "string")) return null;
+  if ("imageAspectRatio" in row && typeof row.imageAspectRatio !== "string") return null;
   return {
     hook: row.hook as string,
     tones: row.tones as string[],
@@ -180,6 +185,7 @@ export function readBriefEdit(value: unknown): BriefEdit | null {
     angle: row.angle as string,
     keyMessage: row.keyMessage as string,
     visualConcept: row.visualConcept as string,
+    ...("imageAspectRatio" in row ? { imageAspectRatio: row.imageAspectRatio as string } : {}),
   };
 }
 
@@ -211,6 +217,8 @@ export function editBrief(
   if ("error" in keyMessage) return keyMessage;
   const visualConcept = strictLine(edit.visualConcept, VISUAL_CONCEPT_MAX, VISUAL_LONG_MESSAGE);
   if ("error" in visualConcept) return visualConcept;
+  const imageAspectRatio = pictureShapeOf(edit.imageAspectRatio, current.imageAspectRatio ?? "");
+  if ("error" in imageAspectRatio) return imageAspectRatio;
   if (edit.handleIds.length > HANDLES_MAX) return { error: HANDLE_MESSAGE };
   const known = new Map(handles.map((handle) => [handle.id, handle]));
   const chosen: BriefHandleChoice[] = [];
@@ -244,6 +252,7 @@ export function editBrief(
     keyMessage: keyMessage.text,
     visualConcept: visualConcept.text,
     imagePrompt: current.imagePrompt,
+    imageAspectRatio: imageAspectRatio.text,
     ownPhoto: current.ownPhoto ? { fileName: current.ownPhoto.fileName, path: current.ownPhoto.path } : null,
     variations: current.variations,
   };
@@ -292,6 +301,7 @@ function kept(parsed: CreativeBrief, expected: CreativeBrief): boolean {
     parsed.keyMessage === expected.keyMessage &&
     parsed.visualConcept === expected.visualConcept &&
     parsed.imagePrompt === expected.imagePrompt &&
+    parsed.imageAspectRatio === expected.imageAspectRatio &&
     parsed.variations === expected.variations &&
     parsed.inspiration.note === expected.inspiration.note &&
     photo(parsed) === photo(expected) &&
@@ -317,6 +327,14 @@ function choice(value: string, allowed: readonly string[], message: string): { t
   const text = value.replace(/\s+/g, " ").trim();
   if (!text) return { text: "" };
   if (!allowed.includes(text)) return { error: message };
+  return { text };
+}
+
+function pictureShapeOf(value: string | undefined, current: string): { text: string } | { error: string } {
+  if (value === undefined) return { text: current };
+  const text = value.replace(/\s+/g, " ").trim();
+  if (!text) return { text: "" };
+  if (!(PICTURE_ASPECT_RATIOS as readonly string[]).includes(text)) return { error: PICTURE_SHAPE_MESSAGE };
   return { text };
 }
 

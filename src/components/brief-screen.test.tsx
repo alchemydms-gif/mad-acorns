@@ -43,6 +43,7 @@ const brief: CreativeBrief = {
   keyMessage: "Homemade hot sauce beats a store gift.",
   visualConcept: "A jar of red sauce on a wooden table.",
   imagePrompt: "A glass jar of red sauce on a wooden table.",
+  imageAspectRatio: "",
   ownPhoto: { fileName: "kitchen.png", path: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/own.png" },
   variations: 2,
 };
@@ -92,7 +93,9 @@ test("the brief screen shows every field, the live cost, and a make button", () 
   expect(html).toContain("A homemade gift feels personal.");
   expect(html).toContain("at most 2200 characters");
   expect(html).toContain("hook, then body, then payoff, then call to action");
-  expect(html).toContain("Aspect ratio: Instagram 4:5");
+  expect(html).toContain("Picture shape");
+  expect(html).toContain("Aspect ratio: 4:5");
+  expect(html).not.toContain("Instagram 4:5");
   expect(html).toContain("Maximum cost");
   expect(html).toContain("Up to $0.66");
   expect(html).not.toContain("Typically about");
@@ -122,6 +125,7 @@ test("no handles asks for one, and room under the cap does not warn", () => {
   ]);
   expect(two).toContain("at most 2200 characters");
   expect(two).toContain("at most 280 characters");
-  expect(two).toContain("Aspect ratio: Instagram 4:5; X 16:9");
+  expect(two).toContain("Aspect ratio: 4:5");
+  expect(two).not.toContain("X 16:9");
   expect(two).not.toContain("Not written yet");
 });

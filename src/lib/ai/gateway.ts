@@ -37,6 +37,7 @@
 // it keeps at most 80 characters of the prompt.
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { ASPECT_RATIO_MARK } from "@/lib/platform-norms";
 import { getModel, type AssetType, type ModelChoice, type QualityTier } from "./models";
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
@@ -47,8 +48,32 @@ const PROVIDER_GENERATION_ID = /^gen-[0-9A-Za-z-]{1,120}$/;
 // "max" is never sent.
 const IMAGE_QUALITIES = new Set(["low", "medium", "high", "xhigh"]);
 const IMAGE_RESOLUTIONS = new Set(["512", "768", "1K", "1.5K", "2K", "2.5K", "3.5K", "4K", "8K"]);
-// MAI-Image 2.7's aspect_ratio list. A null shape is omitted from the request.
+// Shapes a model_configs row may store. A null shape is omitted from the request.
+// A per-call shape uses the wider lists below and is never omitted.
 const IMAGE_ASPECT_RATIOS = new Set(["1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3", "auto"]);
+
+// OpenRouter image endpoints, read 2026-12-07. All three take aspect_ratio.
+// None of them use size for the shape. "auto" is left off so the provider
+// does not pick a different shape than the one we name.
+// microsoft/mai-image-2.7: 1:1, 4:3, 3:4, 16:9, 9:16, 3:2, 2:3
+// openai/gpt-image-2.6-sunburst: 1:1, 3:2, 2:3, 4:3, 3:4, 16:9, 9:16, 21:9,
+//   4:5, 5:4, 2:1, 1:2, 3:1, 1:3
+// black-forest-labs/flux-3-1-image: 21:9, 2:1, 16:9, 3:2, 7:5, 4:3, 5:4, 1:1,
+//   4:5, 3:4, 5:7, 2:3, 9:16, 1:2, 9:21
+// 4:5 is 0.80. MAI has no 4:5. 3:4 is 0.75, closer than 2:3 (0.67) or 1:1 (1.00).
+// GPT Image and FLUX accept 4:5, so only MAI is rewritten to 3:4.
+const MODEL_ASPECT_RATIOS: Record<string, readonly string[]> = {
+  "microsoft/mai-image-2.7": ["1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3"],
+  "openai/gpt-image-2.6-sunburst": ["1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16", "21:9", "4:5", "5:4", "2:1", "1:2", "3:1", "1:3"],
+  "black-forest-labs/flux-3-1-image": ["21:9", "2:1", "16:9", "3:2", "7:5", "4:3", "5:4", "1:1", "4:5", "3:4", "5:7", "2:3", "9:16", "1:2", "9:21"],
+};
+const ASPECT_RATIO_STAND_INS: Record<string, Readonly<Record<string, string>>> = {
+  "microsoft/mai-image-2.7": {
+    "4:5": "3:4",
+  },
+};
+// Unknown image models get the ratios all three current models accept.
+const SHARED_IMAGE_ASPECT_RATIOS = ["1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3"] as const;
 const MICRO = 1_000_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // A photo is reserved as this many prompt tokens, above the character count.
@@ -95,6 +120,9 @@ export type GenerateRequest = {
   assetType: AssetType;
   qualityTier: QualityTier;
   prompt: string;
+  // Image calls only. Overrides model_configs.image_aspect_ratio.
+  // Sent as aspect_ratio. Mapped when that model cannot make this exact shape.
+  imageAspectRatio?: string;
   // Read by a text model. Omitted from the logged prompt.
   images?: readonly GenerateImageInput[];
 };
@@ -283,10 +311,50 @@ function imageAspectRatioToSend(model: ModelChoice): string | null {
   return aspectRatio;
 }
 
-function imageRequestBody(model: ModelChoice, prompt: string): Record<string, unknown> {
+function ratioValue(ratio: string): number | null {
+  const [width, height] = ratio.split(":").map(Number);
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null;
+  return width / height;
+}
+
+// Always returns a shape that model accepts. A requested shape is never dropped.
+function imageAspectRatioForModel(modelId: string, requested: string): string {
+  const supported = MODEL_ASPECT_RATIOS[modelId] ?? SHARED_IMAGE_ASPECT_RATIOS;
+  if (supported.includes(requested)) return requested;
+  const standIn = ASPECT_RATIO_STAND_INS[modelId]?.[requested];
+  if (standIn && supported.includes(standIn)) return standIn;
+  const target = ratioValue(requested);
+  if (target === null) return "1:1";
+  let nearest: string = supported[0] ?? "1:1";
+  let nearestDistance = Number.POSITIVE_INFINITY;
+  for (const candidate of supported) {
+    const value = ratioValue(candidate);
+    if (value === null) continue;
+    const distance = Math.abs(value - target);
+    if (distance < nearestDistance) {
+      nearest = candidate;
+      nearestDistance = distance;
+    }
+  }
+  return nearest;
+}
+
+// The prompt's aspect line is the shape this call sends, including a stand-in.
+function promptWithAspect(prompt: string, ratio: string): string {
+  const at = prompt.lastIndexOf(ASPECT_RATIO_MARK);
+  if (at >= 0) {
+    const tail = prompt.slice(at + ASPECT_RATIO_MARK.length);
+    if (tail.length <= 200) {
+      const body = prompt.slice(0, at).trim();
+      return body ? `${body} ${ASPECT_RATIO_MARK}${ratio}` : `${ASPECT_RATIO_MARK}${ratio}`;
+    }
+  }
+  return `${prompt.trim()} ${ASPECT_RATIO_MARK}${ratio}`;
+}
+
+function imageRequestBody(model: ModelChoice, prompt: string, aspectRatio: string | null): Record<string, unknown> {
   const quality = imageQualityToSend(model);
   const resolution = imageResolutionToSend(model);
-  const aspectRatio = imageAspectRatioToSend(model);
   return {
     model: model.modelId,
     prompt,
@@ -1086,7 +1154,7 @@ function declined(modelId: string, apiKey: string): GatewayError {
   return new GatewayError(scrub(`${modelId} declined this prompt. No image was made.`, apiKey), 422);
 }
 
-async function attemptModel(model: ModelChoice, ctx: CallContext): Promise<ModelAttempt> {
+async function attemptModel(model: ModelChoice, ctx: CallContext, requestedAspect: string | null): Promise<ModelAttempt> {
   const imageApi = ctx.assetType === "image" && model.requestApi === "images";
   if (ctx.assetType === "video" || ctx.assetType === "audio") {
     throw new CostCeilingError(
@@ -1095,10 +1163,20 @@ async function attemptModel(model: ModelChoice, ctx: CallContext): Promise<Model
         : "OpenRouter has no per-audio price ceiling, so this call was not sent.",
     );
   }
+  // A requested shape does not change the reserved ceiling. The row's
+  // per-image price is still the whole reserve. FLUX bills by resolution and
+  // quality, not by shape. MAI and GPT Image bill by output tokens, so a
+  // non-square picture can cost a different amount than the measured square.
+  let sentAspect: string | null = null;
   if (imageApi) {
     imageQualityToSend(model);
     imageResolutionToSend(model);
-    imageAspectRatioToSend(model);
+    sentAspect = requestedAspect ? imageAspectRatioForModel(model.modelId, requestedAspect) : imageAspectRatioToSend(model);
+    // Mutate the shared call so the generations row stores the prompt that was sent.
+    // A fallback attempt replaces this line with the shape that model can make.
+    if (requestedAspect && sentAspect) ctx.prompt = promptWithAspect(ctx.prompt, sentAspect);
+  } else if (ctx.assetType === "image" && requestedAspect) {
+    throw new CostCeilingError("This image model has no picture-shape parameter, so the call was not sent.");
   }
   if (!imageApi && (model.maxPromptUsdPerMillion <= 0 || model.maxCompletionUsdPerMillion <= 0)) {
     throw new CostCeilingError("This model has no token price ceiling, so the call was not sent.");
@@ -1139,7 +1217,7 @@ async function attemptModel(model: ModelChoice, ctx: CallContext): Promise<Model
 
   const endpoint = imageApi ? OPENROUTER_IMAGES_URL : OPENROUTER_URL;
   const requestBody = imageApi
-    ? imageRequestBody(model, ctx.prompt)
+    ? imageRequestBody(model, ctx.prompt, sentAspect)
     : chatRequestBody(model, ctx.prompt, ctx.assetType, ctx.images);
   let response: Response;
   try {
@@ -1438,6 +1516,7 @@ export async function generate(request: GenerateRequest, deps: GatewayDeps = {})
   if (images.length > 0 && request.assetType !== "text") {
     throw new GatewayError("Photos can only be read by a text model.", 400);
   }
+  const requestedAspect = request.assetType === "image" ? request.imageAspectRatio?.trim() || null : null;
   const supabase = deps.supabase ?? (await serviceClient());
   const fetchImpl = deps.fetchImpl ?? fetch;
   const apiKey = deps.apiKey !== undefined ? deps.apiKey : await openRouterKey();
@@ -1453,7 +1532,7 @@ export async function generate(request: GenerateRequest, deps: GatewayDeps = {})
     apiKey,
   };
 
-  const first = await attemptModel(model, ctx);
+  const first = await attemptModel(model, ctx, requestedAspect);
   if (first.kind === "ok") return completeCall(model, first, ctx, null, null);
 
   const priorRefusal = await recordRefusal(model, first, ctx);
@@ -1470,9 +1549,11 @@ export async function generate(request: GenerateRequest, deps: GatewayDeps = {})
     );
   }
   // One retry, and never the same model. The fallback row's own fallback is ignored.
+  // The fallback keeps the requested picture shape. Each model maps it onto a
+  // ratio it accepts, so a stand-in is not dropped and is not the row's default.
   if (fallback.modelId === model.modelId) throw declined(model.modelId, apiKey);
 
-  const second = await attemptModel(fallback, ctx);
+  const second = await attemptModel(fallback, ctx, requestedAspect);
   if (second.kind === "refused") {
     await recordRefusal(fallback, second, ctx);
     throw new GatewayError(

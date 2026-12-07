@@ -22,6 +22,7 @@ const view: DraftView = {
       status: "partial",
       hasImage: true,
       imageUrl: "https://files.example/storage/v1/object/sign/post-draft-images/a/b/picture.png?token=short-lived",
+      ratio: "4:5",
       captions: [
         {
           handleId: "22222222-2222-4222-8222-222222222222",
@@ -31,7 +32,6 @@ const view: DraftView = {
           hashtags: ["#hotsauce"],
           altText: "A jar of red sauce on a wooden table.",
           limit: 2200,
-          ratio: "4:5",
         },
       ],
     },
@@ -45,7 +45,8 @@ test("the draft screen shows each redo with its ceiling before the click", () =>
   expect(html).toContain("Wear gloves when you bottle the hot sauce.");
   expect(html).toContain("#hotsauce");
   expect(html).toContain("A jar of red sauce on a wooden table.");
-  expect(html).toContain("4:5 for Instagram");
+  expect(html).toContain("Picture shape 4:5");
+  expect(html).toContain("aspect-ratio:4 / 5");
   expect(html).toContain("/object/sign/post-draft-images/");
   expect(html).not.toContain("/object/public/");
   expect(html).toContain("This would go over the monthly budget.");
@@ -56,6 +57,37 @@ test("the draft screen shows each redo with its ceiling before the click", () =>
   expect(html).toContain("Redo image · up to $0.15");
   expect(html).toContain("Redo caption · up to $0.18");
   expect(html).not.toContain("Approve");
+});
+
+test("the picture frame stays on the picture's ratio when another handle is selected", () => {
+  const html = renderToStaticMarkup(
+    <DraftScreen
+      workspaceId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+      view={{
+        ...view,
+        variants: [
+          {
+            ...view.variants[0],
+            ratio: "16:9",
+            captions: [
+              view.variants[0].captions[0],
+              {
+                ...view.variants[0].captions[0],
+                handleId: "33333333-3333-4333-8333-333333333333",
+                handleName: "@dave.writes",
+                platform: "X",
+                limit: 280,
+              },
+            ],
+          },
+        ],
+      }}
+    />,
+  );
+  expect(html).toContain("aspect-ratio:16 / 9");
+  expect(html).toContain("Picture shape 16:9");
+  expect(html).not.toContain("4:5");
+  expect(html).not.toContain("for X");
 });
 
 test("a redo control stays hidden until that row's ceiling is known", () => {

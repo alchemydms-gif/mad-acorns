@@ -29,7 +29,9 @@ const KEY = "unit-test-openrouter-key";
 const PNG =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
-function brief(patch: { variations?: number; handles?: CreativeBrief["handles"] } = {}): CreativeBrief {
+function brief(
+  patch: { variations?: number; handles?: CreativeBrief["handles"]; postType?: string; imageAspectRatio?: string } = {},
+): CreativeBrief {
   const parsed = parseCreativeBrief({
     idea: {
       id: "11111111-1111-4111-8111-111111111111",
@@ -50,7 +52,7 @@ function brief(patch: { variations?: number; handles?: CreativeBrief["handles"] 
       },
     ],
     tones: ["Funny"],
-    postType: "Single image",
+    postType: patch.postType ?? "Single image",
     look: "Phone-camera style",
     goal: "",
     takeaway: "Wear gloves.",
@@ -61,6 +63,7 @@ function brief(patch: { variations?: number; handles?: CreativeBrief["handles"] 
     keyMessage: "Homemade hot sauce beats a store gift.",
     visualConcept: "A jar of red sauce on a wooden table.",
     imagePrompt: "A glass jar of red sauce on a wooden table.",
+    imageAspectRatio: patch.imageAspectRatio,
     variations: patch.variations ?? 1,
   });
   if (!parsed) throw new Error("fixture brief");
@@ -187,7 +190,7 @@ test("a caption retry keeps both prompts, and the picture keeps its model", asyn
       expect(image.calls[0]?.modelId).toBe("openai/gpt-image-2.6-sunburst");
       expect(image.calls[0]?.fallbackFromModelId).toBe("microsoft/mai-image-2.7");
       expect(image.calls[0]?.logged).toBe(true);
-      expect(image.calls[0]?.prompt).toContain("Aspect ratio: Instagram 4:5");
+      expect(image.calls[0]?.prompt).toContain("Aspect ratio: 4:5");
     },
   });
   expect(saved[0]?.calls).toHaveLength(2);
@@ -246,8 +249,46 @@ test("caption and picture requests use the priced rows and the stored prompts", 
     onImage: async () => undefined,
   });
   expect(sent.map((request) => `${request.assetType}/${request.qualityTier}`)).toEqual(["text/best", "image/standard"]);
-  expect(image.prompt).toContain("Aspect ratio: Instagram 4:5");
+  expect(image.imageAspectRatio).toBe("4:5");
+  expect(image.prompt).toContain("Aspect ratio: 4:5");
+  expect(image.prompt).not.toContain("Instagram");
   expect(image.prompt).toContain("glass jar of red sauce");
+  const sentImage = sent.find((request) => request.assetType === "image");
+  expect(sentImage?.imageAspectRatio).toBe("4:5");
+  expect(sentImage?.prompt).toContain("Aspect ratio: 4:5");
+});
+
+test("the picture shape follows the first handle, the post type, or a saved choice", () => {
+  const instagram = brief().handles[0];
+  const xHandle = { ...instagram, platform: "X" };
+  const xSingle = buildImageRequest({ brief: brief({ handles: [xHandle] }), workspaceId, userId });
+  expect(xSingle.imageAspectRatio).toBe("16:9");
+  expect(xSingle.prompt).toContain("Aspect ratio: 16:9");
+  expect(xSingle.prompt).not.toContain(";");
+  const xMeme = buildImageRequest({ brief: brief({ handles: [xHandle], postType: "Meme" }), workspaceId, userId });
+  const xQuote = buildImageRequest({
+    brief: brief({ handles: [xHandle], postType: "Quote or stat card" }),
+    workspaceId,
+    userId,
+  });
+  expect(xMeme.imageAspectRatio).toBe("1:1");
+  expect(xMeme.prompt).toContain("Aspect ratio: 1:1");
+  expect(xQuote.imageAspectRatio).toBe("1:1");
+  expect(xQuote.prompt).toContain("Aspect ratio: 1:1");
+  const firstX = buildImageRequest({ brief: brief({ handles: [xHandle, instagram] }), workspaceId, userId });
+  const firstInstagram = buildImageRequest({ brief: brief({ handles: [instagram, xHandle] }), workspaceId, userId });
+  expect(firstX.imageAspectRatio).toBe("16:9");
+  expect(firstX.prompt).toContain("Aspect ratio: 16:9");
+  expect(firstInstagram.imageAspectRatio).toBe("4:5");
+  expect(firstInstagram.prompt).toContain("Aspect ratio: 4:5");
+  const overridden = buildImageRequest({
+    brief: brief({ handles: [xHandle], imageAspectRatio: "1:1" }),
+    workspaceId,
+    userId,
+  });
+  expect(overridden.imageAspectRatio).toBe("1:1");
+  expect(overridden.prompt).toContain("Aspect ratio: 1:1");
+  expect(overridden.prompt).not.toContain("16:9");
 });
 
 test("makes one caption per handle and one picture per version, and skips pieces already stored", async () => {
@@ -685,8 +726,13 @@ test("a picture redo still uses the moderation fallback and does not ask for a c
     expect(image.complete).toBe(true);
     expect(stored).toEqual(["image"]);
     expect(moderated.requests.map((request) => new URL(request.url).pathname)).toEqual(["/api/v1/images", "/api/v1/images"]);
-    expect(moderated.requests[0]?.body).toMatchObject({ model: "openai/gpt-image-2.6-sunburst" });
-    expect(moderated.requests[1]?.body).toMatchObject({ model: "microsoft/mai-image-2.7" });
+    const first = moderated.requests[0]?.body as { model?: string; prompt?: string; aspect_ratio?: string };
+    const second = moderated.requests[1]?.body as { model?: string; prompt?: string; aspect_ratio?: string };
+    expect(first).toMatchObject({ model: "openai/gpt-image-2.6-sunburst", aspect_ratio: "4:5", quality: "high" });
+    expect(first.prompt).toContain("Aspect ratio: 4:5");
+    expect(second).toMatchObject({ model: "microsoft/mai-image-2.7", aspect_ratio: "3:4" });
+    expect(second.prompt).toContain("Aspect ratio: 3:4");
+    expect(second.prompt).not.toContain("4:5");
     expect(moderated.inserted).toHaveLength(1);
     expect(moderated.inserted[0]).toMatchObject({
       model_id: "microsoft/mai-image-2.7",

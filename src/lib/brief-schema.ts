@@ -19,6 +19,10 @@ export const POST_TYPES = [
   "Pin",
 ] as const;
 
+// Shapes the brief can store. Widest first. These are the ratios the platforms use.
+// A model that cannot make one of them is given the nearest shape it does accept.
+export const PICTURE_ASPECT_RATIOS = ["16:9", "1:1", "4:5", "2:3", "9:16"] as const;
+
 export const LOOKS = [
   "Photo-real",
   "Illustration",
@@ -54,7 +58,8 @@ export const CTA_MAX = 80;
 export const VARIATIONS_MIN = 1;
 export const VARIATIONS_MAX = 5;
 // Angle is one or two sentences. Key message and visual concept are one sentence each.
-// The picture prompt is the model's text. The stored copy also has the aspect-ratio line.
+// The picture prompt is the model's text. The stored copy also has one aspect-ratio line.
+// imageAspectRatio is empty when the brief uses the first handle's shape for the post type.
 export const ANGLE_MAX = 400;
 export const KEY_MESSAGE_MAX = 220;
 export const VISUAL_CONCEPT_MAX = 280;
@@ -132,6 +137,8 @@ export type CreativeBrief = {
   keyMessage: string;
   visualConcept: string;
   imagePrompt: string;
+  // Empty means "use the first selected handle's shape for this post type".
+  imageAspectRatio: string;
   ownPhoto: { fileName: string; path: string } | null;
   variations: number;
 };
@@ -473,6 +480,7 @@ export function mergeBrief(input: {
     keyMessage: model.keyMessage,
     visualConcept: model.visualConcept,
     imagePrompt: model.imagePrompt,
+    imageAspectRatio: "",
     ownPhoto: answers.ownPhoto ? { fileName: answers.ownPhoto.fileName, path: answers.ownPhoto.path } : null,
     variations: answers.variations,
   };
@@ -480,6 +488,11 @@ export function mergeBrief(input: {
 
 function briefText(value: unknown, max: number): string {
   return oneLine(value, max);
+}
+
+function storedImageAspect(value: unknown): string {
+  const text = briefText(value, 8);
+  return (PICTURE_ASPECT_RATIOS as readonly string[]).includes(text) ? text : "";
 }
 
 function briefPhoto(value: unknown): { fileName: string; path: string } | null {
@@ -557,6 +570,7 @@ export function parseCreativeBrief(value: unknown): CreativeBrief | null {
     keyMessage: briefText(row.keyMessage, KEY_MESSAGE_MAX),
     visualConcept: briefText(row.visualConcept, VISUAL_CONCEPT_MAX),
     imagePrompt: briefText(row.imagePrompt, IMAGE_PROMPT_STORED_MAX),
+    imageAspectRatio: storedImageAspect(row.imageAspectRatio),
     ownPhoto: briefPhoto(row.ownPhoto),
     variations:
       Number.isInteger(variations) && variations >= VARIATIONS_MIN && variations <= VARIATIONS_MAX

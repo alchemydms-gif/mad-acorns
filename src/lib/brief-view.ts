@@ -9,6 +9,7 @@ export const BRIEF_SAVED_MESSAGE = "Saved.";
 export const COST_UNAVAILABLE_MESSAGE = "The cost estimate isn't available right now.";
 export const HOOK_REQUIRED_MESSAGE = "The idea needs a hook.";
 export const HOOK_LONG_MESSAGE = "Keep the hook to 280 characters or fewer.";
+export const PICTURE_SHAPE_MESSAGE = "Pick a picture shape from the list.";
 export const POST_TYPE_MESSAGE = "Pick a post type from the list.";
 export const LOOK_MESSAGE = "Pick a look from the list.";
 export const GOAL_MESSAGE = "Pick a goal from the list.";
