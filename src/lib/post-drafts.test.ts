@@ -651,7 +651,7 @@ function editCatalogRow(tier: "draft" | "best"): Record<string, unknown> {
   };
 }
 
-function editClient(spendUsd = "0", capUsd = "5") {
+function editClient() {
   const writes: { table: string; row: Record<string, unknown> }[] = [];
   const uploads: string[] = [];
   const chain = (result: { data: unknown; error: { message: string } | null }) => {
@@ -685,16 +685,7 @@ function editClient(spendUsd = "0", capUsd = "5") {
         return { select: () => query };
       }
       if (table === "workspace_monthly_spend") {
-        return {
-          select: () => ({
-            eq: () => ({
-              maybeSingle: async () => ({
-                data: { monthly_spend_cap_usd: capUsd, spend_usd: spendUsd },
-                error: null,
-              }),
-            }),
-          }),
-        };
+        throw new Error("picture edits reserve spend inside generate(), not with a separate read");
       }
       return {
         insert(row: Record<string, unknown>) {
@@ -738,8 +729,8 @@ test("edit button prices include the alt-text read and the budget check stays th
   expect(prices.preciseUsd).toBeCloseTo(0.16714, 6);
 });
 
-test("a notes edit saves a new picture and a cap block calls nothing", async () => {
-  const blocked = editClient("0", "0.010000");
+test("a notes edit saves a new picture and a cap refusal saves nothing", async () => {
+  const blocked = editClient();
   const blockedCalls: GenerateRequest[] = [];
   const stopped = await applyPictureEdit(blocked.supabase, {
     located: { workspaceId, briefId, postInputId, version: 1, brief: creativeBrief() },
@@ -750,12 +741,12 @@ test("a notes edit saves a new picture and a cap block calls nothing", async () 
     userId,
     generateImpl: async (request) => {
       blockedCalls.push(request);
-      return resultOf("Image ready.", [PNG]);
+      throw new SpendCapError("This call could cost up to $0.013 and $0.010 is left this month.");
     },
   });
   expect(stopped.saved).toBe(false);
   expect(stopped.error).toMatch(/monthly budget/i);
-  expect(blockedCalls).toHaveLength(0);
+  expect(blockedCalls).toHaveLength(1);
   expect(blocked.uploads).toHaveLength(0);
 
   const saved = editClient();

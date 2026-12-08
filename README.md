@@ -16,7 +16,7 @@ The dev server listens on port 3000. The local API port is chosen when the stack
 
 Leave `NEXT_PUBLIC_SITE_URL` empty on this machine. Sign-in then sends magic links back to the local address the browser opened, `localhost:3000` or `127.0.0.1:3000`. On Vercel, set it to the site's `https://` address and redeploy. `http://` is accepted only for localhost, and a missing or invalid address in production shows the existing "couldn't send a sign-in link" message. Steps for the real project are in [Inviting family](docs/family-invites.md).
 
-Model calls go through `src/lib/ai/gateway.ts`. It reads the model from `model_configs`, checks the workspace monthly cap, calls OpenRouter, and logs the cost. Set `OPENROUTER_API_KEY` and `SUPABASE_SERVICE_ROLE_KEY` in `.env.local` for the dev server. Neither name is prefixed with `NEXT_PUBLIC_`.
+Model calls go through `src/lib/ai/gateway.ts`. It reads the model from `model_configs`, reserves the workspace monthly cap, calls OpenRouter, and logs the cost. That reservation is one database step: it locks the workspace, counts this month's settled spend plus open holds, and refuses when the cap would be passed. The hold is settled to the real cost after a charge, or released when the call does not charge. A hold older than 15 minutes no longer counts. Set `OPENROUTER_API_KEY` and `SUPABASE_SERVICE_ROLE_KEY` in `.env.local` for the dev server. Neither name is prefixed with `NEXT_PUBLIC_`.
 
 ## First app admin
 

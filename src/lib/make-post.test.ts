@@ -759,6 +759,14 @@ function chain(result: { data: unknown; error: { message: string } | null }) {
   return filter;
 }
 
+function ledgerMicros(value: unknown): number {
+  const text = String(value ?? "").trim();
+  if (!text) return 0;
+  const [whole, fraction = ""] = text.split(".");
+  const digits = (fraction + "000000").slice(0, 6);
+  return Number(whole) * 1_000_000 + Number(digits);
+}
+
 function ledger(options: {
   spend: { monthly_spend_cap_usd: string; spend_usd: string }[];
   responses: { status?: number; body: unknown }[];
@@ -795,19 +803,7 @@ function ledger(options: {
         return { select: () => filter };
       }
       if (table === "workspace_monthly_spend") {
-        return {
-          select: () => ({
-            eq() {
-              return {
-                maybeSingle() {
-                  const row = options.spend[Math.min(spendIndex, options.spend.length - 1)] ?? null;
-                  spendIndex += 1;
-                  return Promise.resolve({ data: row, error: null });
-                },
-              };
-            },
-          }),
-        };
+        throw new Error("cap check must use reserve_spend");
       }
       if (table === "generations") {
         return {
@@ -818,6 +814,36 @@ function ledger(options: {
         };
       }
       throw new Error(`unexpected table ${table}`);
+    },
+    rpc(name: string, args: Record<string, unknown> = {}) {
+      if (name === "settle_spend" || name === "release_spend") {
+        return Promise.resolve({ data: { ok: true }, error: null });
+      }
+      if (name !== "reserve_spend") {
+        return Promise.resolve({ data: null, error: { message: `unexpected rpc ${name}` } });
+      }
+      const row = options.spend[Math.min(spendIndex, options.spend.length - 1)] ?? null;
+      spendIndex += 1;
+      if (!row) return Promise.resolve({ data: { ok: false, code: "missing" }, error: null });
+      const cap = ledgerMicros(row.monthly_spend_cap_usd);
+      const spent = ledgerMicros(row.spend_usd);
+      const ceiling = ledgerMicros(args.p_ceiling_usd);
+      if (cap === 0 || spent + ceiling > cap) {
+        return Promise.resolve({
+          data: {
+            ok: false,
+            code: "cap",
+            cap_usd: row.monthly_spend_cap_usd,
+            spent_usd: row.spend_usd,
+            held_usd: "0.000000",
+          },
+          error: null,
+        });
+      }
+      return Promise.resolve({
+        data: { ok: true, hold_id: `hold-${spendIndex}`, cap_usd: row.monthly_spend_cap_usd, spent_usd: row.spend_usd, held_usd: "0" },
+        error: null,
+      });
     },
   } as unknown as SupabaseClient;
   return { inserted, requests, fetchImpl, supabase };

@@ -24,7 +24,7 @@ Where things stand: the foundation (database, sign-in, spend caps, AI gateway) i
 | **Vercel** | Hosts the live site. Rebuilds automatically when `main` changes. | https://mad-acorns.vercel.app (project name `mad-acorns`) |
 | **Supabase** | Database plus magic-link sign-in. Row-level security keeps each workspace's data separate. | project ref `uypfevwqcqferohxpbsp` |
 | **OpenRouter** | The single doorway to AI models (text, image, later video). Dave's existing account. | key has a $5 limit, inside an OpenRouter workspace |
-| **The AI gateway** | `src/lib/ai/gateway.ts`. Every AI call goes through it: picks the model from `model_configs`, checks the workspace's monthly cap, calls OpenRouter, logs the cost to `generations`. A test blocks OpenRouter use anywhere else. | repo |
+| **The AI gateway** | `src/lib/ai/gateway.ts`. Every AI call goes through it: picks the model from `model_configs`, reserves the workspace's monthly cap in one locked database step (`reserve_spend`: settled spend plus open holds), calls OpenRouter, logs the cost to `generations`, then settles or releases the hold. A hold older than 15 minutes does not count. A test blocks OpenRouter use anywhere else. | repo |
 
 **Vercel environment variables (names only, never paste the values anywhere):**
 - `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `NEXT_PUBLIC_SITE_URL` (set as plain config)
