@@ -369,3 +369,20 @@ test("history does not call a model, and the migration keeps each workspace's ro
   expect(sql).not.toMatch(/drop\s+column/i);
   expect(sql.toLowerCase()).not.toMatch(/\btruncate\b/);
 });
+
+test("a generation with no sign-in account is labeled Removed member", () => {
+  const removed = draft({
+    id: "cccccccc-3333-4333-8333-333333333333",
+    createdAt: "2026-12-06T12:00:00.000Z",
+  });
+  const [entry] = assembleHistory(workspace, [removed], new Set([captionGen]));
+  expect(entry?.memberLabel).toBe("Removed member");
+  expect(entry?.costLabel).toBe("$0.06");
+  expect(entry?.prompts.filter((prompt) => prompt.memberLabel === "Removed member").length).toBeGreaterThan(0);
+  expect(entry?.prompts.some((prompt) => prompt.memberLabel === "")).toBe(true);
+  expect(entry?.searchText).toContain("removed member");
+
+  const [kept] = assembleHistory(workspace, [removed]);
+  expect(kept?.memberLabel).toBe("");
+  expect(kept?.prompts.every((prompt) => prompt.memberLabel === "")).toBe(true);
+});

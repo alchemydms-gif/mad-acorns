@@ -4,6 +4,7 @@
 
 import { parseCreativeBrief } from "@/lib/brief-schema";
 import { isDraftImageUrl } from "@/lib/draft-image";
+import { REMOVED_MEMBER } from "@/lib/member-label";
 import { loggedMicros, type HistoryCall } from "@/lib/piece-calls";
 import { PICTURE_LINK_MESSAGE, versionLabel } from "@/lib/post-view";
 import { formatUsd } from "@/lib/workspace-choice";
@@ -87,6 +88,7 @@ export type HistoryDraftInput = {
 export type HistoryPrompt = {
   label: string;
   modelLine: string;
+  memberLabel: string;
   prompt: string;
   costLabel: string;
   timeLabel: string;
@@ -141,6 +143,7 @@ export type HistoryEntry = {
   costLabel: string;
   costExactLabel: string;
   costNote: string;
+  memberLabel: string;
   modelLine: string;
   promptCount: number;
   promptsMissing: boolean;
@@ -257,7 +260,11 @@ function chargeNoteFor(call: HistoryCall): string {
   return "";
 }
 
-function promptsFrom(base: string, calls: readonly HistoryCall[]): HistoryPrompt[] {
+function promptsFrom(
+  base: string,
+  calls: readonly HistoryCall[],
+  removedGenerationIds: ReadonlySet<string>,
+): HistoryPrompt[] {
   const tries = calls.filter((call) => !call.refused);
   let tryIndex = 0;
   return calls.map((call) => {
@@ -270,6 +277,7 @@ function promptsFrom(base: string, calls: readonly HistoryCall[]): HistoryPrompt
     return {
       label,
       modelLine: modelLineFor(call.modelId, call.fallbackFromModelId),
+      memberLabel: removedGenerationIds.has(call.generationId) ? REMOVED_MEMBER : "",
       prompt: call.prompt,
       costLabel: costLabelFor(call),
       timeLabel: historyTimeLabel(call.calledAt),
@@ -289,7 +297,7 @@ function allCalls(draft: HistoryDraftInput): HistoryCall[] {
   ];
 }
 
-function entryOf(draft: HistoryDraftInput): HistoryEntry {
+function entryOf(draft: HistoryDraftInput, removedGenerationIds: ReadonlySet<string>): HistoryEntry {
   const brief = draft.brief;
   const status: HistoryStatus = draft.status === "ready" ? "ready" : "partial";
   const handleIds = [
@@ -323,7 +331,7 @@ function entryOf(draft: HistoryDraftInput): HistoryEntry {
       altText: shown.altText,
     });
     const base = `Caption for ${shown.handleName} on ${shown.platform}`;
-    prompts.push(...promptsFrom(base, shown.calls));
+    prompts.push(...promptsFrom(base, shown.calls, removedGenerationIds));
     for (const call of shown.calls) {
       if (call.modelId) captionModels.push(call.modelId);
     }
@@ -339,7 +347,7 @@ function entryOf(draft: HistoryDraftInput): HistoryEntry {
         hashtags: piece.hashtags,
         altText: piece.altText,
         pictureUrl: null,
-        prompts: promptsFrom("Prompt sent", piece.calls),
+        prompts: promptsFrom("Prompt sent", piece.calls, removedGenerationIds),
       });
     });
   }
@@ -348,7 +356,7 @@ function entryOf(draft: HistoryDraftInput): HistoryEntry {
   const shownPath = newestPicture?.path ?? draft.imagePath;
   const shownUrl = signed(newestPicture ? newestPicture.url : draft.imageUrl);
   const shownCalls = newestPicture ? newestPicture.calls : draft.imagePath ? draft.calls : [];
-  prompts.push(...promptsFrom("Picture", shownCalls));
+  prompts.push(...promptsFrom("Picture", shownCalls, removedGenerationIds));
   const pictureModel = shownCalls.map((call) => call.modelId).find(Boolean) ?? "";
 
   const olderPictures: { id: string; url: string | null; calls: HistoryCall[] }[] = [];
@@ -368,7 +376,7 @@ function entryOf(draft: HistoryDraftInput): HistoryEntry {
       hashtags: [],
       altText: "",
       pictureUrl: picture.url,
-      prompts: promptsFrom("Prompt sent", picture.calls),
+      prompts: promptsFrom("Prompt sent", picture.calls, removedGenerationIds),
     });
   });
 
@@ -384,6 +392,9 @@ function entryOf(draft: HistoryDraftInput): HistoryEntry {
     logged.some((call) => call.costIsActual === null) ? COST_OLDER : "",
   ].filter(Boolean);
   const costNote = costNotes.join(" ");
+  const memberLabel = allCalls(draft).some((call) => removedGenerationIds.has(call.generationId))
+    ? REMOVED_MEMBER
+    : "";
   const uniqueCaptionModels = [...new Set(captionModels)];
   const modelParts = [
     uniqueCaptionModels.length > 0 ? `Captions by ${uniqueCaptionModels.join(", ")}` : "",
@@ -405,6 +416,7 @@ function entryOf(draft: HistoryDraftInput): HistoryEntry {
     ...earlier.map((item) => item.caption),
     ...prompts.map((prompt) => prompt.prompt),
     ...earlier.flatMap((item) => item.prompts.map((prompt) => prompt.prompt)),
+    memberLabel,
   ]
     .join("\n")
     .toLowerCase();
@@ -437,6 +449,7 @@ function entryOf(draft: HistoryDraftInput): HistoryEntry {
     costLabel,
     costExactLabel,
     costNote,
+    memberLabel,
     modelLine: modelParts.join(", ") || (promptsMissing ? HISTORY_PROMPTS_MISSING : MODEL_MISSING),
     promptCount: calls.filter((call) => call.prompt.trim().length > 0).length,
     promptsMissing,
@@ -453,11 +466,15 @@ function entryOf(draft: HistoryDraftInput): HistoryEntry {
   };
 }
 
-export function assembleHistory(workspaceId: string, drafts: readonly HistoryDraftInput[]): HistoryEntry[] {
+export function assembleHistory(
+  workspaceId: string,
+  drafts: readonly HistoryDraftInput[],
+  removedGenerationIds: ReadonlySet<string> = new Set(),
+): HistoryEntry[] {
   return drafts
     .filter((draft) => draft.workspaceId === workspaceId)
     .sort((a, b) => time(b.createdAt) - time(a.createdAt) || (a.id < b.id ? 1 : -1))
-    .map(entryOf);
+    .map((draft) => entryOf(draft, removedGenerationIds));
 }
 
 export function historySpent(entries: readonly HistoryEntry[]): number {

@@ -50,7 +50,13 @@ node scripts/invite.mjs cousin@example.com --join <workspace-id> --role member
 
 Use the same environment variables as the admin script. The person then opens the app, enters that email, and follows the link in the local mail inbox (no email is sent to a real provider). The inbox is part of `npx supabase start`.
 
-Those scripts, and `npx supabase db query`, cannot be pointed at the hosted project. The dashboard steps for the real Supabase project are in [docs/family-invites.md](docs/family-invites.md).
+Taking an invite back uses the same local variables. It removes the invite and, when they already joined, their membership in that workspace. The sign-in account is deleted only when they belong to no other workspace. Spend stays. It refuses to remove the last owner. Run it again and it reports that the invite is already gone.
+
+```bash
+node scripts/revoke-invite.mjs sister@example.com
+```
+
+Those scripts, and `npx supabase db query`, cannot be pointed at the hosted project. The dashboard steps for the real Supabase project, including taking an invite back at https://www.madacorns.com, are in [docs/family-invites.md](docs/family-invites.md).
 
 ## One logged test call
 

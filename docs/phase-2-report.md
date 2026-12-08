@@ -205,7 +205,7 @@ Still open from the requirements list, and not settled in these pull requests: w
 
 **The invite check can be probed.** The sign-in page shows the same sentence whether or not an address is invited (`visibleSignInStatus` in `src/lib/sign-in.ts`, used from `src/app/sign-in/actions.ts`). The check behind that page is a database function, `email_is_invited`, and anyone can run it, including someone who is not signed in. `supabase/migrations/20261202232603_invites.sql` grants that function to `anon`. It answers yes or no for the email you send it. The public site key is enough, so a caller can test addresses even though the page never shows the answer.
 
-**Revoking an invite leaves someone who already joined.** Accepting an invite places that person in `workspace_members` and stamps `accepted_at` on the invite (`provision_invited_user` in the same migration). Nothing in the app deletes that membership, or the sign-in account, when the invite row is removed. A new magic link will not be sent after the row is gone, because sign-in asks `email_is_invited` first. The person who already accepted it stays in the workspace.
+**Revoking an invite also removes the person.** Fixed. `public.revoke_invite` removes the invite and that workspace membership. It deletes the sign-in account only when no other membership remains. Spend rows stay, with a null user shown as "Removed member". It refuses to remove the last owner. See [docs/family-invites.md](family-invites.md).
 
 **Handle screenshots can fail between about 4.5 MB and 5 MB.** The app allows each example screenshot up to 5 MB (`SCREENSHOT_MAX_BYTES` in `src/lib/handle-screenshots.ts`, and the private bucket in `supabase/migrations/20261205020000_handles.sql`). Its own request limit is 6 MB (`serverActions.bodySizeLimit` in `next.config.ts`), so a file under 5 MB passes the app. Vercel's request body limit is about 4.5 MB. An upload in the gap can pass the app's check and then fail on Vercel before it is saved.
 
@@ -252,7 +252,7 @@ The build plan's next phase is text and image generation. The mocks call the sam
 5. **Then the family step**, when you say Phase 3 is approved. Each workspace already has its own cap. Own keys wait for video. Before that step, handle these four:
 
 - Stop strangers from testing whether an email is on the invite list. The page already hides the answer. The database function `email_is_invited` still says yes or no to anyone.
-- When an invite is taken back, also remove the person if they already accepted it. Today only the invite row goes away. Their workspace membership stays.
+- When an invite is taken back, also remove the person if they already accepted it. Done. `revoke_invite` removes that membership, deletes the sign-in account only when they have no other workspace, and keeps each workspace's spend total the same. It will not remove the last owner.
 - Bring the 5 MB handle-screenshot cap under Vercel's request body limit of about 4.5 MB, so a file in that gap does not fail after the app has already accepted it.
 - Set up custom SMTP yourself in Supabase before inviting family. The built-in sender is rate limited and is not for real use. No email password goes in the repo.
 

@@ -30,6 +30,7 @@ const field =
 function PromptBlock({
   label,
   modelLine,
+  memberLabel,
   prompt,
   costLabel,
   timeLabel,
@@ -39,6 +40,7 @@ function PromptBlock({
 }: {
   label: string;
   modelLine: string;
+  memberLabel: string;
   prompt: string;
   costLabel: string;
   timeLabel: string;
@@ -50,7 +52,7 @@ function PromptBlock({
     <div className="mt-3 rounded-[12px] border border-line bg-bg p-3">
       <p className="text-sm font-semibold">{label}</p>
       <p className="mt-1 text-sm text-muted">
-        {modelLine} · {costLabel}
+        {[modelLine, costLabel, memberLabel].filter(Boolean).join(" · ")}
       </p>
       <p className="mt-1 text-sm text-muted">{timeLabel}</p>
       <p className="mt-1 break-all font-mono text-sm text-ink">{providerLine}</p>
@@ -298,7 +300,7 @@ export function HistoryScreen({
                 <span className="min-w-0 flex-1">
                   <span className="block font-semibold">{entry.title}</span>
                   <span className="mt-1 block text-sm text-muted">
-                    {[entry.handleLine, entry.versionLabel, entry.dateLabel, entry.costLabel].filter(Boolean).join(" · ")}
+                    {[entry.handleLine, entry.versionLabel, entry.dateLabel, entry.costLabel, entry.memberLabel].filter(Boolean).join(" · ")}
                   </span>
                   <span className="mt-1 block text-sm text-muted">
                     {entry.briefLabel}
