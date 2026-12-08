@@ -1,6 +1,8 @@
+import { randomFillSync } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { expect, test } from "@playwright/test";
+import sharp from "sharp";
 
 const artifacts = "/opt/cursor/artifacts";
 
@@ -15,7 +17,7 @@ test("a signed-out visit to Handles returns to sign in", async ({ page }) => {
 });
 
 test("add, edit, delete, a duplicate handle, and screenshot checks", async ({ page }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(180_000);
   mkdirSync(artifacts, { recursive: true });
   const stamp = Date.now();
   const email = `playwright-handles-${stamp}@example.com`;
@@ -123,6 +125,42 @@ test("add, edit, delete, a duplicate handle, and screenshot checks", async ({ pa
   await page.getByRole("button", { name: "Remove screenshot 1" }).click();
   await expect(shot).toHaveCount(0);
 
+  await page.getByLabel("Add screenshots").setInputFiles({
+    name: "shot.heic",
+    mimeType: "image/heic",
+    buffer: Buffer.from("not a heic"),
+  });
+  await expect(page.getByText("Please save this screenshot as a PNG or JPEG and try again.")).toBeVisible();
+
+  const large = await oversizedPng();
+  expect(large.byteLength).toBeGreaterThan(4 * 1024 * 1024);
+  await page.getByLabel("Add screenshots").setInputFiles({
+    name: "iphone.png",
+    mimeType: "image/png",
+    buffer: large,
+  });
+  const shrunk = page.getByRole("img", { name: "Screenshot 1 for @acorn.edited" });
+  await expect(shrunk).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText("Please save this screenshot as a PNG or JPEG and try again.")).toHaveCount(0);
+  await expect(page.getByText("Each screenshot must be 4 MB or smaller.")).toHaveCount(0);
+  const src = await shrunk.getAttribute("src");
+  expect(src).toMatch(/\.jpg(\?|$)/);
+  const downloaded = await page.request.get(src ?? "");
+  expect(downloaded.ok()).toBeTruthy();
+  expect(downloaded.headers()["content-type"] ?? "").toContain("image/jpeg");
+  const body = Buffer.from(await downloaded.body());
+  expect(body.byteLength).toBeGreaterThan(100);
+  expect(body.byteLength).toBeLessThanOrEqual(4 * 1024 * 1024);
+  expect(body[0]).toBe(0xff);
+  expect(body[1]).toBe(0xd8);
+  const meta = await sharp(body).metadata();
+  expect(meta.format).toBe("jpeg");
+  expect(meta.width).toBe(1600);
+  expect(meta.height).toBe(1200);
+  await page.screenshot({ path: `${artifacts}/screenshot-shrunk.png`, fullPage: true });
+  await page.getByRole("button", { name: "Remove screenshot 1" }).click();
+  await expect(shrunk).toHaveCount(0);
+
   await expect(page.getByRole("heading", { name: "Logos" })).toBeVisible();
   await expect(page.getByText("No logos yet.")).toBeVisible();
   await expect(page.getByText("Logo or profile picture")).toHaveCount(0);
@@ -205,6 +243,14 @@ test("add, edit, delete, a duplicate handle, and screenshot checks", async ({ pa
   await expect(page.getByRole("heading", { level: 2, name: "@acorn.edited" })).toHaveCount(0);
   await expect(page.getByText("None yet.")).toBeVisible();
 });
+
+async function oversizedPng(): Promise<Buffer> {
+  const width = 4000;
+  const height = 3000;
+  const raw = Buffer.allocUnsafe(width * height * 3);
+  randomFillSync(raw);
+  return sharp(raw, { raw: { width, height, channels: 3 } }).png({ compressionLevel: 0 }).toBuffer();
+}
 
 function invite(email: string, args: string[]) {
   const output = execFileSync(process.execPath, ["scripts/invite.mjs", email, ...args], {

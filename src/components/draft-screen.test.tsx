@@ -161,6 +161,47 @@ test("redoing only the caption warns and offers to redo both", () => {
   expect(html).toContain("Redo image · up to $0.15");
 });
 
+test("redo both is shown only on the first handle", () => {
+  const first = view.variants[0].captions[0];
+  const ahead = {
+    ...view,
+    variants: [
+      {
+        ...view.variants[0],
+        captionAhead: true,
+        captions: [
+          first,
+          {
+            ...first,
+            handleId: "33333333-3333-4333-8333-333333333333",
+            handleName: "@dave.writes",
+            platform: "X",
+            caption: "A shorter line for the second handle.",
+            limit: 280,
+          },
+        ],
+      },
+    ],
+  };
+  const workspaceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const onFirst = renderToStaticMarkup(<DraftScreen workspaceId={workspaceId} view={ahead} />);
+  expect(onFirst).toContain("Wear gloves when you bottle the hot sauce.");
+  expect(onFirst).not.toContain("A shorter line for the second handle.");
+  expect(onFirst.match(/Redo both/g)).toHaveLength(1);
+  expect(onFirst).toContain("Redo caption · up to $0.18");
+  expect(onFirst).toContain('aria-selected="true"');
+
+  const onSecond = renderToStaticMarkup(
+    <DraftScreen workspaceId={workspaceId} view={ahead} initialCaptionIndex={1} />,
+  );
+  expect(onSecond).toContain("A shorter line for the second handle.");
+  expect(onSecond).not.toContain("Wear gloves when you bottle the hot sauce.");
+  expect(onSecond).not.toContain("Redo both");
+  expect(onSecond).toContain("Redo caption · up to $0.18");
+  expect(onSecond).toContain("Copy caption");
+  expect(onSecond).toContain("This caption was rewritten, so the picture may no longer match it.");
+});
+
 test("earlier picture versions stay selectable", () => {
   const html = renderToStaticMarkup(
     <DraftScreen

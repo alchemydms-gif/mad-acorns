@@ -13,12 +13,12 @@ import {
   saveProfileAction,
 } from "@/app/handles/actions";
 import { HandleLogoForm, LogosSection, type LogoPreview } from "@/components/logos-panel";
+import { prepareScreenshotUpload } from "@/lib/client-image-shrink";
 import {
   EMPTY_LEARNED_STYLE,
   avoidWordProblem,
   emptyHandleAction,
   learnedStyleNote,
-  screenshotFileProblem,
   type HandleField,
 } from "@/lib/handle-form";
 import { DEFAULT_TONES, PLATFORMS, type Handle } from "@/lib/handles";
@@ -38,6 +38,7 @@ const primary = `${button} border-oak bg-oak text-on-oak`;
 const small = "min-h-9 px-3 py-1.5 text-sm";
 const ghost =
   "inline-flex min-h-9 cursor-pointer items-center justify-center rounded-[10px] px-3 py-1.5 text-sm font-semibold text-oak";
+const PREPARING_SCREENSHOT = "Preparing screenshot…";
 
 function chipClass(on: boolean) {
   return `inline-flex min-h-11 cursor-pointer items-center rounded-full border px-4 py-[9px] font-medium ${
@@ -212,6 +213,7 @@ function HandleDetail({
   const [learnState, learn, learning] = useActionState(learnStyleAction, emptyHandleAction);
   const [seenLearn, setSeenLearn] = useState(learnState);
   const [uploading, startUpload] = useTransition();
+  const [preparing, setPreparing] = useState(false);
   if (learnState !== seenLearn) {
     setSeenLearn(learnState);
     if (learnState.learned) {
@@ -263,23 +265,44 @@ function HandleDetail({
     const files = [...(input.files ?? [])];
     input.value = "";
     if (files.length === 0) return;
-    for (const file of files) {
-      const problem = screenshotFileProblem(file.type, file.size);
-      if (problem) {
-        setFileError(`${file.name}: ${problem}`);
-        return;
-      }
-    }
     setFileError("");
-    startUpload(async () => {
+    setPreparing(true);
+    void uploadPrepared(files);
+  }
+
+  async function uploadPrepared(files: File[]) {
+    const ready: File[] = [];
+    try {
       for (const file of files) {
+        let prepared: Awaited<ReturnType<typeof prepareScreenshotUpload>>;
+        try {
+          prepared = await prepareScreenshotUpload(file);
+        } catch {
+          setFileError(`${file.name}: Couldn't prepare this image. Try a PNG or JPEG.`);
+          return;
+        }
+        if ("error" in prepared) {
+          setFileError(`${file.name}: ${prepared.error}`);
+          return;
+        }
+        ready.push(prepared.file);
+      }
+    } finally {
+      setPreparing(false);
+    }
+    if (ready.length !== files.length) return;
+    startUpload(async () => {
+      for (let index = 0; index < ready.length; index += 1) {
+        const file = ready[index];
+        const original = files[index];
+        if (!file) continue;
         const body = new FormData();
         body.set("workspaceId", workspaceId);
         body.set("handleId", handle.id);
         body.set("file", file);
         const result = await addScreenshotAction(body);
         if (result.error) {
-          setFileError(`${file.name}: ${result.error}`);
+          setFileError(`${original?.name ?? file.name}: ${result.error}`);
           return;
         }
       }
@@ -386,21 +409,26 @@ function HandleDetail({
             <input
               id="screenshots"
               type="file"
-              accept="image/png,image/jpeg,image/webp"
+              accept="image/png,image/jpeg,image/webp,image/heic,image/heif,.heic,.heif"
               multiple
               className="sr-only"
-              disabled={uploading || learning}
+              disabled={uploading || preparing || learning}
               onChange={onFiles}
             />
             <button
               type="submit"
               formAction={learn}
               className={`${primary} ${small}`}
-              disabled={learning || uploading || pending}
+              disabled={learning || uploading || preparing || pending}
             >
               {learning ? "Learning…" : "Learn from these"}
             </button>
           </div>
+          {preparing ? (
+            <p role="status" className="text-sm text-muted">
+              {PREPARING_SCREENSHOT}
+            </p>
+          ) : null}
           {stale ? (
             <p role="status" className="text-sm text-acorn">
               {EXAMPLES_CHANGED}
@@ -426,7 +454,7 @@ function HandleDetail({
                   <button
                     type="button"
                     className={ghost}
-                    disabled={uploading || learning}
+                    disabled={uploading || preparing || learning}
                     onClick={() => onRemoveScreenshot(shot.id)}
                   >
                     Remove screenshot {index + 1}
