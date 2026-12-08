@@ -131,6 +131,83 @@ test("make the post shows the caption and the picture, and the cap blocks with a
   if (video) await video.saveAs(`${artifacts}/draft-review.webm`);
 });
 
+test("redo both is offered only on the first handle", async ({ page }) => {
+  test.setTimeout(120_000);
+  mkdirSync(artifacts, { recursive: true });
+  const stamp = Date.now();
+  const email = `playwright-redo-both-${stamp}@example.com`;
+  const workspace = `Playwright redo both ${stamp}`;
+  invite(email, ["--workspace", workspace]);
+  await raiseCap(workspace);
+
+  await signIn(page, email);
+  await page.getByRole("link", { name: "Handles" }).click();
+  const add = page.getByRole("form", { name: "Add a handle" });
+  await add.getByLabel("Platform").selectOption("Instagram");
+  await add.getByLabel("Handle or page name").fill("@dave.grows");
+  await add.getByRole("button", { name: "Add handle" }).click();
+  await expect(page.getByRole("heading", { level: 2, name: "@dave.grows" })).toBeVisible();
+  await add.getByLabel("Platform").selectOption("X");
+  await add.getByLabel("Handle or page name").fill("@dave.writes");
+  await add.getByRole("button", { name: "Add handle" }).click();
+  await expect(page.getByRole("heading", { level: 2, name: "@dave.writes" })).toBeVisible();
+
+  await page.getByRole("button", { name: "New post", exact: true }).click();
+  await page.getByRole("button", { name: "I've got nothing, inspire me" }).click();
+  await page.getByRole("button", { name: "Use this" }).first().click();
+  const grows = page.getByRole("button", { name: "@dave.grows" });
+  const writes = page.getByRole("button", { name: "@dave.writes" });
+  await grows.click();
+  await expect(grows).toHaveAttribute("aria-pressed", "true");
+  await writes.click();
+  await expect(writes).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Skip to the brief" }).click();
+  await expect(page.getByRole("heading", { name: "Check the brief" })).toBeVisible();
+
+  await setPostFixture(page, "ok");
+  await page.getByRole("button", { name: "Make the post" }).click();
+  await expect(page.getByRole("heading", { name: "Review the draft" })).toBeVisible();
+  const tabs = page.getByRole("tab");
+  await expect(tabs).toHaveCount(2);
+  await expect(tabs.nth(0)).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("button", { name: "Redo both · up to $0.335" })).toHaveCount(0);
+
+  await setPostFixture(page, "redo");
+  await page.getByRole("button", { name: "Redo caption · up to $0.18" }).click();
+  await expect(page.getByRole("heading", { name: "Review the draft" })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Caption", exact: true })).toHaveValue(
+    "A second take, still about the hot sauce.",
+  );
+  await expect(page.getByText("This caption was rewritten, so the picture may no longer match it.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Redo both · up to $0.335" })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Redo caption · up to $0.18" })).toBeVisible();
+  await page.screenshot({ path: `${artifacts}/redo-both-first-handle.png`, fullPage: true });
+
+  await tabs.nth(1).click();
+  await expect(tabs.nth(1)).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("textbox", { name: "Caption", exact: true })).toHaveValue(
+    "Wear gloves when you bottle the hot sauce.",
+  );
+  await expect(page.getByRole("button", { name: "Redo both · up to $0.335" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Redo caption · up to $0.18" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Copy caption" })).toBeVisible();
+  await page.screenshot({ path: `${artifacts}/redo-both-second-handle.png`, fullPage: true });
+
+  await tabs.nth(0).click();
+  await expect(page.getByRole("button", { name: "Redo both · up to $0.335" })).toHaveCount(1);
+  await page.getByRole("button", { name: "Redo both · up to $0.335" }).click();
+  await expect(page.getByRole("heading", { name: "Review the draft" })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Caption", exact: true })).toHaveValue(
+    "A second take, still about the hot sauce.",
+  );
+  await expect(page.getByText("may no longer match")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Redo both · up to $0.335" })).toHaveCount(0);
+
+  const video = page.video();
+  await page.close();
+  if (video) await video.saveAs(`${artifacts}/redo-both-first-handle.webm`);
+});
+
 function raiseCap(name: string) {
   const literal = `'${name.replaceAll("'", "''")}'`;
   const sql = `update public.workspaces set monthly_spend_cap_usd = 5 where name = ${literal} returning id`;

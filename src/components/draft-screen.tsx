@@ -72,16 +72,18 @@ export function DraftScreen({
   workspaceId,
   view,
   openPlacement = false,
+  initialCaptionIndex = 0,
 }: {
   workspaceId: string;
   view: DraftView;
   openPlacement?: boolean;
+  initialCaptionIndex?: number;
 }) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const [choosing, startChoose] = useTransition();
   const [variantIndex, setVariantIndex] = useState(0);
-  const [tabIndex, setTabIndex] = useState(0);
+  const [tabIndex, setTabIndex] = useState(initialCaptionIndex);
   const [texts, setTexts] = useState(() => view.variants.map((variant) => variant.captions.map((caption) => caption.caption)));
   const [alts, setAlts] = useState(() => view.variants.map((variant) => variant.captions.map((caption) => caption.altText)));
   const [copied, setCopied] = useState("");
@@ -554,7 +556,7 @@ export function DraftScreen({
                 {view.captionRedoLabel}
               </button>
             ) : null}
-            {caption && variant?.captionAhead ? (
+            {caption && variant?.captionAhead && captionIndex === 0 ? (
               <button type="button" className={button} onClick={() => redo("both")}>
                 {view.redoBothLabel}
               </button>
