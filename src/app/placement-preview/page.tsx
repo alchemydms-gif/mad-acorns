@@ -52,6 +52,7 @@ export default async function PlacementPreviewPage() {
         imageUrl: pictureUrl,
         ratio: "4:5",
         imagePrompts: [],
+        chosenPictureId: null,
         captionAhead: false,
         pictures: [
           {

@@ -181,6 +181,28 @@ test("history shows this workspace only, newest first, with the model, the cost,
   expect(entries[1]?.pictureUrl).toBe(signed);
   expect(historyCountLabel(entries)).toBe("2 posts · $0.18 spent");
 
+  const kept = assembleHistory(workspace, [
+    draft({
+      id: newer.id,
+      createdAt: newer.createdAt,
+      pictures: newer.pictures,
+      chosenPictureId: "original",
+    }),
+  ]);
+  expect(kept[0]?.pictureUrl).toBe(signed);
+  expect(kept[0]?.pictureAlt).toBe("A jar of red sauce on a wooden table.");
+  expect(kept[0]?.earlier.some((item) => item.pictureUrl === redoSigned)).toBe(true);
+
+  const missing = assembleHistory(workspace, [
+    draft({
+      id: newer.id,
+      createdAt: newer.createdAt,
+      pictures: newer.pictures,
+      chosenPictureId: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+    }),
+  ]);
+  expect(missing[0]?.pictureUrl).toBe(redoSigned);
+
   const readyOnly = filterHistory(entries, { query: "gloves", status: "ready", handle: "@dave.grows · Instagram" });
   expect(readyOnly.map((entry) => entry.id)).toEqual([newer.id, older.id]);
   expect(filterHistory(entries, { query: "", status: "partial", handle: "all" })).toEqual([]);

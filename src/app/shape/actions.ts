@@ -5,6 +5,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { createClient as createServiceClient, type SupabaseClient } from "@supabase/supabase-js";
 import { GatewayError, SpendCapError } from "@/lib/ai/gateway";
+import { choosePictureVersion } from "@/lib/chosen-picture";
 import { IMAGE_PROMPT_MAX } from "@/lib/brief-schema";
 import type { GenerateRequest, GenerateResult } from "@/lib/ai/gateway";
 import { applyShapeIntent, briefErrorMessage, saveBriefEdit } from "@/lib/brief-shape";
@@ -449,6 +450,31 @@ export async function redoPostAction(
     redirect(pinned ? `/draft/${pinned}` : "/draft");
   }
   return { error: outcome.error ?? (pinned ? DRAFT_NOT_FOUND_MESSAGE : REDO_MISSING_MESSAGE) };
+}
+
+export async function choosePictureAction(
+  workspaceId: string,
+  draftId: string,
+  pictureId: string,
+): Promise<ShapeActionResult> {
+  const access = await memberClient(workspaceId);
+  if (!access) redirect("/sign-in");
+  const target = typeof draftId === "string" ? draftId : "";
+  if (!DRAFT_ID.test(target)) return { error: DRAFT_NOT_FOUND_MESSAGE };
+  try {
+    const outcome = await choosePictureVersion(access.supabase, {
+      workspaceId: access.workspaceId,
+      draftId: target,
+      pictureId: typeof pictureId === "string" ? pictureId : "",
+    });
+    if (outcome.error) return { error: outcome.error };
+  } catch (error) {
+    return { error: makeErrorMessage(error) };
+  }
+  revalidatePath("/draft");
+  revalidatePath(`/draft/${target}`);
+  revalidatePath("/history");
+  return {};
 }
 
 export async function editPictureAction(

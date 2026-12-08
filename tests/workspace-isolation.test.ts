@@ -1953,6 +1953,84 @@ test("another workspace cannot read a generated draft or its picture", async () 
     expect(hiddenFile.data).toBeNull();
     const sneaky = await ownerB.client.storage.from(bucket).upload(picturePath, png, { contentType: "image/png" });
     expect(sneaky.error).not.toBeNull();
+
+    const chosen = await memberA.client
+      .from("post_drafts")
+      .update({ chosen_picture_kind: "picture", chosen_picture_id: pictureId })
+      .eq("id", draftId)
+      .select("chosen_picture_kind, chosen_picture_id")
+      .single();
+    expect(chosen.error).toBeNull();
+    expect(chosen.data?.chosen_picture_kind).toBe("picture");
+    expect(chosen.data?.chosen_picture_id).toBe(pictureId);
+    const hiddenChoice = await ownerB.client.from("post_drafts").select("chosen_picture_kind, chosen_picture_id");
+    expect(hiddenChoice.data ?? []).toEqual([]);
+    const anonChoice = await userClient().from("post_drafts").select("chosen_picture_id");
+    expect(anonChoice.data ?? []).toEqual([]);
+    const stolenChoice = await ownerB.client
+      .from("post_drafts")
+      .update({ chosen_picture_kind: "original", chosen_picture_id: null })
+      .eq("id", draftId)
+      .select("id");
+    expect(stolenChoice.data ?? []).toEqual([]);
+    const stillChosen = await memberA.client.from("post_drafts").select("chosen_picture_kind, chosen_picture_id").eq("id", draftId).single();
+    expect(stillChosen.data?.chosen_picture_kind).toBe("picture");
+    expect(stillChosen.data?.chosen_picture_id).toBe(pictureId);
+
+    const otherDraft = await memberA.client
+      .from("post_drafts")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        post_brief_id: brief.data?.id,
+        post_input_id: inputId,
+        brief_version: 1,
+        variant: 2,
+        status: "partial",
+        notice: "",
+      })
+      .select("id")
+      .single();
+    expect(otherDraft.error).toBeNull();
+    const otherDraftId = String(otherDraft.data?.id ?? "");
+    const otherPictureId = "abababab-abab-4aba-8aba-abababababab";
+    const otherPicture = await memberA.client
+      .from("post_draft_pictures")
+      .insert({
+        id: otherPictureId,
+        workspace_id: sessions.workspaceA,
+        post_draft_id: otherDraftId,
+        image_path: `${sessions.workspaceA}/${otherDraftId}/${otherPictureId}.png`,
+        image_content_type: "image/png",
+      })
+      .select("id")
+      .single();
+    expect(otherPicture.error).toBeNull();
+    const refused = await memberA.client
+      .from("post_drafts")
+      .update({ chosen_picture_kind: "picture", chosen_picture_id: otherPictureId })
+      .eq("id", draftId)
+      .select("chosen_picture_id");
+    expect(refused.error).not.toBeNull();
+    expect(refused.data ?? []).toEqual([]);
+    const keptChoice = await memberA.client.from("post_drafts").select("chosen_picture_id").eq("id", draftId).single();
+    expect(keptChoice.data?.chosen_picture_id).toBe(pictureId);
+
+    const otherChosen = await memberA.client
+      .from("post_drafts")
+      .update({ chosen_picture_kind: "picture", chosen_picture_id: otherPictureId })
+      .eq("id", otherDraftId)
+      .select("chosen_picture_id")
+      .single();
+    expect(otherChosen.error).toBeNull();
+    const removedPicture = await admin.from("post_draft_pictures").delete().eq("id", otherPictureId);
+    expect(removedPicture.error).toBeNull();
+    const cleared = await memberA.client
+      .from("post_drafts")
+      .select("chosen_picture_kind, chosen_picture_id")
+      .eq("id", otherDraftId)
+      .single();
+    expect(cleared.data?.chosen_picture_kind).toBe("unset");
+    expect(cleared.data?.chosen_picture_id).toBeNull();
   } finally {
     if (picturePath || redoPath || finishedPath) {
       await admin.storage.from(bucket).remove([picturePath, redoPath, finishedPath].filter(Boolean));

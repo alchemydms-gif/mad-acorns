@@ -3,6 +3,7 @@
 // Safe to import from the browser: this file does not call a model.
 
 import { parseCreativeBrief } from "@/lib/brief-schema";
+import { ORIGINAL_PICTURE_CHOICE, pictureChoiceFromId, resolveChosenPicture } from "@/lib/chosen-picture";
 import { isDraftImageUrl } from "@/lib/draft-image";
 import { REMOVED_MEMBER } from "@/lib/member-label";
 import { loggedMicros, type HistoryCall } from "@/lib/piece-calls";
@@ -14,7 +15,7 @@ export const HISTORY_EMPTY = "No posts yet. When you make a post, it shows up he
 export const HISTORY_NONE = "No posts match. Try another word.";
 export const HISTORY_READ = "This page only reads what was already made.";
 export const OPEN_IN_DRAFT = "Open in draft";
-export const HISTORY_EARLIER = "Earlier takes stay in the record. The captions and picture above are the latest.";
+export const HISTORY_EARLIER = "Earlier takes stay in the record. The picture above is the one in use.";
 export const HISTORY_PROMPTS_MISSING = "Prompts and models were not saved with this post.";
 export const HISTORY_OLDER_COST = "Posts made before this update don't have a saved cost.";
 export const MODEL_MISSING = "Model not saved";
@@ -83,6 +84,8 @@ export type HistoryDraftInput = {
   captions: HistoryPieceInput[];
   takes: HistoryPieceInput[];
   pictures: HistoryPictureInput[];
+  // "original", a picture id, or null when nothing has been chosen.
+  chosenPictureId?: string | null;
 };
 
 export type HistoryPrompt = {
@@ -352,19 +355,29 @@ function entryOf(draft: HistoryDraftInput, removedGenerationIds: ReadonlySet<str
     });
   }
 
-  const newestPicture = newer(draft.pictures);
-  const shownPath = newestPicture?.path ?? draft.imagePath;
-  const shownUrl = signed(newestPicture ? newestPicture.url : draft.imageUrl);
-  const shownCalls = newestPicture ? newestPicture.calls : draft.imagePath ? draft.calls : [];
+  const originalPicture = draft.imagePath
+    ? {
+        id: ORIGINAL_PICTURE_CHOICE,
+        createdAt: "",
+        path: draft.imagePath,
+        url: draft.imageUrl,
+        calls: draft.calls,
+        altText: "",
+      }
+    : null;
+  const shownPicture = resolveChosenPicture(originalPicture, draft.pictures, pictureChoiceFromId(draft.chosenPictureId));
+  const shownPath = shownPicture?.path ?? null;
+  const shownUrl = signed(shownPicture?.url ?? null);
+  const shownCalls = shownPicture?.calls ?? [];
   prompts.push(...promptsFrom("Picture", shownCalls, removedGenerationIds));
   const pictureModel = shownCalls.map((call) => call.modelId).find(Boolean) ?? "";
 
   const olderPictures: { id: string; url: string | null; calls: HistoryCall[] }[] = [];
-  if (newestPicture && draft.imagePath && draft.imagePath !== newestPicture.path) {
+  if (shownPicture && shownPicture.id !== ORIGINAL_PICTURE_CHOICE && draft.imagePath && draft.imagePath !== shownPicture.path) {
     olderPictures.push({ id: `${draft.id}-first-picture`, url: signed(draft.imageUrl), calls: draft.calls });
   }
   for (const picture of [...draft.pictures].sort((a, b) => time(a.createdAt) - time(b.createdAt))) {
-    if (picture.id === newestPicture?.id) continue;
+    if (picture.id === shownPicture?.id) continue;
     olderPictures.push({ id: picture.id, url: signed(picture.url), calls: picture.calls });
   }
   olderPictures.forEach((picture, index) => {
@@ -455,7 +468,7 @@ function entryOf(draft: HistoryDraftInput, removedGenerationIds: ReadonlySet<str
     promptsMissing,
     pictureUrl: shownUrl,
     pictureAlt:
-      (newestPicture?.altText ?? "").trim() ||
+      (shownPicture && shownPicture.id !== ORIGINAL_PICTURE_CHOICE ? (shownPicture.altText ?? "") : "").trim() ||
       captions.find((caption) => caption.altText)?.altText ||
       "Generated picture",
     pictureNote: shownPath && !shownUrl ? PICTURE_LINK_MESSAGE : "",

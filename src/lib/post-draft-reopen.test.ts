@@ -404,9 +404,11 @@ test("redo on an old draft updates only that draft and does not touch the open p
   expect(JSON.stringify(inserted[0]?.row.calls)).not.toContain(newestImagePrompt);
 
   const updates = db.writes.filter((write) => write.op === "update");
-  expect(updates.map((write) => write.table)).toEqual(["post_drafts"]);
+  expect(updates.map((write) => write.table)).toEqual(["post_drafts", "post_drafts"]);
   expect(updates[0]?.ids).toEqual([oldDraftId]);
-  expect(updates[0]?.row).toEqual({ notice: "" });
+  expect(updates[0]?.row).toEqual({ chosen_picture_kind: "unset", chosen_picture_id: null });
+  expect(updates[1]?.ids).toEqual([oldDraftId]);
+  expect(updates[1]?.row).toEqual({ notice: "" });
 
   expect(db.tables.post_drafts?.find((row) => row.id === openDraftId)).toEqual(openBefore);
   expect(db.tables.post_drafts?.find((row) => row.id === siblingId)).toEqual(siblingBefore);

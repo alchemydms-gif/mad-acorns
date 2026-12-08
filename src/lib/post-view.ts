@@ -159,6 +159,9 @@ export type DraftVariantView = {
   // The one picture's shape, the same frame for every handle on this version.
   ratio: string;
   imagePrompts: PiecePrompt[];
+  // Null until someone picks Use this version, and after that version is gone.
+  // The screen then shows the newest picture.
+  chosenPictureId: string | null;
   pictures: PictureVersionView[];
   captions: DraftCaptionView[];
   // True after a caption redo that is newer than the picture on this version.
