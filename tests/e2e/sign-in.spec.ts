@@ -11,6 +11,7 @@ test("an invited email signs in and a stranger sees the same check-your-email me
   invite(invited, ["--workspace", workspace]);
 
   await page.goto("/sign-in");
+  await expect(page.getByRole("img", { name: "MadAcorns" })).toBeVisible();
   const strangerAt = Date.now();
   await page.getByLabel("Email").fill(stranger);
   await page.getByRole("button", { name: "Email me a sign-in link" }).click();

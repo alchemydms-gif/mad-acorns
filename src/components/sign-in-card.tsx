@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Wordmark } from "@/components/acorn-logo";
+import { FullLogo } from "@/components/acorn-logo";
 import { checkYourEmailMessage, signInCopy, type SignInStatus } from "@/lib/sign-in";
 
 type FormAction = string | ((formData: FormData) => void | Promise<void>);
@@ -34,8 +34,8 @@ export function SignInCard({
   return (
     <div className="grid min-h-dvh place-items-center bg-panel px-4 py-8">
       <form action={action} className="w-full max-w-[420px] rounded-[14px] border border-line bg-bg p-8" noValidate>
-        <div className="mb-5">
-          <Wordmark />
+        <div className="mb-5 flex justify-center">
+          <FullLogo />
         </div>
         {sent ? (
           <>

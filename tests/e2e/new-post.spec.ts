@@ -89,7 +89,7 @@ test("fill, validate, and save what's on your mind", async ({ page }) => {
     mimeType: "image/png",
     buffer: png,
   });
-  const shot = page.locator("img").first();
+  const shot = page.locator("main img").first();
   await expect(page.getByText("kitchen-peppers.png")).toBeVisible();
   await expect(shot).toHaveAttribute("src", /\/object\/sign\/post-inspiration-images\//);
   await expect(shot).not.toHaveAttribute("src", /\/object\/public\//);
@@ -102,7 +102,7 @@ test("fill, validate, and save what's on your mind", async ({ page }) => {
   await expect(
     page.getByText("This site usually can't be read automatically. Add a screenshot of the post instead."),
   ).toBeVisible();
-  const kept = page.locator("img").first();
+  const kept = page.locator("main img").first();
   await expect(kept).toHaveAttribute("src", /\/object\/sign\/post-inspiration-images\//);
 
   await page.getByRole("button", { name: "Remove kitchen-peppers.png" }).click();
@@ -113,7 +113,7 @@ test("fill, validate, and save what's on your mind", async ({ page }) => {
 
   await page.reload();
   await expect(mind).toHaveValue(thought);
-  await expect(page.locator("img")).toHaveCount(0);
+  await expect(page.locator("main img")).toHaveCount(0);
   await expect(page.getByText("seriouseats.com/hot-sauce-guide")).toHaveCount(0);
 });
 
