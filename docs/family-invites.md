@@ -143,7 +143,7 @@ Custom SMTP is the fix. The live project sends mail through Resend. Enter those 
 - **The email link opens localhost.** The Supabase Site URL or `NEXT_PUBLIC_SITE_URL` is still the local address. Repeat steps 1 and 2 with the public `https://` address, then request a new link.
 - **That sign-in link didn't work.** The callback address is missing from Redirect URLs, the Site URL and the Vercel address disagree (including `www`), the link was already opened, or it was opened in a different browser from the one that requested it. Request a new link in the browser they want to stay signed in on. Some mail apps open links on their own, and a link works once.
 - **Check your email, including for an address that was not invited.** The sign-in page uses one sentence for every address, so it never shows who is invited. A link arrives only when that address is already a user (steps 4 and 5). An address with no user gets no email and no account. Confirm the user exists under Authentication, then Users, and that the `invites` row uses that exact lowercase email (the query at the end of this page). Run the SQL in step 5 again if the row is missing.
-- **Someone you removed can still get a link.** Deleting the `invites` row does not delete their sign-in account. Sign-in emails any address that is already a user. To stop the link, delete that user under Authentication, then Users.
+- **Take an invite back.** In the SQL Editor run `select public.revoke_invite('their@email.com');`. On your computer run `node scripts/revoke-invite.mjs their@email.com`. That removes the invite and the membership. It deletes the sign-in account only when that person belongs to no other workspace. Section 8 lists the messages that come back.
 - **No email at all.** Check the spam folder. With the built-in sender, the address has to belong to a member of the Supabase organization, and the project only sends about 2 messages an hour. Set up custom SMTP (step 6). Wait about a minute before asking again for the same person. Supabase's rate limits default to that pause.
 - **You're signed in, and you're not in a workspace yet.** The user exists, and `provision_invited_user` did not place them. Run the last `select` in step 5 again and confirm it returns a workspace id. "This email is not invited" means the `invites` row is missing or the letters do not match.
 - **The SQL says permission denied, or a script prints "Refusing to use the service role".** The SQL Editor on the real project is the place to run these statements. A script pointed at the hosted database stops on purpose. Keep the service role key out of the command, the repo, and chat. Its only place in Vercel is the server-only `SUPABASE_SERVICE_ROLE_KEY` variable.
@@ -156,3 +156,33 @@ select email, workspace_id, workspace_name, role
 from public.invites
 order by email;
 ```
+
+## 8. Take an invite back
+
+This removes the invite. If that person already joined, it also removes them from that workspace. Their posts, pictures, logos, and the workspace spend stay. The Admin and History screens show a missing person as "Removed member".
+
+Run this in the SQL Editor on the real project. Replace the email. Keep it lowercase.
+
+```sql
+select public.revoke_invite('sister@example.com');
+```
+
+The result is one message:
+
+- **Invite removed. Membership removed. Sign-in account deleted.** They had joined, and they do not belong to any other workspace. They can no longer sign in at https://www.madacorns.com.
+- **Invite removed. Membership removed. Sign-in account kept because this person still belongs to another workspace.** They lost this workspace only. The sign-in account stays, so they can still request a sign-in link and use the other workspace. A session they already have keeps working.
+- **Invite removed. No membership to remove. Sign-in account deleted.** They had an account and had not joined a workspace.
+- **Invite already gone.** Running it again does not remove anyone else. The message says whether the sign-in account is already gone or is still there because they belong to a workspace.
+
+It will not remove the last owner of a workspace. The message is: "Can't remove the last owner of this workspace. Add another owner, then take the invite back." Nothing is changed. To continue, add another owner, then run the same statement again. This adds Dave, using the workspace id from `select id, name from public.workspaces order by name`:
+
+```sql
+insert into public.workspace_members (workspace_id, user_id, role)
+select '00000000-0000-0000-0000-000000000000', id, 'owner'
+from auth.users
+where email = 'dave@example.com';
+```
+
+Replace the all-zero id. Leaving the zeros in place fails, because that workspace does not exist.
+
+On your own computer, the same step is `node scripts/revoke-invite.mjs sister@example.com`. It uses the local service role and refuses any host other than localhost. It does not need a new key. Do not point it at the real project. Use the SQL Editor there. The service role key stays the server-only `SUPABASE_SERVICE_ROLE_KEY` already used by the gateway.

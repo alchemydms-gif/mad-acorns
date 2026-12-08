@@ -5,12 +5,14 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { Board } from "@/app/board";
 import { PictureTierSetting } from "@/components/picture-tier-setting";
+import { RemovedMemberSpend } from "@/components/removed-member-spend";
 import { pictureTierAvailable, readPictureTier } from "@/lib/picture-tier";
 import { startFreshPostAction } from "@/app/new-post/actions";
 import { signOut } from "@/app/sign-in/actions";
 import { AppShell } from "@/components/app-shell";
 import { createClient } from "@/lib/supabase/server";
 import { parseWorkspaceId, routeAfterSignIn, WORKSPACE_COOKIE } from "@/lib/workspace-choice";
+import { loadRemovedMemberSpend } from "@/lib/removed-member-spend";
 import { listMyWorkspaces, viewerIsAdmin } from "@/lib/workspaces";
 
 function NotAllowed() {
@@ -97,6 +99,7 @@ async function AdminGate() {
           </p>
         </div>
         <PictureTierSetting tier={await readPictureTier(supabase)} available={await pictureTierAvailable(supabase)} />
+        <RemovedMemberSpend rows={await loadRemovedMemberSpend(supabase, current.id)} />
         <Board rooms={loaded.workspaces} initialWorkspaceId={current.id} />
       </main>
     </>

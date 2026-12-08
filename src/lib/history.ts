@@ -183,5 +183,31 @@ export async function loadHistory(supabase: SupabaseClient, workspaceId: string)
     });
   }
 
-  return { entries: assembleHistory(workspaceId, drafts), error: "" };
+  const generationIds = new Set<string>();
+  for (const draft of drafts) {
+    const calls = [
+      ...draft.calls,
+      ...draft.captions.flatMap((caption) => caption.calls),
+      ...draft.takes.flatMap((take) => take.calls),
+      ...draft.pictures.flatMap((picture) => picture.calls),
+    ];
+    for (const call of calls) {
+      if (UUID.test(call.generationId)) generationIds.add(call.generationId);
+    }
+  }
+  const removedGenerationIds = new Set<string>();
+  if (generationIds.size > 0) {
+    const logged = await supabase
+      .from("generations")
+      .select("id, user_id")
+      .eq("workspace_id", workspaceId)
+      .in("id", [...generationIds]);
+    if (logged.error) return { entries: [], error: HISTORY_LOAD_MESSAGE };
+    for (const row of logged.data ?? []) {
+      const id = asUuid(row.id);
+      if (id && row.user_id === null) removedGenerationIds.add(id);
+    }
+  }
+
+  return { entries: assembleHistory(workspaceId, drafts, removedGenerationIds), error: "" };
 }
