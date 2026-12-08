@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { startFreshPostAction } from "@/app/new-post/actions";
 import { signOut } from "@/app/sign-in/actions";
-import { Wordmark } from "@/components/acorn-logo";
+import { HeaderLogo } from "@/components/acorn-logo";
 import {
   headerSpendLabel,
   spendMeterPercent,
@@ -45,8 +45,8 @@ export function AppShell({
 
   return (
     <header className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-line px-[max(1rem,3vw)] py-3">
-      <Link href="/" className="text-ink no-underline">
-        <Wordmark />
+      <Link href="/" className="inline-flex shrink-0 rounded-md text-ink no-underline">
+        <HeaderLogo />
       </Link>
       {workspaceCount > 1 ? (
         <Link

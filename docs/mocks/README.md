@@ -4,6 +4,10 @@
 
 All names, posts, handles and numbers in the prototype are sample content. It is a single static HTML file, not app code. Don't import from it or copy its markup. Build the screens with the repo's stack (Next.js, Tailwind) to match its layout, flow and wording.
 
+## App logo
+
+The MadAcorns mark on the header and the sign-in page is the app's own logo. It is separate from a workspace logo drawn on a post. Files and how to rebuild them: [Brand logo](../brand.md).
+
 ## How these mocks relate to the other docs
 
 - They cover the UI for build-plan **Phase 2** (handles, the idea stage, the questions, the brief) and **Phase 3** (draft review, history), plus the Settings and Admin screens.

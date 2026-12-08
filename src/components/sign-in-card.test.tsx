@@ -31,6 +31,8 @@ test("the sign-in form has no password and no sign-up link", () => {
   expect(html).toContain("We&#x27;ll email you a link. No password needed.");
   expect(html).toContain("Email me a sign-in link");
   expect(html).toContain("MadAcorns is invite-only. Ask Dave if you need access.");
+  expect(html).toContain('alt="MadAcorns"');
+  expect(html).toContain("madacorns-logo.webp");
   expect(html).not.toContain("type=\"password\"");
   expect(html).not.toContain("sign-up");
   expect(html).not.toContain("Create an account");

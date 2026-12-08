@@ -17,6 +17,8 @@ test("Handles and History open their screens and Settings stays inert", () => {
   expect(html).toContain('aria-current="page"');
   expect(html).toContain(">Handles<");
   expect(html).toContain('href="/"');
+  expect(html).toContain('alt="MadAcorns"');
+  expect(html).toContain("madacorns-header.webp");
   expect(html).toContain('name="workspaceId"');
   expect(html).toContain(`value="${workspace.id}"`);
   expect(html).toContain(">New post<");

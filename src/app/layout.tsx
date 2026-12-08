@@ -1,5 +1,5 @@
-import type { Metadata } from "next";
 import { Inter, Outfit } from "next/font/google";
+import { siteMetadata } from "@/lib/site-metadata";
 import "./globals.css";
 
 const inter = Inter({
@@ -13,10 +13,7 @@ const outfit = Outfit({
   weight: ["500", "600", "700"],
 });
 
-export const metadata: Metadata = {
-  title: "MadAcorns",
-  description: "Private family workspaces for AI social posts.",
-};
+export const metadata = siteMetadata(process.env.NEXT_PUBLIC_SITE_URL);
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
