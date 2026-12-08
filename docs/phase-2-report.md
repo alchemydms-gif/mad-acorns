@@ -201,15 +201,15 @@ Still open from the requirements list, and not settled in these pull requests: w
 
 **Style summaries no longer stop mid-word.** Fixed by [#42](https://github.com/alchemydms-gif/mad-acorns/pull/42). If a reply is longer than the cap, it is cut at the last sentence that fits, otherwise at the last whole word, and an ellipsis is added. The ellipsis counts toward the limit. Each field is capped at 200 characters, and the saved summary at 1,200 (`FIELD_CHAR_MAX` and `SUMMARY_MAX` in `src/lib/style-source.ts`, `trimAtBoundary`). Copying that summary onto a brief uses the same 1,200-character cap and the same cut (`displayLearnedStyle` in `src/lib/brief-schema.ts`). It no longer slices the style at 500 characters.
 
+**Strangers can no longer test an email against the invite list.** The sign-in page already showed one sentence for every address (`visibleSignInStatus` in `src/lib/sign-in.ts`). The hole was `email_is_invited`. `supabase/migrations/20261202232603_invites.sql` granted that function to `anon` and `authenticated`, and the public site key was enough to get a yes or no. `supabase/migrations/20261208183000_drop_email_is_invited.sql` revokes that access and removes the function. Sign-in no longer asks the database. It asks Supabase to email a link, with account creation left off. Only an account the invite steps already created can receive one. An unknown address gets the same sentence and no account. No new key was added on Vercel. The live site is [www.madacorns.com](https://www.madacorns.com).
+
 ## Open items
 
-**The invite check can be probed.** The sign-in page shows the same sentence whether or not an address is invited (`visibleSignInStatus` in `src/lib/sign-in.ts`, used from `src/app/sign-in/actions.ts`). The check behind that page is a database function, `email_is_invited`, and anyone can run it, including someone who is not signed in. `supabase/migrations/20261202232603_invites.sql` grants that function to `anon`. It answers yes or no for the email you send it. The public site key is enough, so a caller can test addresses even though the page never shows the answer.
-
-**Revoking an invite leaves someone who already joined.** Accepting an invite places that person in `workspace_members` and stamps `accepted_at` on the invite (`provision_invited_user` in the same migration). Nothing in the app deletes that membership, or the sign-in account, when the invite row is removed. A new magic link will not be sent after the row is gone, because sign-in asks `email_is_invited` first. The person who already accepted it stays in the workspace.
+**Revoking an invite leaves someone who already joined.** Accepting an invite places that person in `workspace_members` and stamps `accepted_at` on the invite (`provision_invited_user` in `supabase/migrations/20261202232603_invites.sql`). Nothing in the app deletes that membership, or the sign-in account, when the invite row is removed. Sign-in no longer reads that row, so a person who already has an account can still request a magic link after the row is gone. Cutting off access means deleting that user under Authentication, then Users, and removing the membership.
 
 **Handle screenshots can fail between about 4.5 MB and 5 MB.** The app allows each example screenshot up to 5 MB (`SCREENSHOT_MAX_BYTES` in `src/lib/handle-screenshots.ts`, and the private bucket in `supabase/migrations/20261205020000_handles.sql`). Its own request limit is 6 MB (`serverActions.bodySizeLimit` in `next.config.ts`), so a file under 5 MB passes the app. Vercel's request body limit is about 4.5 MB. An upload in the gap can pass the app's check and then fail on Vercel before it is saved.
 
-**Custom SMTP before anyone else is invited.** Supabase's built-in email sender is for trying sign-in out. It is rate limited, about 2 messages an hour, and it is not meant for real family use (`docs/family-invites.md`, section 6). Dave turns custom SMTP on himself in the Supabase dashboard (Authentication, then Emails, then SMTP Settings). The password stays in that form. It does not go in the repo, in chat, or in Vercel.
+**Custom SMTP before anyone else is invited.** Supabase's built-in email sender is for trying sign-in out. It is rate limited, about 2 messages an hour, and it is not meant for real family use (`docs/family-invites.md`, section 6). The live sender is Resend. Dave turns custom SMTP on himself in the Supabase dashboard (Authentication, then Emails, then SMTP Settings). The password stays in that form. It does not go in the repo, in chat, or in Vercel.
 
 ## Known issues and small cleanups
 
@@ -249,11 +249,10 @@ The build plan's next phase is text and image generation. The mocks call the sam
 2. **Review the draft, and redo one piece.** Regenerating the picture leaves the caption alone, and the other way around. The brief screen already shows a cost for the whole post. This step should show the cost of the piece being redone, which the mock draws.
 3. **History.** Every finished post, with its brief, the prompts, and which model and version made it.
 4. **Check a real post's logged cost against the OpenRouter dashboard**, within about 5 percent, which is the build plan's bar for that phase.
-5. **Then the family step**, when you say Phase 3 is approved. Each workspace already has its own cap. Own keys wait for video. Before that step, handle these four:
+5. **Then the family step**, when you say Phase 3 is approved. Each workspace already has its own cap. Own keys wait for video. Before that step, handle these three:
 
-- Stop strangers from testing whether an email is on the invite list. The page already hides the answer. The database function `email_is_invited` still says yes or no to anyone.
-- When an invite is taken back, also remove the person if they already accepted it. Today only the invite row goes away. Their workspace membership stays.
+- When an invite is taken back, also remove the person if they already accepted it. Today only the invite row goes away. Their workspace membership stays, and they can still request a magic link.
 - Bring the 5 MB handle-screenshot cap under Vercel's request body limit of about 4.5 MB, so a file in that gap does not fail after the app has already accepted it.
-- Set up custom SMTP yourself in Supabase before inviting family. The built-in sender is rate limited and is not for real use. No email password goes in the repo.
+- Custom SMTP is Resend, set in Supabase. The built-in sender is rate limited and is not for real use. The Resend password stays in that Supabase form. It does not go in the repo, in chat, or in Vercel.
 
 Small items that can ride along without changing that order: decide the separate photo-reading row when you want Admin to show it. The 20-post hand test from Phase 0 is still yours to run if you have not already. It is the quality check on the brief, and it does not need another pull request.

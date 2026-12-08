@@ -1,6 +1,6 @@
 # Inviting family on the real project
 
-This is the checklist for the live site: the Vercel project and the hosted Supabase project. It is for someone who is not a developer. Every address and email below is a placeholder. Replace it with the real one.
+This is the checklist for the live site: the Vercel project and the hosted Supabase project. It is for someone who is not a developer. The live site is `https://www.madacorns.com`. Email addresses below are examples. Replace them with the real ones.
 
 The service role key can read and change every row in the database. Never paste it into this repo or into a chat. It has exactly one home outside Supabase: the server-only Vercel variable `SUPABASE_SERVICE_ROLE_KEY`, which the AI gateway needs to check spend and write the generation log. Never give it a name that starts with `NEXT_PUBLIC_`, because those values are sent to every browser. The invite steps below use the Supabase website while you are signed in. They do not use that key.
 
@@ -8,14 +8,14 @@ The service role key can read and change every row in the database. Never paste 
 
 If a SQL step says a table does not exist, the app's migrations are not on this project yet. Stop, and apply the files in `supabase/migrations` before continuing.
 
-Use the same site address in every step. Include `www` when the real site uses it, and leave `www` off when it does not.
+Use `https://www.madacorns.com` in every step. Keep the `www`.
 
 ## 1. Set the site URL in Vercel
 
 The app builds the magic-link return address from `NEXT_PUBLIC_SITE_URL`. When that value is missing, or it is not a public `https://` address, production sign-in stops and shows "We couldn't send a sign-in link. Try again in a minute."
 
 1. Open the Vercel project and go to Settings, then Environment Variables.
-2. Add `NEXT_PUBLIC_SITE_URL` for the Production environment. The value is the public site with no path on the end, for example `https://madacorns.example`.
+2. Add `NEXT_PUBLIC_SITE_URL` for the Production environment. The value is the public site with no path on the end, for example `https://www.madacorns.com`.
 3. On the same screen, the site also needs `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` from the real project. In Supabase those are under Project Settings, then API. Copy the project URL and the anon (publishable) key.
 4. Add two server-only variables for the AI gateway: `SUPABASE_SERVICE_ROLE_KEY` (the service role or secret key, from the same Supabase page) and `OPENROUTER_API_KEY` (a dedicated OpenRouter key with a low credit limit). Neither name may start with `NEXT_PUBLIC_`.
 5. Save, then redeploy Production (Deployments, the menu on the latest production deployment, Redeploy). Vercel includes `NEXT_PUBLIC_` values when it builds, so saving without a redeploy leaves the live site unchanged.
@@ -30,8 +30,8 @@ Supabase only sends someone back to an address on its allow list.
 
 1. Open the Supabase dashboard and select the real project, the one the live site uses.
 2. Go to Authentication, then URL Configuration.
-3. Set Site URL to the same address as `NEXT_PUBLIC_SITE_URL`, for example `https://madacorns.example`.
-4. Under Redirect URLs, add the callback address exactly: `https://madacorns.example/auth/callback`.
+3. Set Site URL to the same address as `NEXT_PUBLIC_SITE_URL`, for example `https://www.madacorns.com`.
+4. Under Redirect URLs, add the callback address exactly: `https://www.madacorns.com/auth/callback`.
 5. Save.
 
 Add that exact callback address. A wildcard such as `https://*.vercel.app/**` is broader than this app needs.
@@ -44,7 +44,7 @@ Add that exact callback address. A wildcard such as `https://*.vercel.app/**` is
 2. Turn off Allow new users to sign up. When that switch is on a different screen, it is with Authentication's general settings. [Supabase's description](https://supabase.com/docs/guides/auth/general-configuration) is the same switch: with it off, only existing users can sign in.
 3. Leave the Email provider switched on. Magic links are email. Switching the Email provider off stops every sign-in link.
 
-The sign-in page cannot create an account for a stranger. You create each invited person in the next steps, and they request a link after that.
+The sign-in page cannot create an account for a stranger. You create each invited person in the next steps, and they request a link after that. Entering an email does not look up the invite list. For every address that looks like an email, the page says a link is on its way if that address is invited. It uses that same sentence whether or not the person was invited. Supabase sends the link only when that address is already a user. An address with no user gets no mail and no account.
 
 The local file `supabase/config.jsonc` already has `enable_signup` off. That line does not change the hosted project. Check the switch on the real project itself.
 
@@ -130,7 +130,7 @@ The Invite button on Supabase's Users page sends Supabase's own invite mail. Thi
 
 Supabase's built-in email sender is only for trying Auth out. [Their SMTP guide](https://supabase.com/docs/guides/auth/auth-smtp) says it sends 2 messages an hour, and only to email addresses of people who are members of the Supabase organization. Anyone else gets no mail. There is no delivery guarantee.
 
-Custom SMTP is the fix. Use an email service that gives you SMTP settings.
+Custom SMTP is the fix. The live project sends mail through Resend. Enter those SMTP settings in the form below. The password stays in that form.
 
 1. In the real project, go to Authentication, then Emails, then SMTP Settings.
 2. Turn custom SMTP on and enter the host, port, username, password, and From address from that email service.
@@ -142,7 +142,8 @@ Custom SMTP is the fix. Use an email service that gives you SMTP settings.
 - **We couldn't send a sign-in link.** `NEXT_PUBLIC_SITE_URL` is missing on Production, is still `http://`, or is still a localhost address, or Production was not redeployed after you set it. It can also be Supabase refusing the email. Check steps 1 and 6.
 - **The email link opens localhost.** The Supabase Site URL or `NEXT_PUBLIC_SITE_URL` is still the local address. Repeat steps 1 and 2 with the public `https://` address, then request a new link.
 - **That sign-in link didn't work.** The callback address is missing from Redirect URLs, the Site URL and the Vercel address disagree (including `www`), the link was already opened, or it was opened in a different browser from the one that requested it. Request a new link in the browser they want to stay signed in on. Some mail apps open links on their own, and a link works once.
-- **Check your email, including for an address that was not invited.** The sign-in page always says a link is on its way if that address is on the invite list. It uses the same sentence for every address, so the page never shows who is invited. An address that is not invited gets no email. Confirm the `invites` row uses that exact lowercase email (the query at the end of this page). Run the SQL in step 5 again if the row is missing.
+- **Check your email, including for an address that was not invited.** The sign-in page uses one sentence for every address, so it never shows who is invited. A link arrives only when that address is already a user (steps 4 and 5). An address with no user gets no email and no account. Confirm the user exists under Authentication, then Users, and that the `invites` row uses that exact lowercase email (the query at the end of this page). Run the SQL in step 5 again if the row is missing.
+- **Someone you removed can still get a link.** Deleting the `invites` row does not delete their sign-in account. Sign-in emails any address that is already a user. To stop the link, delete that user under Authentication, then Users.
 - **No email at all.** Check the spam folder. With the built-in sender, the address has to belong to a member of the Supabase organization, and the project only sends about 2 messages an hour. Set up custom SMTP (step 6). Wait about a minute before asking again for the same person. Supabase's rate limits default to that pause.
 - **You're signed in, and you're not in a workspace yet.** The user exists, and `provision_invited_user` did not place them. Run the last `select` in step 5 again and confirm it returns a workspace id. "This email is not invited" means the `invites` row is missing or the letters do not match.
 - **The SQL says permission denied, or a script prints "Refusing to use the service role".** The SQL Editor on the real project is the place to run these statements. A script pointed at the hosted database stops on purpose. Keep the service role key out of the command, the repo, and chat. Its only place in Vercel is the server-only `SUPABASE_SERVICE_ROLE_KEY` variable.

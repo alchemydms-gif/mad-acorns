@@ -6,7 +6,6 @@ import {
   callbackUrl,
   magicLinkOptions,
   normalizeEmail,
-  shouldSendMagicLink,
   signInDelayMs,
   visibleSignInStatus,
 } from "@/lib/sign-in";
@@ -25,21 +24,17 @@ export async function requestMagicLink(formData: FormData) {
     ? callbackUrl(process.env.NEXT_PUBLIC_SITE_URL, process.env.NODE_ENV, (await headers()).get("host"))
     : null;
 
-  let lookupFailed = false;
   if (email && redirectTo) {
     const supabase = await createClient();
-    const lookup = await supabase.rpc("email_is_invited", { target_email: email });
-    lookupFailed = Boolean(lookup.error);
-    const status = visibleSignInStatus({ email, siteConfigured: true, lookupFailed });
-    if (shouldSendMagicLink({ status, invited: lookup.data === true })) {
-      try {
-        await supabase.auth.signInWithOtp({
-          email,
-          options: magicLinkOptions(redirectTo),
-        });
-      } catch {
-        // Delivery problems use the same screen as a successful send.
-      }
+    try {
+      // Account creation stays off. Auth emails a link only when this address
+      // is already a user. The result is ignored so both outcomes share a screen.
+      await supabase.auth.signInWithOtp({
+        email,
+        options: magicLinkOptions(redirectTo),
+      });
+    } catch {
+      // A missing account, a rate limit, and a delivery problem use the same screen.
     }
     await pause(signInDelayMs(started, Date.now()));
   }
@@ -47,7 +42,6 @@ export async function requestMagicLink(formData: FormData) {
   const status = visibleSignInStatus({
     email,
     siteConfigured: Boolean(redirectTo),
-    lookupFailed,
   });
   if (status === "sent" && email) {
     redirect(`/sign-in?status=sent&email=${encodeURIComponent(email)}`);

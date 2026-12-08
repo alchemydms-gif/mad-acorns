@@ -8,7 +8,6 @@ import {
   normalizeEmail,
   originFromHost,
   redirectOrigin,
-  shouldSendMagicLink,
   signInCopy,
   signInDelayMs,
   visibleSignInStatus,
@@ -115,37 +114,20 @@ test("every address gets the same check-your-email screen", () => {
   const strangerScreen = visibleSignInStatus({
     email: stranger,
     siteConfigured: true,
-    lookupFailed: false,
   });
   const invitedScreen = visibleSignInStatus({
     email: invited,
     siteConfigured: true,
-    lookupFailed: false,
   });
   expect(strangerScreen).toBe("sent");
   expect(invitedScreen).toBe("sent");
-  expect(shouldSendMagicLink({ status: strangerScreen, invited: false })).toBe(false);
-  expect(shouldSendMagicLink({ status: invitedScreen, invited: true })).toBe(true);
-  // A failed delivery still uses the shared screen, so the error text cannot name who is invited.
-  expect(
-    visibleSignInStatus({ email: invited, siteConfigured: true, lookupFailed: false }),
-  ).toBe("sent");
-  expect(shouldSendMagicLink({ status: "sent", invited: true })).toBe(true);
 });
 
-test("a broken site address fails before any invite check, for every email", () => {
-  expect(
-    visibleSignInStatus({ email: "stranger@example.com", siteConfigured: false, lookupFailed: false }),
-  ).toBe("failed");
-  expect(
-    visibleSignInStatus({ email: "sister@example.com", siteConfigured: false, lookupFailed: false }),
-  ).toBe("failed");
-  expect(
-    visibleSignInStatus({ email: "sister@example.com", siteConfigured: true, lookupFailed: true }),
-  ).toBe("failed");
-  expect(visibleSignInStatus({ email: null, siteConfigured: true, lookupFailed: false })).toBe("invalid");
-  expect(shouldSendMagicLink({ status: "failed", invited: true })).toBe(false);
-  expect(shouldSendMagicLink({ status: "invalid", invited: true })).toBe(false);
+test("a broken site address fails the same way for every email", () => {
+  expect(visibleSignInStatus({ email: "stranger@example.com", siteConfigured: false })).toBe("failed");
+  expect(visibleSignInStatus({ email: "sister@example.com", siteConfigured: false })).toBe("failed");
+  expect(visibleSignInStatus({ email: null, siteConfigured: true })).toBe("invalid");
+  expect(visibleSignInStatus({ email: null, siteConfigured: false })).toBe("invalid");
 });
 
 test("the old refusal status is not a screen", () => {

@@ -16,26 +16,20 @@ export function checkYourEmailMessage(email: string): string {
 }
 
 /**
- * Screen after the form is submitted. Invite membership is not an input:
- * a stranger and an invited person both land on "sent".
- * "failed" is only for a broken site address or an invite lookup that itself errored.
+ * Screen after the form is submitted. Whether an account already exists is not
+ * an input: a stranger and an invited person both land on "sent".
+ * "failed" is only a broken site address.
  */
 export function visibleSignInStatus(input: {
   email: string | null;
   siteConfigured: boolean;
-  lookupFailed: boolean;
 }): SignInStatus {
   if (!input.email) return "invalid";
-  if (!input.siteConfigured || input.lookupFailed) return "failed";
+  if (!input.siteConfigured) return "failed";
   return "sent";
 }
 
-/** Send a link only when the screen is the shared one and this address is invited. */
-export function shouldSendMagicLink(input: { status: SignInStatus; invited: boolean }): boolean {
-  return input.status === "sent" && input.invited;
-}
-
-/** Floor so a fast "not invited" reply is not obviously quicker than sending mail. */
+/** Floor so a fast Auth rejection is not obviously quicker than sending mail. */
 export const signInResponseFloorMs = 800;
 
 export function signInDelayMs(startedAt: number, now: number, floor = signInResponseFloorMs): number {
