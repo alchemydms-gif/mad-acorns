@@ -104,9 +104,9 @@ test("add, edit, delete, a duplicate handle, and screenshot checks", async ({ pa
   await page.getByLabel("Add screenshots").setInputFiles({
     name: "big.jpg",
     mimeType: "image/jpeg",
-    buffer: Buffer.alloc(5 * 1024 * 1024 + 1, 1),
+    buffer: Buffer.alloc(4 * 1024 * 1024 + 1, 1),
   });
-  await expect(page.getByText("Each screenshot must be 5 MB or smaller.")).toBeVisible();
+  await expect(page.getByText("Each screenshot must be 4 MB or smaller.")).toBeVisible();
 
   await page.getByLabel("Add screenshots").setInputFiles({
     name: "dot.png",

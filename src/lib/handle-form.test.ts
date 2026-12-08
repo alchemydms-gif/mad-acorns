@@ -84,7 +84,8 @@ test("rejects a screenshot that is empty, too big, or the wrong type", () => {
   expect(screenshotFileProblem(" image/JPEG ", 12)).toBeNull();
   expect(screenshotFileProblem("image/gif", 12)).toBe("Use a PNG, JPEG, or WebP image.");
   expect(screenshotFileProblem("image/png", 0)).toBe("Choose an image first.");
+  expect(screenshotFileProblem("image/png", SCREENSHOT_MAX_BYTES)).toBeNull();
   expect(screenshotFileProblem("image/webp", SCREENSHOT_MAX_BYTES + 1)).toBe(
-    "Each screenshot must be 5 MB or smaller.",
+    "Each screenshot must be 4 MB or smaller.",
   );
 });

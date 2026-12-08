@@ -7,6 +7,7 @@ import {
   listHandleScreenshots,
   readHandleScreenshot,
   removeHandleScreenshot,
+  parseScreenshotByteLength,
   SCREENSHOT_MAX_BYTES,
   SCREENSHOT_URL_SECONDS,
   signedUrlForHandleScreenshot,
@@ -145,6 +146,23 @@ test("stores a screenshot link and the file, not the image bytes, in the row", a
   expect(JSON.stringify(payload)).not.toContain("1,2,3");
 });
 
+test("accepts a screenshot of exactly 4 MB and refuses one byte more", async () => {
+  expect(SCREENSHOT_MAX_BYTES).toBe(4 * 1024 * 1024);
+  expect(parseScreenshotByteLength(SCREENSHOT_MAX_BYTES)).toBe(SCREENSHOT_MAX_BYTES);
+  const trace: string[] = [];
+  await addHandleScreenshot(fakeClient(trace), {
+    workspaceId,
+    handleId,
+    bytes: new Uint8Array(SCREENSHOT_MAX_BYTES),
+    contentType: "image/jpeg",
+  });
+  const upload = trace.find((line) => line.startsWith("upload:"));
+  expect(upload).toContain(`:${SCREENSHOT_MAX_BYTES}:image/jpeg`);
+  expect(() => parseScreenshotByteLength(SCREENSHOT_MAX_BYTES + 1)).toThrow(
+    "Each screenshot must be 4 MB or smaller.",
+  );
+});
+
 test("refuses a screenshot before uploading when the file or the handle is unusable", async () => {
   const trace: string[] = [];
   const client = fakeClient(trace);
@@ -163,7 +181,7 @@ test("refuses a screenshot before uploading when the file or the handle is unusa
       bytes: new Uint8Array(SCREENSHOT_MAX_BYTES + 1),
       contentType: "image/jpeg",
     }),
-  ).rejects.toThrow("5 MB");
+  ).rejects.toThrow("Each screenshot must be 4 MB or smaller.");
   await expect(
     addHandleScreenshot(client, {
       workspaceId,

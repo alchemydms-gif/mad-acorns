@@ -205,9 +205,9 @@ Still open from the requirements list, and not settled in these pull requests: w
 
 **Revoking an invite also removes the person.** Fixed. `public.revoke_invite` removes the invite and that workspace membership. It deletes the sign-in account only when no other membership remains. Spend rows stay, with a null user shown as "Removed member". It refuses to remove the last owner. On the real project, run `select public.revoke_invite('their@email.com');` in the SQL editor. On your computer, run `node scripts/revoke-invite.mjs`. See [docs/family-invites.md](family-invites.md).
 
-## Open items
+**Handle screenshots are capped at 4 MB.** Done. A file of exactly 4 MB is accepted. One byte over is refused with "Each screenshot must be 4 MB or smaller." before it is uploaded. `SCREENSHOT_MAX_BYTES` in `src/lib/handle-screenshots.ts` is 4 MB, and the private bucket uses the same cap, 4194304 bytes, in `supabase/migrations/20261208220000_screenshot_cap_4mb.sql`. The old cap was 5 MB. Vercel's request body limit is about 4.5 MB, so a file in that gap could pass the app and then fail before it was saved. 4 MB is under that limit. The request limit in `next.config.ts` stays 6 MB, which still fits a 4 MB screenshot. Run the new migration in the Supabase SQL editor before merging. Running it first is safe. Until the new app is live, a file between 4 MB and 5 MB is refused by the bucket. That error for the short gap is acceptable. Logos, new-post photos, and draft pictures stay at their own 4 MB caps.
 
-**Handle screenshots can fail between about 4.5 MB and 5 MB.** The app allows each example screenshot up to 5 MB (`SCREENSHOT_MAX_BYTES` in `src/lib/handle-screenshots.ts`, and the private bucket in `supabase/migrations/20261205020000_handles.sql`). Its own request limit is 6 MB (`serverActions.bodySizeLimit` in `next.config.ts`), so a file under 5 MB passes the app. Vercel's request body limit is about 4.5 MB. An upload in the gap can pass the app's check and then fail on Vercel before it is saved.
+## Open items
 
 **Custom SMTP before anyone else is invited.** Supabase's built-in email sender is for trying sign-in out. It is rate limited, about 2 messages an hour, and it is not meant for real family use (`docs/family-invites.md`, section 6). The live sender is Resend. Dave turns custom SMTP on himself in the Supabase dashboard (Authentication, then Emails, then SMTP Settings). The password stays in that form. It does not go in the repo, in chat, or in Vercel.
 
@@ -249,11 +249,11 @@ The build plan's next phase is text and image generation. The mocks call the sam
 2. **Review the draft, and redo one piece.** Regenerating the picture leaves the caption alone, and the other way around. The brief screen already shows a cost for the whole post. This step should show the cost of the piece being redone, which the mock draws.
 3. **History.** Every finished post, with its brief, the prompts, and which model and version made it.
 4. **Check a real post's logged cost against the OpenRouter dashboard**, within about 5 percent, which is the build plan's bar for that phase.
-5. **Then the family step**, when you say Phase 3 is approved. Each workspace already has its own cap. Own keys wait for video. Before that step, two items are done and two remain:
+5. **Then the family step**, when you say Phase 3 is approved. Each workspace already has its own cap. Own keys wait for video. Before that step, three items are done and one remains:
 
 - Stop strangers from testing whether an email is on the invite list. Done. The page already hides the answer, and `email_is_invited` is removed. Sign-in asks Supabase to email an existing account and shows the same sentence either way. The live site is [www.madacorns.com](https://www.madacorns.com).
 - When an invite is taken back, also remove the person if they already accepted it. Done. Run `select public.revoke_invite('their@email.com');` in the SQL editor, or `node scripts/revoke-invite.mjs` on your computer. `revoke_invite` removes that membership, deletes the sign-in account only when they have no other workspace, and keeps each workspace's spend total the same. It will not remove the last owner.
-- Bring the 5 MB handle-screenshot cap under Vercel's request body limit of about 4.5 MB, so a file in that gap does not fail after the app has already accepted it.
+- Bring the handle-screenshot cap under Vercel's request body limit of about 4.5 MB. Done. Each example screenshot is at most 4 MB. Run `supabase/migrations/20261208220000_screenshot_cap_4mb.sql` in the Supabase SQL editor before merging.
 - Custom SMTP is Resend, set in Supabase. The built-in sender is rate limited and is not for real use. The Resend password stays in that Supabase form. It does not go in the repo, in chat, or in Vercel.
 
 Small items that can ride along without changing that order: decide the separate photo-reading row when you want Admin to show it. The 20-post hand test from Phase 0 is still yours to run if you have not already. It is the quality check on the brief, and it does not need another pull request.

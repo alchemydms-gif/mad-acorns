@@ -1007,6 +1007,9 @@ test("another workspace cannot read, list, upload, or delete example screenshots
   expect(uploaded.error).toBeNull();
 
   try {
+    const info = await admin.storage.getBucket(bucket);
+    expect(info.data?.public).toBe(false);
+    expect(Number(info.data?.file_size_limit)).toBe(4 * 1024 * 1024);
     const linked = await memberA.client
       .from("handle_example_screenshots")
       .insert({
@@ -1076,11 +1079,35 @@ test("another workspace cannot read, list, upload, or delete example screenshots
       upsert: false,
     });
     expect(gif.error).not.toBeNull();
-    const tooBig = await memberA.client.storage.from(bucket).upload(`${folder}/big.png`, Buffer.alloc(5 * 1024 * 1024 + 1), {
+    const tooBig = await memberA.client.storage.from(bucket).upload(`${folder}/big.png`, Buffer.alloc(4 * 1024 * 1024 + 1), {
       contentType: "image/png",
       upsert: false,
     });
     expect(tooBig.error).not.toBeNull();
+    const exactRow = await memberA.client
+      .from("handle_example_screenshots")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        handle_id: sessions.handleA,
+        path: `${folder}/exact.png`,
+        size_bytes: 4 * 1024 * 1024,
+        content_type: "image/png",
+      })
+      .select("id")
+      .single();
+    expect(exactRow.error).toBeNull();
+    if (exactRow.data?.id) createdIds.push(exactRow.data.id);
+    const oversizeRow = await memberA.client
+      .from("handle_example_screenshots")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        handle_id: sessions.handleA,
+        path: `${folder}/over.png`,
+        size_bytes: 4 * 1024 * 1024 + 1,
+        content_type: "image/png",
+      })
+      .select("id");
+    expect(oversizeRow.error?.code).toBe("23514");
 
     const anon = userClient();
     const anonFile = await anon.storage.from(bucket).download(path);
@@ -1097,6 +1124,14 @@ test("another workspace cannot read, list, upload, or delete example screenshots
     expect(removed.error).toBeNull();
     const unlinked = await memberA.client.from("handle_example_screenshots").delete().eq("id", shotId).select("id");
     expect(unlinked.data).toEqual([{ id: shotId }]);
+    if (exactRow.data?.id) {
+      const exactRemoved = await memberA.client
+        .from("handle_example_screenshots")
+        .delete()
+        .eq("id", exactRow.data.id)
+        .select("id");
+      expect(exactRemoved.data).toEqual([{ id: exactRow.data.id }]);
+    }
     createdIds.length = 0;
   } finally {
     await admin.storage.from(bucket).remove([path, `${folder}/sneak.png`, `${folder}/note.gif`, `${folder}/big.png`, `${sessions.workspaceB}/${sessions.handleB}/own.png`]);

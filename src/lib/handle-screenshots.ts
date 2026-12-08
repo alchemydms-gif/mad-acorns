@@ -7,7 +7,8 @@ import { getHandle, HandleDataError } from "@/lib/handles";
 import { parseWorkspaceId } from "@/lib/workspace-choice";
 
 export const HANDLE_EXAMPLE_BUCKET = "handle-example-screenshots";
-export const SCREENSHOT_MAX_BYTES = 5 * 1024 * 1024;
+// 4 MB stays under Vercel's request body limit of about 4.5 MB.
+export const SCREENSHOT_MAX_BYTES = 4 * 1024 * 1024;
 export const SCREENSHOT_CONTENT_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
 
 export type ScreenshotContentType = (typeof SCREENSHOT_CONTENT_TYPES)[number];
@@ -46,7 +47,7 @@ export function parseScreenshotByteLength(byteLength: number): number {
     throw new HandleDataError("Choose an image first.");
   }
   if (byteLength > SCREENSHOT_MAX_BYTES) {
-    throw new HandleDataError("Each screenshot must be 5 MB or smaller.");
+    throw new HandleDataError("Each screenshot must be 4 MB or smaller.");
   }
   return byteLength;
 }
