@@ -1,7 +1,7 @@
 // Stores the draft made from the current brief, and reads it back for the review screen.
 // Pictures go in a private bucket. The page gets a short-lived signed link, same as other pictures.
 // A redo adds a caption take or a new picture file. Earlier rows and files stay.
-// The review screen shows the latest of each piece.
+// The review screen shows the chosen picture, or the latest picture when nothing is chosen.
 // /draft with no id is the latest open post. /draft/[id] reopens one saved post
 // and its own brief version. Redo on that post does not read the open post input.
 // This module calls makePost for the model work. It does not call OpenRouter itself.
@@ -60,6 +60,14 @@ import {
   parseStoredPlacements,
   slotsFromPlacements,
 } from "@/lib/picture-logos";
+import {
+  chosenPictureIdForView,
+  ORIGINAL_PICTURE_CHOICE,
+  pictureChoiceFromRow,
+  resolveChosenPicture,
+  UNSET_PICTURE_CHOICE,
+  type PictureChoice,
+} from "@/lib/chosen-picture";
 import { callsPayload, parseCalls, type HistoryCall } from "@/lib/piece-calls";
 import {
   ORIGINAL_PICTURE_ID,
@@ -130,6 +138,7 @@ type DraftRow = {
   logo_overlay_failed: boolean;
   calls: HistoryCall[];
   referencePhotos: ReferencePhoto[];
+  choice: PictureChoice;
 };
 
 type CaptionRow = {
@@ -189,7 +198,7 @@ function errorText(error: unknown): string {
 
 function missingDraftStore(error: unknown): boolean {
   const text = errorText(error);
-  if (/could not find the '(calls|alt_text|alt_stale|finished_image_path|logo_placements|logo_overlay_failed)' column/i.test(text)) return true;
+  if (/could not find the '(calls|alt_text|alt_stale|finished_image_path|logo_placements|logo_overlay_failed|chosen_picture_id|chosen_picture_kind)' column/i.test(text)) return true;
   return /post_drafts|post_draft_captions|post_draft_caption_takes|post_draft_pictures|post-draft-images/i.test(text);
 }
 
@@ -315,8 +324,14 @@ export function shownCaption<T>(original: T | null, takes: readonly (T & Timed)[
 export function shownImagePath(
   original: string | null,
   pictures: readonly { id: string; createdAt: string; path: string }[],
+  choice: PictureChoice = UNSET_PICTURE_CHOICE,
 ): string | null {
-  return newerPiece(pictures)?.path ?? original;
+  const current = resolveChosenPicture(
+    original ? { id: ORIGINAL_PICTURE_CHOICE, createdAt: "", path: original } : null,
+    pictures,
+    choice,
+  );
+  return current?.path ?? null;
 }
 
 function saveError(error: unknown): PostDraftError {
@@ -359,7 +374,9 @@ async function locate(supabase: SupabaseClient, workspaceId: string): Promise<Lo
 async function draftRows(supabase: SupabaseClient, located: Located): Promise<DraftRow[]> {
   const listed = await supabase
     .from("post_drafts")
-    .select("id, variant, status, notice, image_path, finished_image_path, logo_placements, logo_overlay_failed, calls")
+    .select(
+      "id, variant, status, notice, image_path, finished_image_path, logo_placements, logo_overlay_failed, calls, chosen_picture_kind, chosen_picture_id",
+    )
     .eq("workspace_id", located.workspaceId)
     .eq("post_brief_id", located.briefId)
     .eq("brief_version", located.version)
@@ -380,6 +397,7 @@ async function draftRows(supabase: SupabaseClient, located: Located): Promise<Dr
       ...readLogoState(item),
       calls: parseCalls(item.calls),
       referencePhotos: referencePhotosFromCalls(item.calls),
+      choice: pictureChoiceFromRow(item.chosen_picture_kind, item.chosen_picture_id),
     });
   }
   return rows;
@@ -760,17 +778,27 @@ async function viewFrom(
     });
     const ownPictures = pictures.filter((picture) => picture.post_draft_id === row.id);
     const ownTakes = takes.filter((take) => take.post_draft_id === row.id);
+    const orderedPictures = [...ownPictures].sort(
+      (left, right) => left.created_at.localeCompare(right.created_at) || left.id.localeCompare(right.id),
+    );
     const imagePath = shownImagePath(
       displayImagePath(row.image_path, row.finished_image_path),
-      ownPictures.map((picture) => ({
+      orderedPictures.map((picture) => ({
         id: picture.id,
         createdAt: picture.created_at,
         path: displayImagePath(picture.image_path, picture.finished_image_path) ?? picture.image_path,
       })),
+      row.choice,
     );
-    const shownPicture = newerPiece(
-      ownPictures.map((picture) => ({ id: picture.id, createdAt: picture.created_at, calls: picture.calls })),
+    const shownPicture = resolveChosenPicture(
+      row.image_path ? { id: ORIGINAL_PICTURE_CHOICE, createdAt: "", calls: row.calls } : null,
+      orderedPictures.map((picture) => ({ id: picture.id, createdAt: picture.created_at, calls: picture.calls })),
+      row.choice,
     );
+    const versionIds = [
+      ...(row.image_path ? [ORIGINAL_PICTURE_CHOICE] : []),
+      ...orderedPictures.map((picture) => picture.id),
+    ];
     const imageUrl = await signedImage(supabase, imagePath);
     if (imagePath && !imageUrl) pictureNote = PICTURE_LINK_MESSAGE;
     const pictureVersions = await versionViews(supabase, row, ownPictures);
@@ -782,7 +810,8 @@ async function viewFrom(
       hasImage: Boolean(imagePath),
       imageUrl,
       ratio: pictureAspectRatio(located.brief),
-      imagePrompts: imagePath ? piecePrompts(shownPicture?.calls ?? row.calls) : [],
+      imagePrompts: imagePath ? piecePrompts(shownPicture?.calls ?? []) : [],
+      chosenPictureId: chosenPictureIdForView(versionIds, row.choice),
       pictures: pictureVersions,
       captionAhead:
         Boolean(imagePath) &&
@@ -841,7 +870,7 @@ async function readPinnedDraft(supabase: SupabaseClient, workspaceId: string, dr
   const found = await supabase
     .from("post_drafts")
     .select(
-      "id, workspace_id, post_brief_id, post_input_id, brief_version, variant, status, notice, image_path, finished_image_path, logo_placements, logo_overlay_failed, calls",
+      "id, workspace_id, post_brief_id, post_input_id, brief_version, variant, status, notice, image_path, finished_image_path, logo_placements, logo_overlay_failed, calls, chosen_picture_kind, chosen_picture_id",
     )
     .eq("workspace_id", workspaceId)
     .eq("id", draftId)
@@ -861,6 +890,7 @@ async function readPinnedDraft(supabase: SupabaseClient, workspaceId: string, dr
     ...readLogoState(data),
     calls: parseCalls(data.calls),
     referencePhotos: referencePhotosFromCalls(data.calls),
+    choice: pictureChoiceFromRow(data.chosen_picture_kind, data.chosen_picture_id),
   } satisfies DraftRow;
   if (!briefId || !postInputId || !Number.isInteger(row.variant) || !Number.isInteger(version) || version < 1) return null;
   const versionRow = await supabase
@@ -1143,6 +1173,15 @@ function newestPictureAlt(pictures: readonly PictureRow[]): string {
   return latest?.alt_text.trim() ?? "";
 }
 
+function altForChoice(pictures: readonly PictureRow[], choice: PictureChoice, captionAlt: string): string {
+  if (choice.kind === "original") return captionAlt;
+  if (choice.kind === "picture" && choice.pictureId) {
+    const match = pictures.find((picture) => picture.id === choice.pictureId);
+    if (match) return match.alt_text.trim() || captionAlt;
+  }
+  return newestPictureAlt(pictures) || captionAlt;
+}
+
 function firstCaptionAlt(
   brief: CreativeBrief,
   originals: readonly CaptionRow[],
@@ -1353,7 +1392,16 @@ export async function loadRedoCeilings(
   return { captionUsd, imageUsd, rewriteUsd };
 }
 
-function shownReferencePhotos(original: readonly ReferencePhoto[], pictures: readonly PictureRow[]): ReferencePhoto[] {
+function shownReferencePhotos(
+  original: readonly ReferencePhoto[],
+  pictures: readonly PictureRow[],
+  choice: PictureChoice = UNSET_PICTURE_CHOICE,
+): ReferencePhoto[] {
+  if (choice.kind === "original") return [...original];
+  if (choice.kind === "picture" && choice.pictureId) {
+    const match = pictures.find((picture) => picture.id === choice.pictureId);
+    if (match) return [...match.referencePhotos];
+  }
   const ordered = [...pictures].sort(
     (left, right) => right.created_at.localeCompare(left.created_at) || right.id.localeCompare(left.id),
   );
@@ -1500,6 +1548,14 @@ async function saveRedoImage(
     await supabase.storage.from(DRAFT_IMAGE_BUCKET).remove([path, ...(finishedPath ? [finishedPath] : [])]);
     throw saveError(inserted.error);
   }
+  // The new picture is the one on screen. An older "Use this version" choice would hide it.
+  const cleared = await supabase
+    .from("post_drafts")
+    .update({ chosen_picture_kind: "unset", chosen_picture_id: null })
+    .eq("workspace_id", located.workspaceId)
+    .eq("id", draftId)
+    .select("id");
+  if (cleared.error || !Array.isArray(cleared.data) || cleared.data.length !== 1) throw saveError(cleared.error);
 }
 
 export async function applyDraftRedo(
@@ -1634,7 +1690,11 @@ export async function redoDraftById(
   const references =
     input.piece === "caption"
       ? { images: [] as ReferenceImage[] }
-      : await referenceImagesFor(supabase, input.workspaceId, shownReferencePhotos(pinned.row.referencePhotos, pictures));
+      : await referenceImagesFor(
+          supabase,
+          input.workspaceId,
+          shownReferencePhotos(pinned.row.referencePhotos, pictures, pinned.row.choice),
+        );
   if ("error" in references) return { error: references.error, saved: false };
   return applyDraftRedo(supabase, {
     located: pinned.located,
@@ -1645,7 +1705,7 @@ export async function redoDraftById(
     storedHandles: captions.map((caption) => caption.handle_id),
     hasImage: Boolean(pinned.row.image_path),
     priorMatch: shownDrivingMatch(pinned.located.brief, captions, takes, pinned.row.id),
-    previousAlt: newestPictureAlt(pictures) || firstCaptionAlt(pinned.located.brief, captions, takes, pinned.row.id),
+    previousAlt: altForChoice(pictures, pinned.row.choice, firstCaptionAlt(pinned.located.brief, captions, takes, pinned.row.id)),
     pictureTakes: takesForDraft(pinned.row.calls, pictures, pinned.row.id),
     referenceImages: references.images,
     noticeDraftId: pinned.row.id,
@@ -1680,7 +1740,7 @@ export async function redoCurrentPiece(
   const references =
     input.piece === "caption"
       ? { images: [] as ReferenceImage[] }
-      : await referenceImagesFor(supabase, input.workspaceId, shownReferencePhotos(row.referencePhotos, pictures));
+      : await referenceImagesFor(supabase, input.workspaceId, shownReferencePhotos(row.referencePhotos, pictures, row.choice));
   if ("error" in references) return { error: references.error, saved: false };
   return applyDraftRedo(supabase, {
     located,
@@ -1691,7 +1751,7 @@ export async function redoCurrentPiece(
     storedHandles: captions.map((caption) => caption.handle_id),
     hasImage: Boolean(row.image_path),
     priorMatch: shownDrivingMatch(located.brief, captions, takes, row.id),
-    previousAlt: newestPictureAlt(pictures) || firstCaptionAlt(located.brief, captions, takes, row.id),
+    previousAlt: altForChoice(pictures, row.choice, firstCaptionAlt(located.brief, captions, takes, row.id)),
     pictureTakes: takesForDraft(row.calls, pictures, row.id),
     referenceImages: references.images,
     userId: input.userId,

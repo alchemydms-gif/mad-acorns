@@ -31,6 +31,7 @@ const view: DraftView = {
       imageUrl: "https://files.example/storage/v1/object/sign/post-draft-images/a/b/picture.png?token=short-lived",
       ratio: "4:5",
       imagePrompts: [{ label: "Prompt sent", prompt: "EXACT PICTURE PROMPT" }],
+      chosenPictureId: null,
       pictures: [
         {
           id: "original",
@@ -203,6 +204,42 @@ test("earlier picture versions stay selectable", () => {
   expect(html).toContain("Alt text may be out of date.");
   expect(html).toContain("Rewrite alt text · up to $0.001");
   expect(html).not.toContain("A jar of red sauce on a wooden table.");
+});
+
+test("a saved picture choice is the one on screen", () => {
+  const html = renderToStaticMarkup(
+    <DraftScreen
+      workspaceId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+      view={{
+        ...view,
+        variants: [
+          {
+            ...view.variants[0],
+            chosenPictureId: "original",
+            pictures: [
+              view.variants[0].pictures[0],
+              {
+                id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+                imageUrl: "https://files.example/storage/v1/object/sign/post-draft-images/a/b/second.png?token=short-lived",
+                modelId: "openai/gpt-image-2.6-sunburst",
+                prompts: [{ label: "Prompt sent", prompt: "EDITED PROMPT make the jar blue" }],
+                switchNote: "",
+                versionNote: "FLUX declined this edit, so GPT Image made it.",
+                photoNote: "",
+                altText: "A blue glass jar of hot sauce on a wooden table.",
+                altStale: false,
+              },
+            ],
+          },
+        ],
+      }}
+    />,
+  );
+  expect(html).toContain("Version 1 of 2");
+  expect(html).toContain("A jar of red sauce on a wooden table.");
+  expect(html).not.toContain("A blue glass jar of hot sauce on a wooden table.");
+  expect(html).not.toContain("FLUX declined this edit, so GPT Image made it.");
+  expect(html).toContain("picture.png");
 });
 
 test("a redo control stays hidden until that row's ceiling is known", () => {

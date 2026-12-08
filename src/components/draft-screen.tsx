@@ -2,7 +2,8 @@
 
 import { useState, useTransition } from "react";
 import Link from "next/link";
-import { addLogoAgainAction, editPictureAction, makePostAction, placeLogosAction, redoPostAction, rewriteAltAction } from "@/app/shape/actions";
+import { useRouter } from "next/navigation";
+import { addLogoAgainAction, choosePictureAction, editPictureAction, makePostAction, placeLogosAction, redoPostAction, rewriteAltAction } from "@/app/shape/actions";
 import { LogoPlacer } from "@/components/logo-placer";
 import { ADD_LOGO_AGAIN, LOGO_OVERLAY_FAILED, MOVE_LOGO, MOVE_LOGOS } from "@/lib/logo-copy";
 import type { PlacementEdit } from "@/lib/logo-placement";
@@ -76,7 +77,9 @@ export function DraftScreen({
   view: DraftView;
   openPlacement?: boolean;
 }) {
+  const router = useRouter();
   const [pending, start] = useTransition();
+  const [choosing, startChoose] = useTransition();
   const [variantIndex, setVariantIndex] = useState(0);
   const [tabIndex, setTabIndex] = useState(0);
   const [texts, setTexts] = useState(() => view.variants.map((variant) => variant.captions.map((caption) => caption.caption)));
@@ -115,8 +118,11 @@ export function DraftScreen({
             },
           ]
         : [];
+  const savedPictureIndex = variant?.chosenPictureId ? versions.findIndex((item) => item.id === variant.chosenPictureId) : -1;
   const selectedIndex =
-    versions.length === 0 ? 0 : Math.min(pictureIndex ?? versions.length - 1, versions.length - 1);
+    versions.length === 0
+      ? 0
+      : Math.min(pictureIndex ?? (savedPictureIndex >= 0 ? savedPictureIndex : versions.length - 1), versions.length - 1);
   const selected = versions[selectedIndex] ?? null;
   const versionKey = `${variant?.draftId ?? variantIndex}:${selected?.id ?? "none"}:${selected?.altText ? "picture" : captionIndex}`;
   const alt = typedAlt?.key === versionKey ? typedAlt.value : altForPicture(selected, captionAlt);
@@ -137,6 +143,22 @@ export function DraftScreen({
   function choosePicture(index: number) {
     setPictureIndex(index);
     setPlacing(false);
+  }
+
+  function saveThisVersion(index: number) {
+    const id = versions[index]?.id;
+    if (!variant || !id || choosing) return;
+    setPictureIndex(index);
+    setPlacing(false);
+    setError("");
+    startChoose(async () => {
+      const result = await choosePictureAction(workspaceId, variant.draftId, id);
+      if (result?.error) {
+        setError(result.error);
+        return;
+      }
+      router.refresh();
+    });
   }
 
   function chooseTab(index: number) {
@@ -369,7 +391,7 @@ export function DraftScreen({
                 <button
                   type="button"
                   className={button}
-                  disabled={selectedIndex <= 0}
+                  disabled={choosing || selectedIndex <= 0}
                   onClick={() => choosePicture(selectedIndex - 1)}
                 >
                   Back
@@ -377,7 +399,7 @@ export function DraftScreen({
                 <button
                   type="button"
                   className={button}
-                  disabled={selectedIndex >= versions.length - 1}
+                  disabled={choosing || selectedIndex >= versions.length - 1}
                   onClick={() => choosePicture(selectedIndex + 1)}
                 >
                   Forward
@@ -392,7 +414,8 @@ export function DraftScreen({
                       index === selectedIndex ? "border-oak bg-leaf" : "border-line bg-bg"
                     }`}
                     aria-pressed={index === selectedIndex}
-                    onClick={() => choosePicture(index)}
+                    disabled={choosing}
+                    onClick={() => saveThisVersion(index)}
                   >
                     {item.imageUrl ? (
                       <>

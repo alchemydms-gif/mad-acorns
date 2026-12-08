@@ -373,8 +373,9 @@ test("redo picture keeps every caption, and redo caption keeps the picture and t
   expect(picture.writes[0]?.row.alt_stale).toBe(false);
   expect(sent[1]?.prompt).toContain("use a noticeably different composition than before");
   expect(sent[1]?.prompt.match(/Aspect ratio:/g)).toHaveLength(1);
-  expect(picture.writes.map((write) => write.table)).toEqual(["post_draft_pictures", "post_drafts"]);
-  expect(picture.writes[1]?.row).toEqual({ notice: "" });
+  expect(picture.writes.map((write) => write.table)).toEqual(["post_draft_pictures", "post_drafts", "post_drafts"]);
+  expect(picture.writes[1]?.row).toEqual({ chosen_picture_kind: "unset", chosen_picture_id: null });
+  expect(picture.writes[2]?.row).toEqual({ notice: "" });
   expect(picture.uploads).toHaveLength(1);
   expect(picture.uploads[0]).toMatch(new RegExp(`^${workspaceId}/${draftId}/[0-9a-f-]{36}\\.png$`));
   expect(picture.uploads[0]).not.toContain("picture.png");
@@ -556,6 +557,7 @@ test("redo picture follows the caption on the draft, and redo both writes the ca
   expect(both.writes.map((write) => write.table)).toEqual([
     "post_draft_caption_takes",
     "post_draft_pictures",
+    "post_drafts",
     "post_drafts",
   ]);
   expect(both.writes[0]?.row.caption).toBe("A second take, still about the hot sauce.");
@@ -794,8 +796,9 @@ test("a notes edit saves a new picture and a cap block calls nothing", async () 
   expect(sent.some((request) => request.qualityTier === "standard")).toBe(false);
   expect(saved.uploads).toHaveLength(1);
   expect(saved.uploads[0]).not.toContain("picture.png");
-  expect(saved.writes.map((write) => write.table)).toEqual(["post_draft_pictures", "post_drafts"]);
-  expect(saved.writes[1]?.row).toEqual({ notice: "" });
+  expect(saved.writes.map((write) => write.table)).toEqual(["post_draft_pictures", "post_drafts", "post_drafts"]);
+  expect(saved.writes[1]?.row).toEqual({ chosen_picture_kind: "unset", chosen_picture_id: null });
+  expect(saved.writes[2]?.row).toEqual({ notice: "" });
   const calls = JSON.stringify(saved.writes[0]?.row.calls);
   expect(calls).toContain("make the jar blue");
   expect(calls).toContain("openai/gpt-image-2.6-sunburst");

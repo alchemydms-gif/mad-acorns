@@ -15,6 +15,7 @@ import { ModelConfigError, getModel } from "@/lib/ai/models";
 import { DRAFT_IMAGE_BUCKET, DRAFT_URL_SECONDS, isDraftImageUrl } from "@/lib/draft-image";
 import type { LogoCorner } from "@/lib/logo-copy";
 import { withClearCorners } from "@/lib/logo-overlay";
+import { chosenLaterRow, pictureChoiceFromRow } from "@/lib/chosen-picture";
 import { cornersOf, displayImagePath, parseStoredPlacements } from "@/lib/picture-logos";
 import { formatUsdExact, historyTimeLabel } from "@/lib/history-view";
 import {
@@ -53,7 +54,7 @@ async function signedPreview(supabase: SupabaseClient, path: string): Promise<st
 export async function listTestEditSources(supabase: SupabaseClient, workspaceId: string): Promise<TestEditSource[]> {
   const drafts = await supabase
     .from("post_drafts")
-    .select("id, workspace_id, created_at, image_path, finished_image_path")
+    .select("id, workspace_id, created_at, image_path, finished_image_path, chosen_picture_kind, chosen_picture_id")
     .eq("workspace_id", workspaceId)
     .order("created_at", { ascending: false })
     .limit(12);
@@ -76,10 +77,15 @@ export async function listTestEditSources(supabase: SupabaseClient, workspaceId:
     const takes = pictures.data.filter(
       (row) => asUuid(row.post_draft_id) === draftId && asUuid(row.workspace_id) === workspaceId,
     );
-    const newest = takes.reduce<Record<string, unknown> | null>((best, row) => {
-      if (!best) return row;
-      return String(row.created_at ?? "") > String(best.created_at ?? "") ? row : best;
-    }, null);
+    const choice = pictureChoiceFromRow(draft.chosen_picture_kind, draft.chosen_picture_id);
+    const newest = chosenLaterRow(
+      takes.flatMap((row) => {
+        const id = asUuid(row.id);
+        if (!id) return [];
+        return [{ id, createdAt: String(row.created_at ?? ""), row }];
+      }),
+      choice,
+    )?.row;
     const path =
       displayImagePath(
         typeof newest?.image_path === "string" ? newest.image_path : typeof draft.image_path === "string" ? draft.image_path : "",

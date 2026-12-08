@@ -3,6 +3,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { DRAFT_IMAGE_BUCKET, DRAFT_URL_SECONDS, isDraftImageUrl } from "@/lib/draft-image";
+import { chosenPictureIdFromRow } from "@/lib/chosen-picture";
 import { displayImagePath } from "@/lib/picture-logos";
 import {
   assembleHistory,
@@ -33,7 +34,7 @@ function errorText(error: unknown): string {
 function missingStore(error: unknown): boolean {
   const text = errorText(error);
   return (
-    /could not find the '(calls|alt_text|alt_stale|finished_image_path|logo_placements|logo_overlay_failed)' column/i.test(text) ||
+    /could not find the '(calls|alt_text|alt_stale|finished_image_path|logo_placements|logo_overlay_failed|chosen_picture_id|chosen_picture_kind)' column/i.test(text) ||
     (/does not exist|schema cache/i.test(text) && /post_draft/i.test(text))
   );
 }
@@ -82,7 +83,9 @@ export async function loadHistory(supabase: SupabaseClient, workspaceId: string)
   if (!UUID.test(workspaceId)) return { entries: [], error: HISTORY_LOAD_MESSAGE };
   const listed = await supabase
     .from("post_drafts")
-    .select("id, workspace_id, created_at, status, variant, brief_version, post_brief_id, image_path, finished_image_path, calls")
+    .select(
+      "id, workspace_id, created_at, status, variant, brief_version, post_brief_id, image_path, finished_image_path, calls, chosen_picture_kind, chosen_picture_id",
+    )
     .eq("workspace_id", workspaceId)
     .order("created_at", { ascending: false });
   if (listed.error) return { entries: [], error: missingStore(listed.error) ? POST_MIGRATION_MESSAGE : HISTORY_LOAD_MESSAGE };
@@ -180,6 +183,7 @@ export async function loadHistory(supabase: SupabaseClient, workspaceId: string)
       captions: ownCaptions,
       takes: ownTakes,
       pictures: pictureInputs,
+      chosenPictureId: chosenPictureIdFromRow(row.chosen_picture_kind, row.chosen_picture_id),
     });
   }
 
