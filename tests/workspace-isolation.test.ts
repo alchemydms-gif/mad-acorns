@@ -34,6 +34,7 @@ const ownerBEmail = "isolation-owner-b@example.com";
 const memberAEmail = "isolation-member-a@example.com";
 const adminEmail = "isolation-admin@example.com";
 const strangerEmail = "isolation-stranger@example.com";
+const unknownOtpEmail = "isolation-not-a-user@example.com";
 const promptA = "workspace-a private prompt";
 const promptB = "workspace-b private prompt";
 const password = randomPassword();
@@ -110,7 +111,7 @@ beforeAll(async () => {
     auth: { persistSession: false, autoRefreshToken: false },
   });
   sessions.admin = admin;
-  await removeUsers(admin, [ownerAEmail, ownerBEmail, memberAEmail, adminEmail, strangerEmail]);
+  await removeUsers(admin, [ownerAEmail, ownerBEmail, memberAEmail, adminEmail, strangerEmail, unknownOtpEmail]);
 
   const ownerA = await signUp(admin, ownerAEmail);
   const ownerB = await signUp(admin, ownerBEmail);
@@ -222,7 +223,7 @@ afterAll(async () => {
   if (sessions.appAdmin) {
     await admin.from("workspaces").delete().eq("created_by", sessions.appAdmin.userId);
   }
-  await removeUsers(admin, [ownerAEmail, ownerBEmail, memberAEmail, adminEmail, strangerEmail]);
+  await removeUsers(admin, [ownerAEmail, ownerBEmail, memberAEmail, adminEmail, strangerEmail, unknownOtpEmail]);
 }, 30_000);
 
 test("both workspaces have a generation the other must not see", async () => {
@@ -409,6 +410,49 @@ test("an uninvited email cannot sign up", async () => {
   const listed = await admin.auth.admin.listUsers({ page: 1, perPage: 200 });
   expect(listed.error).toBeNull();
   expect(listed.data.users.some((user) => user.email === strangerEmail)).toBe(false);
+});
+
+function rejectedInviteProbe(result: { data: unknown; error: { message: string } | null }) {
+  expect(result.error).not.toBeNull();
+  expect(typeof result.data).not.toBe("boolean");
+}
+
+test("anon and a signed-in member cannot execute email_is_invited", async () => {
+  const ownerA = sessions.ownerA;
+  if (!ownerA) throw new Error("owner setup missing");
+  const anon = userClient();
+
+  const asAnon = await anon.rpc("email_is_invited", { target_email: ownerAEmail });
+  const asMember = await ownerA.client.rpc("email_is_invited", { target_email: strangerEmail });
+
+  rejectedInviteProbe(asAnon);
+  rejectedInviteProbe(asMember);
+});
+
+test("a magic-link request does not create a user", async () => {
+  const admin = sessions.admin;
+  if (!admin) throw new Error("admin client missing");
+  const anon = userClient();
+
+  const unknown = await anon.auth.signInWithOtp({
+    email: unknownOtpEmail,
+    options: { shouldCreateUser: false },
+  });
+  const existing = await anon.auth.signInWithOtp({
+    email: ownerAEmail,
+    options: { shouldCreateUser: false },
+  });
+
+  expect(unknown.data.user).toBeNull();
+  expect(unknown.data.session).toBeNull();
+  expect(existing.data.user).toBeNull();
+  expect(existing.data.session).toBeNull();
+
+  const listed = await admin.auth.admin.listUsers({ page: 1, perPage: 200 });
+  expect(listed.error).toBeNull();
+  const emails = listed.data.users.map((user) => user.email);
+  expect(emails.filter((email) => email === unknownOtpEmail)).toEqual([]);
+  expect(emails.filter((email) => email === ownerAEmail)).toEqual([ownerAEmail]);
 });
 
 test("a member cannot write the other workspace's rows", async () => {
