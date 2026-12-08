@@ -209,6 +209,10 @@ Still open from the requirements list, and not settled in these pull requests: w
 
 **Use this version survives a refresh.** Done. The choice is saved on the post. After a refresh, the draft, History, Open picture, alt text, the logo's finished copy, and the next edit use that picture. If nothing was saved, or that picture was deleted, the newest picture is used, as before. Choosing a version does not call a model. Run `supabase/migrations/20261208230000_remember_chosen_version.sql` in the Supabase SQL editor before merging. The current app ignores the new columns, so running the file first does not change what people see today. The new app reads them.
 
+**Redo both shows once.** Done. When a draft has captions for more than one handle, Redo both is on the first handle's caption only. The other handles keep their own caption controls. A post with one handle is unchanged. No database change.
+
+**Big screenshots are shrunk before upload.** Done. An example screenshot is resized in the browser so the long side is at most 1600 pixels, then saved as a JPEG. A large phone PNG can be added. The 4 MB check stays as a backup. If the browser cannot read a HEIC file, the page says to save it as a PNG or JPEG and try again. No database change.
+
 ## Open items
 
 **Custom SMTP before anyone else is invited.** Supabase's built-in email sender is for trying sign-in out. It is rate limited, about 2 messages an hour, and it is not meant for real family use (`docs/family-invites.md`, section 6). The live sender is Resend. Dave turns custom SMTP on himself in the Supabase dashboard (Authentication, then Emails, then SMTP Settings). The password stays in that form. It does not go in the repo, in chat, or in Vercel.
