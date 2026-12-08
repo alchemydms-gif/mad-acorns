@@ -9,13 +9,13 @@ import {
   removeInspirationAction,
   saveNoteAction,
 } from "@/app/new-post/actions";
+import { preparePhotoUpload } from "@/lib/client-image-shrink";
 import { emptyIdeaAction } from "@/lib/idea-view";
 import {
   emptyPostInputAction,
   linkProblem,
   noteProblem,
   parseNote,
-  photoFileProblem,
   PHOTO_MAX_COUNT,
   TOO_MANY_PHOTOS_MESSAGE,
   UNREADABLE_LINK_MESSAGE,
@@ -32,6 +32,7 @@ const primary = `${button} border-oak bg-oak text-on-oak`;
 const small = "min-h-9 px-3 py-1.5 text-sm";
 const ghost =
   "inline-flex min-h-9 cursor-pointer items-center justify-center rounded-[10px] px-3 py-1.5 text-sm font-semibold text-oak disabled:cursor-not-allowed disabled:opacity-50";
+const PREPARING_PHOTO = "Preparing photo…";
 
 function IdeaButtons({ busy, pending }: { busy: boolean; pending: boolean }) {
   return (
@@ -81,6 +82,7 @@ export function NewPostScreen({
   const [seenLink, setSeenLink] = useState(linkState);
   const [savingNote, startNoteSave] = useTransition();
   const [uploading, startUpload] = useTransition();
+  const [preparing, setPreparing] = useState(false);
 
   if (note !== seenNote) {
     setSeenNote(note);
@@ -107,7 +109,7 @@ export function NewPostScreen({
     }
   }
 
-  const busy = savingNote || linkPending || uploading;
+  const busy = savingNote || linkPending || uploading || preparing;
   const shownFileError = fileError || photoError;
   const showContinue = continueDraft && note.trim() === "" && draft.trim() === "" && items.length === 0;
 
@@ -180,27 +182,48 @@ export function NewPostScreen({
       setFileError(TOO_MANY_PHOTOS_MESSAGE);
       return;
     }
-    for (const file of files) {
-      const problem = photoFileProblem(file.type, file.size);
-      if (problem) {
-        setFileError(`${file.name}: ${problem}`);
-        return;
-      }
-    }
     const parsed = parseNote(draft);
     setDraft(parsed);
     setFileError("");
     setNoteError("");
-    startUpload(async () => {
+    setPreparing(true);
+    void uploadPhotos(files, parsed);
+  }
+
+  async function uploadPhotos(files: File[], noteText: string) {
+    const ready: File[] = [];
+    try {
       for (const file of files) {
+        let prepared: Awaited<ReturnType<typeof preparePhotoUpload>>;
+        try {
+          prepared = await preparePhotoUpload(file);
+        } catch {
+          setFileError(`${file.name}: Couldn't prepare this image. Try a PNG or JPEG.`);
+          return;
+        }
+        if ("error" in prepared) {
+          setFileError(`${file.name}: ${prepared.error}`);
+          return;
+        }
+        ready.push(prepared.file);
+      }
+    } finally {
+      setPreparing(false);
+    }
+    if (ready.length !== files.length) return;
+    startUpload(async () => {
+      for (let index = 0; index < ready.length; index += 1) {
+        const file = ready[index];
+        const original = files[index];
+        if (!file) continue;
         const body = new FormData();
         body.set("workspaceId", workspaceId);
-        body.set("note", parsed);
+        body.set("note", noteText);
         body.set("file", file);
         const result = await addPhotoAction(body);
         if (result.error) {
           if (result.field === "note") setNoteError(result.error);
-          else setFileError(`${file.name}: ${result.error}`);
+          else setFileError(`${original?.name ?? file.name}: ${result.error}`);
           return;
         }
       }
@@ -324,6 +347,11 @@ export function NewPostScreen({
               onChange={onFiles}
             />
           </div>
+          {preparing ? (
+            <p role="status" className="mt-2 text-sm text-muted">
+              {PREPARING_PHOTO}
+            </p>
+          ) : null}
           <FieldError id="photo-error" message={shownFileError} />
           <form action={submitLink} onSubmit={onSubmitLink} className="mt-2.5 flex flex-wrap items-center gap-2">
             <input type="hidden" name="workspaceId" value={workspaceId} />

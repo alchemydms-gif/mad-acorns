@@ -213,6 +213,8 @@ Still open from the requirements list, and not settled in these pull requests: w
 
 **Big screenshots are shrunk before upload.** Done. An example screenshot is resized in the browser so the long side is at most 1600 pixels, then saved as a JPEG. A large phone PNG can be added. The 4 MB check stays as a backup. If the browser cannot read a HEIC file, the page says to save it as a PNG or JPEG and try again. No database change.
 
+**New-post photos are shrunk on the device** with `src/lib/client-image-shrink.ts` before upload (What's on your mind, and Use your own photo). The 4 MB check stays. No database change.
+
 ## Open items
 
 **Custom SMTP before anyone else is invited.** Supabase's built-in email sender is for trying sign-in out. It is rate limited, about 2 messages an hour, and it is not meant for real family use (`docs/family-invites.md`, section 6). The live sender is Resend. Dave turns custom SMTP on himself in the Supabase dashboard (Authentication, then Emails, then SMTP Settings). The password stays in that form. It does not go in the repo, in chat, or in Vercel.

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useState, useTransition, type ChangeEvent } from "react";
 import { useRouter } from "next/navigation";
 import { shapeAction } from "@/app/shape/actions";
 import {
@@ -17,7 +17,7 @@ import {
 } from "@/lib/brief-schema";
 import { DEFAULT_TONES } from "@/lib/handles";
 import { QUESTIONS, VERSION_COST_NOTE, stepLabel, type ShapeActionResult } from "@/lib/brief-view";
-import { photoFileProblem } from "@/lib/post-inputs";
+import { preparePhotoUpload } from "@/lib/client-image-shrink";
 
 const control = "w-full rounded-[10px] border border-line bg-bg px-3 py-[11px] text-base text-ink";
 const button =
@@ -311,8 +311,33 @@ function Details({
   form: (intent: string) => FormData;
   onResult: (result: ShapeActionResult) => void;
 }) {
+  const [preparingPhoto, setPreparingPhoto] = useState(false);
+
   function toggle(field: "goal" | "callToAction", value: string) {
     setAnswers({ ...answers, [field]: answers[field] === value ? "" : value });
+  }
+
+  async function onOwnPhoto(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setPreparingPhoto(true);
+    let prepared: Awaited<ReturnType<typeof preparePhotoUpload>>;
+    try {
+      prepared = await preparePhotoUpload(file);
+    } catch {
+      setPreparingPhoto(false);
+      onResult({ error: "Couldn't prepare this image. Try a PNG or JPEG." });
+      return;
+    }
+    setPreparingPhoto(false);
+    if ("error" in prepared) {
+      onResult({ error: prepared.error });
+      return;
+    }
+    const body = form("photo");
+    body.set("photo", prepared.file);
+    run("photo", () => shapeAction(body));
   }
 
   return (
@@ -386,23 +411,12 @@ function Details({
         <input
           id="photo"
           type="file"
-          accept="image/png,image/jpeg,image/webp"
-          disabled={pending}
+          accept="image/png,image/jpeg,image/webp,image/heic,image/heif,.heic,.heif"
+          disabled={pending || preparingPhoto}
           className="mt-2 block w-full text-sm"
-          onChange={(event) => {
-            const file = event.target.files?.[0];
-            event.target.value = "";
-            if (!file) return;
-            const problem = photoFileProblem(file.type, file.size);
-            if (problem) {
-              onResult({ error: problem });
-              return;
-            }
-            const body = form("photo");
-            body.set("photo", file);
-            run("photo", () => shapeAction(body));
-          }}
+          onChange={(event) => void onOwnPhoto(event)}
         />
+        {preparingPhoto ? <p className="mt-2 text-sm text-muted">Preparing photo…</p> : null}
         {answers.ownPhoto ? <p className="mt-2 text-sm">Using {answers.ownPhoto.fileName}</p> : null}
       </div>
       <div>
