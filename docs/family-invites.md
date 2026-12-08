@@ -155,3 +155,33 @@ select email, workspace_id, workspace_name, role
 from public.invites
 order by email;
 ```
+
+## 8. Take an invite back
+
+This removes the invite. If that person already joined, it also removes them from that workspace. Their posts, pictures, logos, and the workspace spend stay. The Admin and History screens show a missing person as "Removed member".
+
+Run this in the SQL Editor on the real project. Replace the email. Keep it lowercase.
+
+```sql
+select public.revoke_invite('sister@example.com');
+```
+
+The result is one message:
+
+- **Invite removed. Membership removed. Sign-in account deleted.** They had joined, and they do not belong to any other workspace. They can no longer sign in at https://www.madacorns.com.
+- **Invite removed. Membership removed. Sign-in account kept because this person still belongs to another workspace.** They lost this workspace only. The sign-in account stays so the other workspace still knows them. The invite row is gone, so a new magic link needs a new invite for a workspace they still belong to. Until then, a session they already have keeps working.
+- **Invite removed. No membership to remove. Sign-in account deleted.** They had an account and had not joined a workspace.
+- **Invite already gone.** Running it again does not remove anyone else. The message says whether the sign-in account is already gone or is still there because they belong to a workspace.
+
+It will not remove the last owner of a workspace. The message is: "Can't remove the last owner of this workspace. Add another owner, then take the invite back." Nothing is changed. To continue, add another owner, then run the same statement again. This adds Dave, using the workspace id from `select id, name from public.workspaces order by name`:
+
+```sql
+insert into public.workspace_members (workspace_id, user_id, role)
+select '00000000-0000-0000-0000-000000000000', id, 'owner'
+from auth.users
+where email = 'dave@example.com';
+```
+
+Replace the all-zero id. Leaving the zeros in place fails, because that workspace does not exist.
+
+On your own computer, the same step is `node scripts/revoke-invite.mjs sister@example.com`. It uses the local service role and refuses any host other than localhost. It does not need a new key. Do not point it at the real project. Use the SQL Editor there. The service role key stays the server-only `SUPABASE_SERVICE_ROLE_KEY` already used by the gateway.

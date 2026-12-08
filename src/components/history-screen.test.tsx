@@ -101,6 +101,15 @@ test("the history screen is read-only and renders the signed picture, the model,
   expect(html).toContain("This page only reads what was already made.");
   expect(html).toContain("Open in draft");
   expect(html).toContain(`href="/draft/${draft.id}"`);
+  expect(html).not.toContain("Removed member");
+});
+
+test("a removed member is named on the history card and on that call", () => {
+  const entries = assembleHistory(workspace, [draft], new Set([captionCall.generationId]));
+  const html = renderToStaticMarkup(<HistoryScreen entries={entries} initialOpen={entries[0]?.id} />);
+  expect(html).toContain("Removed member");
+  expect(html).toContain("$0.06");
+  expect(html).toContain("anthropic/claude-opus-5.5");
 });
 
 test("a public picture address is not rendered", () => {
