@@ -1,6 +1,8 @@
+import { randomFillSync } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { expect, test } from "@playwright/test";
+import sharp from "sharp";
 
 test.use({ video: "on" });
 
@@ -90,14 +92,14 @@ test("fill, validate, and save what's on your mind", async ({ page }) => {
     buffer: png,
   });
   const shot = page.locator("main img").first();
-  await expect(page.getByText("kitchen-peppers.png")).toBeVisible();
+  await expect(page.getByText("kitchen-peppers.jpg")).toBeVisible();
   await expect(shot).toHaveAttribute("src", /\/object\/sign\/post-inspiration-images\//);
   await expect(shot).not.toHaveAttribute("src", /\/object\/public\//);
   await expect.poll(async () => shot.evaluate((node: HTMLImageElement) => node.naturalWidth)).toBeGreaterThan(0);
 
   await page.reload();
   await expect(mind).toHaveValue(thought);
-  await expect(page.getByText("kitchen-peppers.png")).toBeVisible();
+  await expect(page.getByText("kitchen-peppers.jpg")).toBeVisible();
   await expect(page.getByText("seriouseats.com/hot-sauce-guide")).toBeVisible();
   await expect(
     page.getByText("This site usually can't be read automatically. Add a screenshot of the post instead."),
@@ -105,8 +107,44 @@ test("fill, validate, and save what's on your mind", async ({ page }) => {
   const kept = page.locator("main img").first();
   await expect(kept).toHaveAttribute("src", /\/object\/sign\/post-inspiration-images\//);
 
-  await page.getByRole("button", { name: "Remove kitchen-peppers.png" }).click();
-  await expect(page.getByText("kitchen-peppers.png")).toHaveCount(0);
+  await page.getByLabel("Add photos or screenshots").setInputFiles({
+    name: "shot.heic",
+    mimeType: "image/heic",
+    buffer: Buffer.from("not a heic"),
+  });
+  await expect(page.getByText("Please save this photo as a PNG or JPEG and try again.")).toBeVisible();
+
+  const large = await oversizedPng();
+  expect(large.byteLength).toBeGreaterThan(4 * 1024 * 1024);
+  await page.getByLabel("Add photos or screenshots").setInputFiles({
+    name: "iphone.png",
+    mimeType: "image/png",
+    buffer: large,
+  });
+  await expect(page.getByText("iphone.jpg")).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText("Please save this photo as a PNG or JPEG and try again.")).toHaveCount(0);
+  await expect(page.getByText("Each photo must be 4 MB or smaller.")).toHaveCount(0);
+  const shrunk = page.getByRole("listitem").filter({ hasText: "iphone.jpg" }).locator("img");
+  await expect(shrunk).toBeVisible();
+  const src = await shrunk.getAttribute("src");
+  expect(src).toMatch(/\.jpg(\?|$)/);
+  const downloaded = await page.request.get(src ?? "");
+  expect(downloaded.ok()).toBeTruthy();
+  expect(downloaded.headers()["content-type"] ?? "").toContain("image/jpeg");
+  const body = Buffer.from(await downloaded.body());
+  expect(body.byteLength).toBeGreaterThan(100);
+  expect(body.byteLength).toBeLessThanOrEqual(4 * 1024 * 1024);
+  expect(body[0]).toBe(0xff);
+  expect(body[1]).toBe(0xd8);
+  const meta = await sharp(body).metadata();
+  expect(meta.format).toBe("jpeg");
+  expect(meta.width).toBe(1600);
+  expect(meta.height).toBe(1200);
+  await page.getByRole("button", { name: "Remove iphone.jpg" }).click();
+  await expect(page.getByText("iphone.jpg")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Remove kitchen-peppers.jpg" }).click();
+  await expect(page.getByText("kitchen-peppers.jpg")).toHaveCount(0);
   await page.getByRole("button", { name: "Remove www.instagram.com/p/abc" }).click();
   await page.getByRole("button", { name: "Remove seriouseats.com/hot-sauce-guide" }).click();
   await expect(page.getByText("seriouseats.com/hot-sauce-guide")).toHaveCount(0);
@@ -194,6 +232,14 @@ test("starts blank, keeps the last draft, and restores it only when asked", asyn
   await page.close();
   if (video) await video.saveAs("/opt/cursor/artifacts/new-post-draft.webm");
 });
+
+async function oversizedPng(): Promise<Buffer> {
+  const width = 4000;
+  const height = 3000;
+  const raw = Buffer.allocUnsafe(width * height * 3);
+  randomFillSync(raw);
+  return sharp(raw, { raw: { width, height, channels: 3 } }).png({ compressionLevel: 0 }).toBuffer();
+}
 
 function invite(email: string, args: string[]) {
   const output = execFileSync(process.execPath, ["scripts/invite.mjs", email, ...args], {

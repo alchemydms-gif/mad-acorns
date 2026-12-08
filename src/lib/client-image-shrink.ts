@@ -1,14 +1,17 @@
 // Resize a picture in the browser before it is uploaded.
-// The long side stays at most 1600 pixels, and the file comes back as a JPEG.
+// Screenshots and new-post photos both use this. The long side stays at most
+// 1600 pixels, and the file comes back as a JPEG.
 // This file does not upload anything and does not call a model.
 
 import { screenshotFileProblem } from "@/lib/handle-form";
 import { SCREENSHOT_MAX_BYTES } from "@/lib/handle-screenshots";
+import { EMPTY_PHOTO_MESSAGE, PHOTO_MAX_BYTES, PHOTO_SIZE_MESSAGE, photoFileProblem } from "@/lib/post-inputs";
 
 export const SHRINK_MAX_LONG_SIDE = 1600;
 export const JPEG_QUALITY = 0.85;
 export const JPEG_MIME = "image/jpeg";
 export const HEIC_SAVE_AS_MESSAGE = "Please save this screenshot as a PNG or JPEG and try again.";
+export const PHOTO_HEIC_MESSAGE = "Please save this photo as a PNG or JPEG and try again.";
 export const IMAGE_PREPARE_MESSAGE = "Couldn't prepare this image. Try a PNG or JPEG.";
 
 export class ImageShrinkError extends Error {
@@ -61,10 +64,10 @@ export function jpegFileName(name: string): string {
   return `${stem || "screenshot"}.jpg`;
 }
 
-function isScreenshotRaster(file: File): boolean {
-  const type = file.type.toLowerCase().split(";")[0]?.trim() ?? "";
+export function isRasterImage(file: { name?: string; type?: string }): boolean {
+  const type = (file.type ?? "").toLowerCase().split(";")[0]?.trim() ?? "";
   if (type === "image/png" || type === "image/jpeg" || type === "image/webp") return true;
-  const name = file.name.trim().toLowerCase();
+  const name = (file.name ?? "").trim().toLowerCase();
   return name.endsWith(".png") || name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".webp");
 }
 
@@ -123,41 +126,83 @@ export async function shrinkImageFile(file: File): Promise<File> {
   }
 }
 
-function tooBigMessage(): string {
-  return (
-    screenshotFileProblem("image/png", SCREENSHOT_MAX_BYTES + 1) ?? "Each screenshot must be 4 MB or smaller."
-  );
-}
+export type PreparedImage = { file: File } | { error: string };
 
-export type PreparedScreenshot = { file: File } | { error: string };
+export type ImageUploadRules = {
+  maxBytes: number;
+  tooBigMessage: string;
+  heicMessage: string;
+  emptyMessage: string;
+  /** An error for a file we will not shrink. Null means the file can be resized. */
+  typeProblem: (file: File) => string | null;
+};
 
 /**
- * Shrink a handle example screenshot, then apply the same 4 MB check the server uses.
- * A file that is not a picture is refused before any resize.
+ * Shrink a picture, then apply the caller's size limit.
+ * HEIC that the browser cannot read uses heicMessage. Other files keep the caller's type check.
  */
-export async function prepareScreenshotUpload(
+export async function prepareImageUpload(
   file: File,
+  rules: ImageUploadRules,
   shrink: (file: File) => Promise<File> = shrinkImageFile,
-): Promise<PreparedScreenshot> {
-  if (!Number.isFinite(file.size) || file.size < 1) {
-    return { error: screenshotFileProblem(file.type || "image/png", 0) ?? "Choose an image first." };
-  }
+): Promise<PreparedImage> {
+  if (!Number.isFinite(file.size) || file.size < 1) return { error: rules.emptyMessage };
   const heic = isHeicFile(file);
-  if (!heic && !isScreenshotRaster(file)) {
-    return { error: screenshotFileProblem(file.type, file.size) ?? "Use a PNG, JPEG, or WebP image." };
+  if (!heic) {
+    const typeError = rules.typeProblem(file);
+    if (typeError) return { error: typeError };
   }
   try {
     const shrunk = await shrink(file);
-    if (shrunk.size > SCREENSHOT_MAX_BYTES) return { error: tooBigMessage() };
+    if (shrunk.size > rules.maxBytes) return { error: rules.tooBigMessage };
     if (shrunk.size < 1 || shrunk.type !== JPEG_MIME) return { error: IMAGE_PREPARE_MESSAGE };
     return { file: shrunk };
   } catch (error) {
     if (heic || (error instanceof ImageShrinkError && error.reason === "heic")) {
-      return { error: HEIC_SAVE_AS_MESSAGE };
+      return { error: rules.heicMessage };
     }
-    const problem = screenshotFileProblem(file.type, file.size);
-    if (problem) return { error: problem };
+    if (file.size > rules.maxBytes) return { error: rules.tooBigMessage };
     if (error instanceof ImageShrinkError) return { error: error.message };
     return { error: IMAGE_PREPARE_MESSAGE };
   }
+}
+
+function screenshotTooBig(): string {
+  return screenshotFileProblem("image/png", SCREENSHOT_MAX_BYTES + 1) ?? "Each screenshot must be 4 MB or smaller.";
+}
+
+/** Shrink a handle example screenshot, then apply the same 4 MB check the server uses. */
+export async function prepareScreenshotUpload(
+  file: File,
+  shrink: (file: File) => Promise<File> = shrinkImageFile,
+): Promise<PreparedImage> {
+  return prepareImageUpload(
+    file,
+    {
+      maxBytes: SCREENSHOT_MAX_BYTES,
+      tooBigMessage: screenshotTooBig(),
+      heicMessage: HEIC_SAVE_AS_MESSAGE,
+      emptyMessage: screenshotFileProblem("image/png", 0) ?? "Choose an image first.",
+      typeProblem: (item) => (isRasterImage(item) ? null : screenshotFileProblem(item.type, item.size)),
+    },
+    shrink,
+  );
+}
+
+/** Shrink a new-post photo, then apply the same 4 MB check the server uses. */
+export async function preparePhotoUpload(
+  file: File,
+  shrink: (file: File) => Promise<File> = shrinkImageFile,
+): Promise<PreparedImage> {
+  return prepareImageUpload(
+    file,
+    {
+      maxBytes: PHOTO_MAX_BYTES,
+      tooBigMessage: PHOTO_SIZE_MESSAGE,
+      heicMessage: PHOTO_HEIC_MESSAGE,
+      emptyMessage: EMPTY_PHOTO_MESSAGE,
+      typeProblem: (item) => (isRasterImage(item) ? null : photoFileProblem(item.type, item.size)),
+    },
+    shrink,
+  );
 }

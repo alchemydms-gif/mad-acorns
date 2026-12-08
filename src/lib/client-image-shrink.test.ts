@@ -3,14 +3,17 @@ import { SCREENSHOT_MAX_BYTES } from "@/lib/handle-screenshots";
 import {
   HEIC_SAVE_AS_MESSAGE,
   IMAGE_PREPARE_MESSAGE,
+  PHOTO_HEIC_MESSAGE,
   JPEG_MIME,
   JPEG_QUALITY,
   ImageShrinkError,
   fittedSize,
   jpegFileName,
+  preparePhotoUpload,
   prepareScreenshotUpload,
   shrinkImageFile,
 } from "@/lib/client-image-shrink";
+import { PHOTO_MAX_BYTES } from "@/lib/post-inputs";
 
 test("fitted size never upscales, caps the long side at 1600, and keeps the aspect", () => {
   expect(fittedSize(800, 600)).toEqual({ width: 800, height: 600 });
@@ -124,6 +127,8 @@ test("a HEIC the browser cannot read asks for a PNG or JPEG", async () => {
     await expect(shrinkImageFile(heic)).rejects.toThrow(HEIC_SAVE_AS_MESSAGE);
     const prepared = await prepareScreenshotUpload(heic);
     expect(prepared).toEqual({ error: HEIC_SAVE_AS_MESSAGE });
+    const photo = await preparePhotoUpload(heic);
+    expect(photo).toEqual({ error: PHOTO_HEIC_MESSAGE });
   } finally {
     vi.unstubAllGlobals();
   }
@@ -159,4 +164,23 @@ test("a non-image is refused before resize, and a shrunk file over 4 MB uses the
     throw new ImageShrinkError("decode", IMAGE_PREPARE_MESSAGE);
   });
   expect(refused).toEqual({ error: "Each screenshot must be 4 MB or smaller." });
+
+  const photoNotes = new File(["hello"], "notes.txt", { type: "text/plain" });
+  const photoSkipped = await preparePhotoUpload(photoNotes, async () => {
+    throw new Error("should not shrink");
+  });
+  expect(photoSkipped).toEqual({ error: "Use a PNG, JPEG, or WebP image." });
+
+  const bigPhoto = new File([new Uint8Array(PHOTO_MAX_BYTES + 1)], "phone.png", { type: "image/png" });
+  const photoReady = await preparePhotoUpload(bigPhoto, async (file) => {
+    expect(file.size).toBeGreaterThan(PHOTO_MAX_BYTES);
+    return new File([Uint8Array.from([1, 2, 3])], "phone.jpg", { type: "image/jpeg" });
+  });
+  expect(photoReady).toEqual({ file: expect.any(File) });
+  if ("file" in photoReady) expect(photoReady.file.type).toBe("image/jpeg");
+
+  const photoStillBig = await preparePhotoUpload(bigPhoto, async () => {
+    return new File([new Uint8Array(PHOTO_MAX_BYTES + 1)], "phone.jpg", { type: "image/jpeg" });
+  });
+  expect(photoStillBig).toEqual({ error: "Each photo must be 4 MB or smaller." });
 });

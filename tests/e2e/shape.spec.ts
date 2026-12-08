@@ -72,7 +72,7 @@ test("use this walks the five screens and saves a brief", async ({ page }) => {
   await page.getByLabel("The one thing people should take away").fill("Wear gloves.");
   await page.getByRole("button", { name: "More" }).click();
   await page.getByLabel("Use your own photo").setInputFiles({ name: "kitchen.png", mimeType: "image/png", buffer: png });
-  await expect(page.getByText("Using kitchen.png")).toBeVisible();
+  await expect(page.getByText("Using kitchen.jpg")).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: `${artifacts}/shape-details-mobile.png`, fullPage: true });
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -92,7 +92,7 @@ test("use this walks the five screens and saves a brief", async ({ page }) => {
   await expect(page.getByLabel("Must include")).toHaveValue("Habaneros from the garden.");
   await expect(page.getByLabel("Call to action")).toHaveValue("Ask a question");
   await expect(page.getByRole("paragraph").filter({ hasText: /^this weekend$/ })).toBeVisible();
-  await expect(page.getByRole("paragraph").filter({ hasText: /^kitchen\.png$/ })).toBeVisible();
+  await expect(page.getByRole("paragraph").filter({ hasText: /^kitchen\.jpg$/ })).toBeVisible();
   await expect(page.getByRole("paragraph").filter({ hasText: /^2$/ })).toBeVisible();
   await expect(page.getByRole("paragraph").filter({ hasText: "Nothing learned yet. Uses a plain, friendly style." })).toBeVisible();
   await expect(page.getByText("Up to $0.66")).toBeVisible();
