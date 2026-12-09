@@ -3,7 +3,7 @@
 import { useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { addLogoAgainAction, choosePictureAction, editPictureAction, makePostAction, placeLogosAction, redoPostAction, rewriteAltAction, saveTextAction } from "@/app/shape/actions";
+import { addLogoAgainAction, choosePictureAction, editPictureAction, keepPhotoIdeaAction, makePostAction, placeLogosAction, redoPostAction, rewriteAltAction, saveTextAction, writeFromPhotoAction } from "@/app/shape/actions";
 import { LogoPlacer } from "@/components/logo-placer";
 import { TextPlacer } from "@/components/text-placer";
 import { ADD_LOGO_AGAIN, LOGO_OVERLAY_FAILED, MOVE_LOGO, MOVE_LOGOS } from "@/lib/logo-copy";
@@ -47,6 +47,16 @@ import {
   type PictureVersionView,
   type PiecePrompt,
 } from "@/lib/post-view";
+import {
+  KEEP_MY_IDEA,
+  KEEPING_IDEA,
+  KEEPING_IDEA_HINT,
+  PHOTO_FIT_WARNING,
+  WRITE_FROM_PHOTO,
+  WRITING_FROM_PHOTO,
+  WRITING_FROM_PHOTO_HINT,
+} from "@/lib/photo-fit";
+import { PHOTO_NOTE_MAX, parsePhotoNote } from "@/lib/photo-start";
 import { PHOTO_BUTTONS_NOTE, PHOTO_VERSION_LABEL, REDO_BOTH_PHOTO_NOTE, YOUR_PHOTO, photoRedoBothLabel } from "@/lib/user-photo";
 
 const button =
@@ -96,7 +106,8 @@ export function DraftScreen({
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
   const [pictureIndex, setPictureIndex] = useState<number | null>(null);
-  const [pendingPiece, setPendingPiece] = useState<"image" | "caption" | "both" | "finish" | "notes" | "precise" | "alt" | "logo" | "text" | null>(null);
+  const [pendingPiece, setPendingPiece] = useState<"image" | "caption" | "both" | "finish" | "notes" | "precise" | "alt" | "logo" | "text" | "fit" | "keep" | null>(null);
+  const [fitNotes, setFitNotes] = useState<Record<string, string>>({});
   const [placing, setPlacing] = useState(openPlacement);
   const [texting, setTexting] = useState(false);
   const [savingPlacement, setSavingPlacement] = useState(false);
@@ -142,6 +153,11 @@ export function DraftScreen({
   const shownPrompts = selected?.prompts ?? variant?.imagePrompts ?? [];
   const noteCount = Array.from(note).length;
   const noteProblem = note.trim() ? pictureNoteProblem(note) : "";
+  const fit = variant?.photoFit ?? null;
+  const fitNote = fit && variant ? (fitNotes[variant.draftId] ?? fit.note) : "";
+  const fitCount = Array.from(fitNote).length;
+  const parsedFit = parsePhotoNote(fitNote);
+  const fitProblem = "error" in parsedFit ? parsedFit.error : "";
 
   function chooseVariant(index: number) {
     setVariantIndex(index);
@@ -214,6 +230,32 @@ export function DraftScreen({
       setCopied("");
       setCopyError(COPY_FAILED);
     }
+  }
+
+  function keepIdea() {
+    if (!variant) return;
+    setError("");
+    setPendingPiece("keep");
+    start(async () => {
+      const result = await keepPhotoIdeaAction(workspaceId, variant.draftId, view.draftId);
+      setPendingPiece(null);
+      if (result?.error) setError(result.error);
+    });
+  }
+
+  function writeFromPhoto() {
+    if (!variant || !fit) return;
+    if (fitProblem) {
+      setError(fitProblem);
+      return;
+    }
+    setError("");
+    setPendingPiece("fit");
+    start(async () => {
+      const result = await writeFromPhotoAction(workspaceId, variant.draftId, fitNote, view.draftId);
+      setPendingPiece(null);
+      if (result?.error) setError(result.error);
+    });
   }
 
   function finish() {
@@ -291,7 +333,11 @@ export function DraftScreen({
 
   if (pending) {
     const title =
-      pendingPiece === "logo"
+      pendingPiece === "fit"
+        ? WRITING_FROM_PHOTO
+        : pendingPiece === "keep"
+          ? KEEPING_IDEA
+        : pendingPiece === "logo"
         ? "Adding the logo"
         : pendingPiece === "text"
           ? "Adding the text"
@@ -307,7 +353,11 @@ export function DraftScreen({
               ? REDO_BOTH_TITLE
               : GENERATING_TITLE;
     const hint =
-      pendingPiece === "logo" || pendingPiece === "text"
+      pendingPiece === "fit"
+        ? WRITING_FROM_PHOTO_HINT
+        : pendingPiece === "keep"
+          ? KEEPING_IDEA_HINT
+        : pendingPiece === "logo" || pendingPiece === "text"
         ? "This does not use a model."
         : pendingPiece === "alt"
         ? "The picture stays as it is."
@@ -339,6 +389,44 @@ export function DraftScreen({
         </p>
       ) : null}
       {view.pictureNote ? <p className="mt-4 text-sm text-muted">{view.pictureNote}</p> : null}
+      {fit ? (
+        <section className="mt-5 rounded-[14px] border border-line bg-panel p-4" aria-labelledby="photo-fit-title">
+          <p id="photo-fit-title" className="font-semibold">
+            {PHOTO_FIT_WARNING}
+          </p>
+          <label className="mt-3 block text-sm font-semibold" htmlFor="photo-fit-note">
+            One-line note
+          </label>
+          <input
+            id="photo-fit-note"
+            value={fitNote}
+            maxLength={PHOTO_NOTE_MAX}
+            onChange={(event) => {
+              const draftId = variant?.draftId;
+              if (!draftId) return;
+              setFitNotes((current) => ({ ...current, [draftId]: event.target.value }));
+            }}
+            className="mt-1 w-full rounded-[10px] border border-line bg-bg px-3 py-[11px] text-base text-ink"
+          />
+          <p className={`mt-1 text-sm ${fitProblem ? "text-danger" : "text-muted"}`}>
+            {fitCount.toLocaleString()} / {PHOTO_NOTE_MAX.toLocaleString()} characters
+          </p>
+          <p className="mt-3 text-sm text-muted">Maximum cost</p>
+          {fit.costHeading ? (
+            <p className="mt-1 font-display text-2xl font-semibold text-acorn">{fit.costHeading}</p>
+          ) : (
+            <p className="mt-1 text-sm">{COST_UNAVAILABLE_MESSAGE}</p>
+          )}
+          <div className="mt-3 flex flex-col gap-2 min-[480px]:flex-row">
+            <button type="button" className={primary} disabled={!fit.costHeading || Boolean(fitProblem)} onClick={writeFromPhoto}>
+              {WRITE_FROM_PHOTO}
+            </button>
+            <button type="button" className={button} onClick={keepIdea}>
+              {KEEP_MY_IDEA}
+            </button>
+          </div>
+        </section>
+      ) : null}
       {view.variants.length > 1 ? (
         <div className="mt-5 flex flex-wrap gap-2" role="group" aria-label="Version">
           {view.variants.map((item, index) => (

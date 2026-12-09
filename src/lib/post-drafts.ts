@@ -13,7 +13,7 @@ import type { GenerateImageInput, GenerateRequest, GenerateResult } from "@/lib/
 import { DEFAULT_IMAGE_EDITOR, editorDifferenceNote, isPictureAltCall, versionMakerNote } from "@/lib/ai/image-edit";
 import { getModel } from "@/lib/ai/models";
 import { describePicture } from "@/lib/alt-text";
-import { CAPTION_COST_ROW, IMAGE_COST_ROW } from "@/lib/brief-edit";
+import { CAPTION_COST_ROW, IMAGE_COST_ROW, ceilingHeading, estimateCaptionOnlyCost } from "@/lib/brief-edit";
 import { IMAGE_PROMPT_ROW } from "@/lib/image-prompt";
 import { briefErrorMessage, loadShapeScreen } from "@/lib/brief-shape";
 import { parseCreativeBrief, type BriefLogoSlot, type CreativeBrief } from "@/lib/brief-schema";
@@ -32,8 +32,18 @@ import {
   type ReferencePhoto,
 } from "@/lib/reference-photos";
 import { photoCaptionCeilingUsd } from "@/lib/photo-caption";
+import {
+  briefForPhotoNote,
+  callsWithPhotoFitChoice,
+  captionBriefForChoice,
+  photoFitChoiceFromCalls,
+  photoFitNotice,
+  photoFitsFromCalls,
+  type PhotoFitChoice,
+} from "@/lib/photo-fit";
 import { loadUserPhotoBytes, loadVersionOnePhoto } from "@/lib/user-photo-store";
-import { PHOTO_EDIT_LATER, pictureSourceOf, redoBothPiece, type PictureSource } from "@/lib/user-photo";
+import { PHOTO_NOTE_LONG, parsePhotoNote } from "@/lib/photo-start";
+import { CHOOSE_PHOTO_MESSAGE, PHOTO_EDIT_LATER, PHOTO_READ_MESSAGE, pictureSourceOf, redoBothPiece, type PictureSource } from "@/lib/user-photo";
 import {
   callsWithPictureMatch,
   makePost,
@@ -152,6 +162,9 @@ type DraftRow = {
   logo_overlay_failed: boolean;
   text_layers: TextLayer[];
   calls: HistoryCall[];
+  rawCalls: unknown;
+  photoFitChoice: PhotoFitChoice;
+  photoNote: string;
   referencePhotos: ReferencePhoto[];
   choice: PictureChoice;
   picture_source: PictureSource;
@@ -168,6 +181,7 @@ type CaptionRow = {
   alt_text: string;
   calls: HistoryCall[];
   pictureMatch: PictureMatch;
+  photoFits: boolean;
 };
 
 type CaptionTakeRow = CaptionRow & {
@@ -202,6 +216,7 @@ type ShownCaption = {
   altText: string;
   calls: HistoryCall[];
   pictureMatch: PictureMatch;
+  photoFits: boolean;
 };
 
 type GenerateFn = (request: GenerateRequest) => Promise<GenerateResult>;
@@ -517,12 +532,29 @@ async function draftRows(supabase: SupabaseClient, located: Located): Promise<Dr
       ...readLogoState(item),
       text_layers: readTextState(item),
       calls: parseCalls(item.calls),
+      ...photoFitFields(item.calls),
       referencePhotos: referencePhotosFromCalls(item.calls),
       choice: pictureChoiceFromRow(item.chosen_picture_kind, item.chosen_picture_id),
       picture_source: pictureSourceOf(item.picture_source),
     });
   }
   return rows;
+}
+
+function photoFitFields(calls: unknown): { rawCalls: unknown; photoFitChoice: PhotoFitChoice; photoNote: string } {
+  const choice = photoFitChoiceFromCalls(calls);
+  return { rawCalls: calls, photoFitChoice: choice.choice, photoNote: choice.note };
+}
+
+function photoFitCostHeading(photoCaptionUsd: number | null, handleCount: number): string | null {
+  if (photoCaptionUsd === null) return null;
+  const priced = estimateCaptionOnlyCost(photoCaptionUsd, 1, Math.max(handleCount, 1));
+  return priced ? ceilingHeading(priced) : null;
+}
+
+function withPhotoNote(located: Located, row: DraftRow): Located {
+  const brief = captionBriefForChoice(located.brief, row.photoFitChoice, row.photoNote);
+  return brief === located.brief ? located : { ...located, brief };
 }
 
 async function captionRows(supabase: SupabaseClient, located: Located, draftIds: string[]): Promise<CaptionRow[]> {
@@ -550,6 +582,7 @@ async function captionRows(supabase: SupabaseClient, located: Located, draftIds:
         alt_text: typeof item.alt_text === "string" ? item.alt_text : "",
         calls: parseCalls(item.calls),
         pictureMatch: pictureMatchFromStored(item.calls, item.caption),
+        photoFits: photoFitsFromCalls(item.calls),
       },
     ];
   });
@@ -581,6 +614,7 @@ async function takeRows(supabase: SupabaseClient, located: Located, draftIds: st
         alt_text: typeof item.alt_text === "string" ? item.alt_text : "",
         calls: parseCalls(item.calls),
         pictureMatch: pictureMatchFromStored(item.calls, item.caption),
+        photoFits: photoFitsFromCalls(item.calls),
         created_at: typeof item.created_at === "string" ? item.created_at : "",
       },
     ];
@@ -765,7 +799,7 @@ async function persistCaption(supabase: SupabaseClient, located: Located, captio
       caption: caption.caption,
       hashtags: caption.hashtags,
       alt_text: caption.altText,
-      calls: callsWithPictureMatch(caption.calls, caption.pictureMatch),
+      calls: callsWithPictureMatch(caption.calls, caption.pictureMatch, caption.photoFits),
     });
     if (inserted.error && inserted.error.code !== "23505") throw saveError(inserted.error);
   }
@@ -898,6 +932,7 @@ async function viewFrom(
   const pictures = await pictureRows(supabase, located, draftIds);
   const ceilings = await loadRedoCeilings(supabase);
   const captionUsd = located.brief.pictureSource === "user_photo" ? ceilings.photoCaptionUsd : ceilings.captionUsd;
+  const photoFitCost = photoFitCostHeading(ceilings.photoCaptionUsd, located.brief.handles.length);
   const editPrices = await loadPictureEditPrices(supabase);
   const variants: DraftVariantView[] = [];
   let pictureNote = "";
@@ -966,6 +1001,14 @@ async function viewFrom(
         limit: captionNorm(caption.platform).captionCharacters,
         prompts: piecePrompts(caption.calls),
       })),
+      photoFit: photoFitNotice({
+        pictureSource: shownPictureSource(row, ownPictures),
+        ideaSource: located.brief.idea.source,
+        choice: row.photoFitChoice,
+        fits: ordered[0]?.photoFits !== false,
+        ideaTitle: located.brief.idea.title,
+        costHeading: photoFitCost,
+      }),
     });
   }
   const progress = draftProgress(located.brief.variations, variants);
@@ -1027,6 +1070,7 @@ async function readPinnedDraft(supabase: SupabaseClient, workspaceId: string, dr
     ...readLogoState(data),
     text_layers: readTextState(data),
     calls: parseCalls(data.calls),
+    ...photoFitFields(data.calls),
     referencePhotos: referencePhotosFromCalls(data.calls),
     choice: pictureChoiceFromRow(data.chosen_picture_kind, data.chosen_picture_id),
     picture_source: pictureSourceOf(data.picture_source),
@@ -1046,6 +1090,116 @@ async function readPinnedDraft(supabase: SupabaseClient, workspaceId: string, dr
   const brief = parseCreativeBrief(saved.body);
   if (!brief) return null;
   return { located: { workspaceId, briefId, postInputId, version, brief }, row };
+}
+
+async function openPhotoMismatch(supabase: SupabaseClient, pinned: PinnedDraft): Promise<boolean> {
+  const captions = await captionRows(supabase, pinned.located, [pinned.row.id]);
+  const takes = await takeRows(supabase, pinned.located, [pinned.row.id]);
+  const ordered = pinned.located.brief.handles.flatMap((handle) => {
+    const original = captions.find((caption) => caption.handle_id === handle.id) ?? null;
+    const shown = shownCaption(
+      original ? captionFields(original) : null,
+      takes.filter((take) => take.handle_id === handle.id).map(captionFields),
+    );
+    return shown ? [shown] : [];
+  });
+  return (
+    photoFitNotice({
+      pictureSource: pinned.row.picture_source,
+      ideaSource: pinned.located.brief.idea.source,
+      choice: pinned.row.photoFitChoice,
+      fits: ordered[0]?.photoFits !== false,
+      ideaTitle: pinned.located.brief.idea.title,
+      costHeading: null,
+    }) !== null
+  );
+}
+
+async function rememberPhotoFitChoice(
+  supabase: SupabaseClient,
+  pinned: PinnedDraft,
+  choice: "kept" | "photo",
+  note = "",
+): Promise<void> {
+  const updated = await supabase
+    .from("post_drafts")
+    .update({ calls: callsWithPhotoFitChoice(pinned.row.rawCalls, choice, note) })
+    .eq("workspace_id", pinned.located.workspaceId)
+    .eq("id", pinned.row.id)
+    .select("id");
+  if (updated.error || !Array.isArray(updated.data) || updated.data.length !== 1) throw saveError(updated.error);
+}
+
+export async function keepPhotoIdea(
+  supabase: SupabaseClient,
+  input: { workspaceId: string; draftId: string },
+): Promise<{ error: string | null }> {
+  let pinned: PinnedDraft | null;
+  try {
+    pinned = await readPinnedDraft(supabase, input.workspaceId, input.draftId);
+  } catch (error) {
+    if (missingDraftStore(error)) throw new PostDraftError(POST_MIGRATION_MESSAGE);
+    throw error;
+  }
+  if (!pinned) return { error: DRAFT_NOT_FOUND_MESSAGE };
+  if (pinned.row.photoFitChoice !== "open") return { error: null };
+  if (!(await openPhotoMismatch(supabase, pinned))) return { error: null };
+  await rememberPhotoFitChoice(supabase, pinned, "kept");
+  return { error: null };
+}
+
+export async function writeCaptionFromPhoto(
+  supabase: SupabaseClient,
+  input: {
+    workspaceId: string;
+    userId: string;
+    draftId: string;
+    note: string;
+    generateImpl?: GenerateFn;
+  },
+): Promise<{ error: string | null; saved: boolean }> {
+  let pinned: PinnedDraft | null;
+  try {
+    pinned = await readPinnedDraft(supabase, input.workspaceId, input.draftId);
+  } catch (error) {
+    if (missingDraftStore(error)) throw new PostDraftError(POST_MIGRATION_MESSAGE);
+    throw error;
+  }
+  if (!pinned) return { error: DRAFT_NOT_FOUND_MESSAGE, saved: false };
+  if (pinned.row.photoFitChoice !== "open") return { error: null, saved: true };
+  if (!(await openPhotoMismatch(supabase, pinned))) return { error: null, saved: false };
+  const parsed = parsePhotoNote(typeof input.note === "string" ? input.note : "");
+  if ("error" in parsed) return { error: PHOTO_NOTE_LONG, saved: false };
+  const photoBrief = briefForPhotoNote(pinned.located.brief, parsed.note);
+  if (!photoBrief || photoBrief.handles.length === 0) return { error: CHOOSE_PHOTO_MESSAGE, saved: false };
+  const loaded = await loadVersionOnePhoto(supabase, input.workspaceId, pinned.row.picture_source, pinned.row.image_path);
+  if (!loaded || "error" in loaded) return { error: loaded && "error" in loaded ? loaded.error : PHOTO_READ_MESSAGE, saved: false };
+  const written: MadeCaption[] = [];
+  let warning = "";
+  for (const handle of photoBrief.handles) {
+    let made: MadeCaption | null = null;
+    const result = await redoCaptionPiece({
+      brief: photoBrief,
+      workspaceId: pinned.located.workspaceId,
+      userId: input.userId,
+      variant: pinned.row.variant,
+      handleId: handle.id,
+      photo: loaded.image,
+      generateImpl: input.generateImpl,
+      onCaption: async (caption) => {
+        made = caption;
+      },
+    });
+    if (!made) return { error: result.error, saved: false };
+    if (result.error) warning = result.error;
+    written.push(made);
+  }
+  await rememberPhotoFitChoice(supabase, pinned, "photo", parsed.note);
+  for (const caption of written) {
+    await saveCaptionTake(supabase, pinned.located, pinned.row.id, caption);
+  }
+  await writeNotice(supabase, pinned.located, warning, pinned.row.id);
+  return { error: warning || null, saved: true };
 }
 
 export async function loadDraftById(
@@ -1076,6 +1230,7 @@ function captionFields(row: CaptionRow & { id?: string; created_at?: string }): 
     altText: row.alt_text,
     calls: row.calls,
     pictureMatch: row.pictureMatch,
+    photoFits: row.photoFits,
   };
 }
 
@@ -1642,7 +1797,7 @@ async function saveCaptionTake(supabase: SupabaseClient, located: Located, draft
       caption: caption.caption,
       hashtags: caption.hashtags,
       alt_text: caption.altText,
-      calls: callsWithPictureMatch(caption.calls, caption.pictureMatch),
+      calls: callsWithPictureMatch(caption.calls, caption.pictureMatch, caption.photoFits),
     })
     .select("id");
   if (inserted.error || !Array.isArray(inserted.data) || inserted.data.length !== 1) throw saveError(inserted.error);
@@ -1861,7 +2016,7 @@ export async function redoDraftById(
   const carried = decorForRedo(pinned.row, pictures, input.pictureId ?? "");
   if (!carried) return { error: REDO_MISSING_MESSAGE, saved: false };
   return applyDraftRedo(supabase, {
-    located: pinned.located,
+    located: piece === "image" ? pinned.located : withPhotoNote(pinned.located, pinned.row),
     draftId: pinned.row.id,
     variant: pinned.row.variant,
     piece,
@@ -1922,7 +2077,7 @@ export async function redoCurrentPiece(
   const carried = decorForRedo(row, pictures, input.pictureId ?? "");
   if (!carried) return { error: REDO_MISSING_MESSAGE, saved: false };
   return applyDraftRedo(supabase, {
-    located,
+    located: piece === "image" ? located : withPhotoNote(located, row),
     draftId: row.id,
     variant: row.variant,
     piece,

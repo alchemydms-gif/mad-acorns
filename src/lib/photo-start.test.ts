@@ -74,6 +74,7 @@ test("a photo start brief skips a picture and keeps the note for the caption", (
   expect(request.prompt).toContain(note);
   expect(request.prompt).toContain("Short and warm.");
   expect(request.prompt).toContain("Look at the attached photo");
+  expect(request.prompt).not.toContain("photo_fits_idea");
   expect(request.images).toEqual([image]);
 });
 

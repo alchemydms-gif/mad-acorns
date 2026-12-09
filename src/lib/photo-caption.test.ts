@@ -71,6 +71,9 @@ test("the photo caption uses the standard text row and stays inside its token bu
   expect(request.qualityTier).toBe("standard");
   expect(request.images).toEqual([image]);
   expect(request.prompt.startsWith("Look at the attached photo")).toBe(true);
+  expect(request.prompt).toContain("photo_fits_idea");
+  expect(request.prompt).toContain("loosely related");
+  expect(request.prompt).toContain("cat on a couch");
   expect(request.prompt).toContain("Key message:");
   expect(Array.from(request.prompt).length).toBeLessThanOrEqual(PHOTO_CAPTION_TEXT_BUDGET);
   expect(request.prompt).not.toContain(image.base64);

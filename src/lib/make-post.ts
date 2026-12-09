@@ -37,6 +37,7 @@ import {
 } from "@/lib/picture-take";
 import { describePicture } from "@/lib/alt-text";
 import { buildPhotoCaptionRequest, jpegInput } from "@/lib/photo-caption";
+import { asksPhotoFit, parsePhotoFitsIdea } from "@/lib/photo-fit";
 import { compileCaptionPrompt, type KeptPostExamples } from "@/lib/prompt-compiler";
 import {
   CAPTION_BAD_MESSAGE,
@@ -119,6 +120,9 @@ export type MadeCaption = {
   altText: string;
   pictureMatch: PictureMatch | null;
   calls: HistoryCall[];
+  // False only when the vision reply clearly said the photo does not fit the idea.
+  // Missing means the call was not asked, or the reply counted as a fit.
+  photoFits?: boolean;
 };
 
 export type ImageContentType = "image/png" | "image/jpeg" | "image/webp";
@@ -260,10 +264,16 @@ export function alignImagePrompt(stored: string, ratio: string, match: PictureMa
   return `${body} ${instruction} ${shape}`;
 }
 
-export function callsWithPictureMatch(calls: readonly HistoryCall[], match: PictureMatch | null): unknown[] {
+export function callsWithPictureMatch(
+  calls: readonly HistoryCall[],
+  match: PictureMatch | null,
+  photoFits?: boolean,
+): unknown[] {
   const payload = callsPayload(calls);
-  if (!match) return payload;
-  return [...payload, { pictureMatch: { onImageText: match.onImageText, subject: match.subject } }];
+  const extras: unknown[] = [];
+  if (match) extras.push({ pictureMatch: { onImageText: match.onImageText, subject: match.subject } });
+  if (photoFits === false) extras.push({ photoFit: { fits: false } });
+  return extras.length > 0 ? [...payload, ...extras] : payload;
 }
 
 export function pictureMatchFromStored(calls: unknown, caption: string): PictureMatch {
@@ -527,7 +537,7 @@ function callsFor(result: GenerateResult, prompt: string): HistoryCall[] {
 }
 
 type ProducedCaption =
-  | { parts: CaptionParts; pictureMatch: PictureMatch; warning: string; calls: HistoryCall[] }
+  | { parts: CaptionParts; pictureMatch: PictureMatch; photoFits: boolean; warning: string; calls: HistoryCall[] }
   | { error: string };
 type ProducedImage = { file: ImageFile; warning: string; calls: HistoryCall[] } | { error: string };
 
@@ -557,22 +567,33 @@ async function produceCaption(input: {
   let warning = input.warning;
   let parts: CaptionParts | null = null;
   let pictureMatch = normalizePictureMatch("", "", "");
+  let photoFits = true;
   const calls: HistoryCall[] = [];
   const image = input.image ?? null;
+  const askFit = Boolean(image) && input.handleIndex === 0 && asksPhotoFit(input.brief);
+  const rememberFit = (reply: string) => {
+    if (askFit) photoFits = parsePhotoFitsIdea(reply);
+  };
   try {
     const firstRequest = captionRequest({ ...input, image, retry: false });
     const first = await input.call(firstRequest);
     warning = remembered(warning, first);
     calls.push(...callsFor(first, firstRequest.prompt));
     parts = parseCaptionReply(first.reply);
-    if (parts) pictureMatch = parsePictureMatch(first.reply, parts.caption);
+    if (parts) {
+      pictureMatch = parsePictureMatch(first.reply, parts.caption);
+      rememberFit(first.reply);
+    }
     if (!parts) {
       const retryRequest = captionRequest({ ...input, image, retry: true });
       const second = await input.call(retryRequest);
       warning = remembered(warning, second);
       calls.push(...callsFor(second, retryRequest.prompt));
       parts = parseCaptionReply(second.reply);
-      if (parts) pictureMatch = parsePictureMatch(second.reply, parts.caption);
+      if (parts) {
+        pictureMatch = parsePictureMatch(second.reply, parts.caption);
+        rememberFit(second.reply);
+      }
     }
   } catch (error) {
     return { error: modelProblem(error, "caption") };
@@ -591,7 +612,7 @@ async function produceCaption(input: {
     calls.push(...described.calls);
     if (described.warning) warning = warning ? `${warning} ${described.warning}` : described.warning;
   }
-  return { parts, pictureMatch, warning, calls };
+  return { parts, pictureMatch, photoFits, warning, calls };
 }
 
 async function produceImage(input: {
@@ -695,6 +716,7 @@ export async function makePost(input: {
           platform: handle.platform,
           ...produced.parts,
           pictureMatch: handleIndex === 0 ? produced.pictureMatch : null,
+          photoFits: produced.photoFits,
           calls: produced.calls,
         });
       } catch (error) {
@@ -778,6 +800,7 @@ export async function redoCaptionPiece(input: {
       platform: handle.platform,
       ...produced.parts,
       pictureMatch: handleIndex === 0 ? produced.pictureMatch : null,
+      photoFits: produced.photoFits,
       calls: produced.calls,
     });
   } catch (error) {
@@ -923,6 +946,7 @@ export async function redoCaptionAndImage(input: {
       platform: handle.platform,
       ...produced.parts,
       pictureMatch: driving ? produced.pictureMatch : null,
+      photoFits: produced.photoFits,
       calls: produced.calls,
     });
   } catch (error) {

@@ -171,6 +171,8 @@ export type DraftVariantView = {
   captions: DraftCaptionView[];
   // True after a caption redo that is newer than the picture on this version.
   captionAhead: boolean;
+  // Set when the photo clearly does not fit the idea and the person has not chosen yet.
+  photoFit?: { note: string; costHeading: string | null } | null;
 };
 
 export type DraftView = {
