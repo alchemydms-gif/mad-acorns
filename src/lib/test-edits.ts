@@ -15,6 +15,7 @@ import { ModelConfigError, getModel } from "@/lib/ai/models";
 import { DRAFT_IMAGE_BUCKET, DRAFT_URL_SECONDS, isDraftImageUrl } from "@/lib/draft-image";
 import type { LogoCorner } from "@/lib/logo-copy";
 import { withClearCorners } from "@/lib/logo-overlay";
+import { hasAppDrawnText, readTextLayers, withNoLettering } from "@/lib/picture-text";
 import { chosenLaterRow, pictureChoiceFromRow } from "@/lib/chosen-picture";
 import { cornersOf, displayImagePath, parseStoredPlacements } from "@/lib/picture-logos";
 import { formatUsdExact, historyTimeLabel } from "@/lib/history-view";
@@ -110,11 +111,11 @@ export async function loadTestEditPicture(
   supabase: SupabaseClient,
   workspaceId: string,
   sourceId: string,
-): Promise<{ image: GenerateImageInput; logoCorners: LogoCorner[] } | { error: string }> {
+): Promise<{ image: GenerateImageInput; logoCorners: LogoCorner[]; hasAppText: boolean } | { error: string }> {
   const parsed = parseSourceId(sourceId);
   if (!parsed) return { error: PICTURE_CLOSED };
   const table = parsed.kind === "draft" ? "post_drafts" : "post_draft_pictures";
-  const row = await supabase.from(table).select("id, workspace_id, image_path, logo_placements").eq("id", parsed.id).maybeSingle();
+  const row = await supabase.from(table).select("id, workspace_id, image_path, logo_placements, text_layers").eq("id", parsed.id).maybeSingle();
   if (row.error || !row.data) return { error: PICTURE_CLOSED };
   if (asUuid(row.data.workspace_id) !== workspaceId) return { error: PICTURE_CLOSED };
   const path = typeof row.data.image_path === "string" ? row.data.image_path : "";
@@ -124,7 +125,11 @@ export async function loadTestEditPicture(
   const bytes = new Uint8Array(await downloaded.data.arrayBuffer());
   const loaded = imageFromBytes(bytes, "");
   if ("error" in loaded) return loaded;
-  return { ...loaded, logoCorners: cornersOf(parseStoredPlacements(row.data.logo_placements)) };
+  return {
+    ...loaded,
+    logoCorners: cornersOf(parseStoredPlacements(row.data.logo_placements)),
+    hasAppText: hasAppDrawnText(readTextLayers(row.data.text_layers)),
+  };
 }
 
 export function imageFromBytes(bytes: Uint8Array, hinted: string): { image: GenerateImageInput } | { error: string } {
@@ -204,6 +209,7 @@ export async function runTestEdits(input: {
   note: string;
   image: GenerateImageInput;
   logoCorners?: readonly LogoCorner[];
+  hasAppText?: boolean;
   generateImpl?: typeof generate;
   fixture?: boolean;
 }): Promise<{ error: string; tiles: TestEditTile[] }> {
@@ -211,7 +217,7 @@ export async function runTestEdits(input: {
   const problem = noteProblem(input.note);
   if (problem) return { error: problem, tiles: [] };
   if (input.fixture) return { error: "", tiles: fixtureTiles() };
-  const prompt = withClearCorners(editPrompt(input.note), input.logoCorners ?? []);
+  const prompt = withNoLettering(withClearCorners(editPrompt(input.note), input.logoCorners ?? []), input.hasAppText === true);
   const generateImpl = input.generateImpl ?? generate;
   const tiles: TestEditTile[] = [];
   for (const modelId of IMAGE_EDIT_MODELS) {

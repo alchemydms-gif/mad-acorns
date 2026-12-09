@@ -54,6 +54,7 @@ export async function runTestEditsAction(_prev: TestEditState, formData: FormDat
     note,
     image: imageResult.image,
     logoCorners: "logoCorners" in imageResult && Array.isArray(imageResult.logoCorners) ? imageResult.logoCorners : [],
+    hasAppText: "hasAppText" in imageResult && imageResult.hasAppText === true,
     fixture: editsUseFixture(),
   });
 }
