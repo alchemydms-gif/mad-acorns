@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import sharp from "sharp";
@@ -87,6 +88,106 @@ test("Start from my photo writes captions from the photo and skips ideas", async
   );
   expect(source).toContain("PHOTO_SOURCE=user_photo");
 });
+
+test("two Start from my photo posts in a row each send their own picture and note", async ({ page }) => {
+  test.setTimeout(240_000);
+  mkdirSync(artifacts, { recursive: true });
+  const stamp = Date.now();
+  const email = `playwright-photo-two-${stamp}@example.com`;
+  const workspace = `Playwright photo two ${stamp}`;
+  invite(email, ["--workspace", workspace]);
+  const workspaceId = raiseCap(workspace);
+  const firstNote = "Cute little puppy I saw this morning.";
+  const secondNote = "A red canoe beside the dock.";
+  const oldIdea = "Tailgating with my daughter beside the bridge and the boat.";
+
+  await signIn(page, email);
+  await page.getByRole("link", { name: "Handles" }).click();
+  const add = page.getByRole("form", { name: "Add a handle" });
+  await add.getByLabel("Platform").selectOption("Instagram");
+  await add.getByLabel("Handle or page name").fill("fantastic_nature-now");
+  await add.getByRole("button", { name: "Add handle" }).click();
+  await expect(page.getByRole("heading", { level: 2, name: "fantastic_nature-now" })).toBeVisible();
+
+  await page.getByRole("button", { name: "New post", exact: true }).click();
+  const mind = page.getByLabel("What's on your mind");
+  await mind.fill(oldIdea);
+  await mind.blur();
+  await expect(page.getByRole("status").filter({ hasText: "Saved." })).toBeVisible();
+  await setPostFixture(page, "ok");
+
+  const blue = await sharp({
+    create: { width: 1400, height: 900, channels: 3, background: { r: 20, g: 70, b: 180 } },
+  })
+    .png()
+    .toBuffer();
+  const red = await sharp({
+    create: { width: 1200, height: 1500, channels: 3, background: { r: 190, g: 30, b: 40 } },
+  })
+    .png()
+    .toBuffer();
+
+  const first = await photoStart(page, { note: firstNote, fileName: "puppy-desk.png", buffer: blue });
+  await page.getByRole("button", { name: "New post", exact: true }).click();
+  const second = await photoStart(page, { note: secondNote, fileName: "red-canoe.png", buffer: red });
+  expect(first.digest).not.toBe(second.digest);
+
+  const puppy = loggedPrompts(workspaceId, firstNote);
+  const canoe = loggedPrompts(workspaceId, secondNote);
+  expect(puppy).toContain("Look at the attached photo");
+  expect(puppy).toContain("Look at the attached picture");
+  expect(puppy).toContain(`Attached image: ${first.digest}`);
+  expect(puppy).not.toContain(`Attached image: ${second.digest}`);
+  expect(puppy).not.toContain(secondNote);
+  expect(puppy).not.toContain(oldIdea);
+  expect(puppy).not.toContain("bridge");
+  expect(puppy).not.toContain("boat");
+  expect(canoe).toContain("Look at the attached photo");
+  expect(canoe).toContain("Look at the attached picture");
+  expect(canoe).toContain(`Attached image: ${second.digest}`);
+  expect(canoe).not.toContain(`Attached image: ${first.digest}`);
+  expect(canoe).not.toContain(firstNote);
+  expect(canoe).not.toContain(oldIdea);
+  expect(canoe).not.toContain("Tailgating");
+  expect(canoe).not.toContain("bridge");
+  expect(canoe).not.toContain("boat");
+  expect(canoe).toContain("Photo file: red-canoe.png");
+  expect(puppy).toContain("Photo file: puppy-desk.png");
+});
+
+async function photoStart(
+  page: Page,
+  input: { note: string; fileName: string; buffer: Buffer },
+): Promise<{ digest: string }> {
+  await page.getByRole("button", { name: "Start from my photo" }).click();
+  await expect(page.getByRole("region", { name: "Start from my photo" })).toBeVisible();
+  await page.getByLabel("Note (optional)").fill(input.note);
+  await page.getByRole("button", { name: /fantastic_nature-now|@dave\.grows/ }).click();
+  await page.getByLabel("Upload a photo").setInputFiles({
+    name: input.fileName,
+    mimeType: "image/png",
+    buffer: input.buffer,
+  });
+  await expect(page.getByText(`Using ${input.fileName}`)).toBeVisible({ timeout: 60_000 });
+  await page.getByRole("button", { name: "Make the post" }).click();
+  await expect(page.getByRole("heading", { name: "Review the draft" })).toBeVisible();
+  const alt = await page.getByRole("textbox", { name: "Alt text", exact: true }).inputValue();
+  const picture = page.getByRole("img", { name: alt });
+  await expect(picture).toBeVisible();
+  const src = await picture.getAttribute("src");
+  const downloaded = await page.request.get(src ?? "");
+  expect(downloaded.ok()).toBeTruthy();
+  const body = Buffer.from(await downloaded.body());
+  expect(body[0]).toBe(0xff);
+  return { digest: createHash("sha256").update(body.toString("base64")).digest("hex").slice(0, 16) };
+}
+
+function loggedPrompts(workspaceId: string, note: string) {
+  const literal = note.replaceAll("'", "''");
+  return query(
+    `select prompt from public.generations where workspace_id = '${workspaceId}' and prompt like '%${literal}%' order by created_at`,
+  );
+}
 
 function query(sql: string) {
   const args = ["supabase", "db", "query", "--output-format", "json"];

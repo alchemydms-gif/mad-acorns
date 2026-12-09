@@ -26,7 +26,7 @@ import {
   type PostEstimate,
 } from "@/lib/brief-edit";
 import { pictureSourceOf, parseUserPhotoChoice, CHOOSE_PHOTO_MESSAGE, type UserPhotoChoice } from "@/lib/user-photo";
-import { buildPhotoStartBrief, parsePhotoNote, photoStartIdea } from "@/lib/photo-start";
+import { PHOTO_START_SOURCE, buildPhotoStartBrief, parsePhotoNote, photoStartIdea } from "@/lib/photo-start";
 import {
   BriefSchemaError,
   FALLBACK_TONE,
@@ -75,8 +75,8 @@ import { LogoDataError, type LogoCorner } from "@/lib/logo-copy";
 import { rememberHandleLogo, saveExactLogos } from "@/lib/picture-logos";
 import {
   INSPIRATION_BUCKET,
-  ensurePostInput,
   loadPostDraft,
+  beginPhotoStartInput,
   openPostInput,
   parsePhotoBytes,
   parsePhotoContentType,
@@ -814,8 +814,7 @@ export async function savePhotoStartBrief(
   const photo = parseUserPhotoChoice(input.photo, input.workspaceId);
   if (!photo) throw new BriefFlowError(CHOOSE_PHOTO_MESSAGE);
   if (input.handleIds.length === 0) throw new BriefFlowError(PICK_HANDLE_MESSAGE);
-  let open = await openPostInput(supabase, input.workspaceId);
-  if (!open) open = await ensurePostInput(supabase, input.workspaceId, "");
+  const open = await beginPhotoStartInput(supabase, input.workspaceId);
   let handles: Handle[] = [];
   try {
     handles = await listHandles(supabase, input.workspaceId);
@@ -890,6 +889,18 @@ export async function savePhotoStartBrief(
       tones: tones.length > 0 ? tones : [FALLBACK_TONE],
     }),
   );
-  if (!brief || brief.pictureSource !== "user_photo" || !brief.userPhoto) throw new BriefFlowError(SAVE_MESSAGE);
+  if (!brief || !photoStartBriefIsFresh(brief, parsed.note, photo)) throw new BriefFlowError(SAVE_MESSAGE);
   await persistEditedBrief(supabase, { working, previousHook: ideaText.hook, next: brief });
+}
+
+function photoStartBriefIsFresh(brief: CreativeBrief, note: string, photo: UserPhotoChoice): boolean {
+  const idea = photoStartIdea(note);
+  if (brief.idea.source !== PHOTO_START_SOURCE) return false;
+  if (brief.idea.title !== idea.title || brief.idea.hook !== idea.hook) return false;
+  if (brief.pictureSource !== "user_photo" || !brief.userPhoto) return false;
+  if (brief.inspiration.items.length > 0 || brief.inspiration.note !== note) return false;
+  if (brief.mustInclude !== note || brief.keyMessage !== note) return false;
+  if (brief.angle || brief.visualConcept || brief.pictureDirection || brief.imagePrompt) return false;
+  if (brief.userPhoto.shrunkPath !== photo.shrunkPath || brief.userPhoto.originalPath !== photo.originalPath) return false;
+  return true;
 }

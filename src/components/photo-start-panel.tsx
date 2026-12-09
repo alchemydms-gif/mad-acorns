@@ -39,18 +39,16 @@ function chipClass(on: boolean) {
 
 export function PhotoStartPanel({
   workspaceId,
-  postInputId,
   handles,
   photos,
   captionUsd,
 }: {
   workspaceId: string;
-  postInputId: string;
+  postInputId?: string;
   handles: readonly PhotoStartHandle[];
   photos: readonly PhotoStartReference[];
   captionUsd: number | null;
 }) {
-  const [inputId, setInputId] = useState(postInputId);
   const [note, setNote] = useState("");
   const [noteError, setNoteError] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
@@ -67,13 +65,11 @@ export function PhotoStartPanel({
   const ready = Boolean(photo || inspirationId);
 
   async function inputReady(): Promise<string> {
-    if (inputId) return inputId;
     const result = await ensurePhotoStartInputAction(workspaceId);
     if (result.error || !result.postInputId) {
       setError(result.error || "Couldn't save that photo. Try again.");
       return "";
     }
-    setInputId(result.postInputId);
     return result.postInputId;
   }
 
@@ -123,7 +119,6 @@ export function PhotoStartPanel({
       setPreparing(false);
       const result = await storePhotoStartAction(body);
       if (seq !== uploadSeq.current) return;
-      if (result.postInputId) setInputId(result.postInputId);
       if (result.error || !result.photo) {
         setError(result.error || "Couldn't save that photo. Try again.");
         return;

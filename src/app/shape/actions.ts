@@ -1,5 +1,6 @@
 "use server";
 
+import { createHash } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
@@ -26,7 +27,7 @@ import {
 } from "@/lib/post-drafts";
 import type { PictureEditMode } from "@/lib/picture-edit";
 import { ALT_RETRY_FAILED, DRAFT_NOT_FOUND_MESSAGE, REDO_MISSING_MESSAGE } from "@/lib/post-view";
-import { ensurePostInput, openPostInput } from "@/lib/post-inputs";
+import { beginPhotoStartInput, openPostInput } from "@/lib/post-inputs";
 import { createClient } from "@/lib/supabase/server";
 import { CHOOSE_PHOTO_MESSAGE, PHOTO_SAVE_MESSAGE, parseUserPhotoChoice, type UserPhotoChoice } from "@/lib/user-photo";
 import { referenceChoiceForWorkspace, storeUploadedUserPhoto } from "@/lib/user-photo-store";
@@ -181,6 +182,13 @@ async function writeFixtureGeneration(row: {
   if (inserted.error) throw new Error("The stand-in could not write the generation log.");
 }
 
+function loggedPrompt(request: GenerateRequest): string {
+  const image = request.images?.[0]?.base64 ?? "";
+  if (!image) return request.prompt;
+  const digest = createHash("sha256").update(image).digest("hex").slice(0, 16);
+  return `${request.prompt}\nAttached image: ${digest}`;
+}
+
 function postFixtureGenerate(
   mode: PostFixtureMode,
   workspaceId: string,
@@ -208,7 +216,7 @@ function postFixtureGenerate(
           workspace_id: workspaceId,
           user_id: userId,
           model_id: seen.modelId,
-          prompt: request.prompt,
+          prompt: loggedPrompt(request),
           input_tokens: seen.inputTokens,
           output_tokens: seen.outputTokens,
           image_count: seen.imageCount,
@@ -230,7 +238,7 @@ function postFixtureGenerate(
         workspace_id: workspaceId,
         user_id: userId,
         model_id: described.modelId,
-        prompt: request.prompt,
+        prompt: loggedPrompt(request),
         input_tokens: described.inputTokens,
         output_tokens: described.outputTokens,
         image_count: described.imageCount,
@@ -815,7 +823,7 @@ export async function ensurePhotoStartInputAction(workspaceId: string): Promise<
   const access = await memberClient(workspaceId);
   if (!access) return { error: "Unknown workspace.", postInputId: "", photo: null };
   try {
-    const open = (await openPostInput(access.supabase, access.workspaceId)) ?? (await ensurePostInput(access.supabase, access.workspaceId, ""));
+    const open = await beginPhotoStartInput(access.supabase, access.workspaceId);
     return { error: "", postInputId: open.id, photo: null };
   } catch (error) {
     return { error: briefErrorMessage(error, PHOTO_SAVE_MESSAGE), postInputId: "", photo: null };
@@ -831,8 +839,7 @@ export async function storePhotoStartAction(formData: FormData): Promise<PhotoSt
   const fileName = String(formData.get("fileName") ?? "");
   if (!(file instanceof File)) return { error: CHOOSE_PHOTO_MESSAGE, postInputId: "", photo: null };
   try {
-    const open =
-      (await openPostInput(access.supabase, access.workspaceId)) ?? (await ensurePostInput(access.supabase, access.workspaceId, ""));
+    const open = await beginPhotoStartInput(access.supabase, access.workspaceId);
     const stored = await storeUploadedUserPhoto(access.supabase, {
       workspaceId: access.workspaceId,
       postInputId: open.id,

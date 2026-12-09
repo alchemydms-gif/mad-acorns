@@ -5,6 +5,7 @@ import type { GenerateRequest, GenerateResult } from "@/lib/ai/gateway";
 import { parseCreativeBrief } from "@/lib/brief-schema";
 import { makePost, redoCaptionPiece } from "@/lib/make-post";
 import { PHOTO_NOTE_PLACEHOLDER, buildPhotoStartBrief } from "@/lib/photo-start";
+import { compilePhotoStartCaption } from "@/lib/photo-caption";
 import { loadUserPhotoBytes, loadVersionOnePhoto } from "@/lib/user-photo-store";
 import { DRAFT_PHOTO_MISSING, shrunkPathForOriginal } from "@/lib/user-photo";
 
@@ -105,6 +106,33 @@ function storageClient(files: Map<string, Uint8Array>, originals: Map<string, { 
     },
   } as unknown as SupabaseClient;
 }
+
+test("a photo-first caption keeps an earlier idea's words out of the prompt", () => {
+  const brief = briefFor("Cute little puppy I saw this morning.", watchOriginal, watchShrunk, "watch.jpg");
+  const leaked = {
+    ...brief,
+    idea: { ...brief.idea, title: "Tailgating with my daughter", hook: "Tailgating with my daughter" },
+    angle: "There is a very large bridge, a lot of blue water, and a boat.",
+    keyMessage: "Giants tailgate with my daughter",
+    mustInclude: "parking lot",
+    callToAction: "Show up before kickoff.",
+    imagePrompt: "A stone-towered suspension bridge.",
+    visualConcept: "A bridge over the water.",
+  };
+  const prompt = compilePhotoStartCaption(leaked, leaked.handles[0]!);
+  expect(prompt).toContain("Cute little puppy I saw this morning.");
+  expect(prompt).toContain("fantastic_nature-now");
+  expect(prompt).toContain("Short and warm.");
+  expect(prompt).not.toContain("Tailgating");
+  expect(prompt).not.toContain("tailgate");
+  expect(prompt).not.toContain("bridge");
+  expect(prompt).not.toContain("boat");
+  expect(prompt).not.toContain("parking lot");
+  expect(prompt).not.toContain("kickoff");
+  expect(prompt).not.toContain("Idea:");
+  expect(prompt).not.toContain("Angle:");
+  expect(prompt).not.toContain("Key message:");
+});
 
 test("an uploaded photo is read from its own shrunk file, not a client path that names another photo", async () => {
   const files = new Map<string, Uint8Array>([
