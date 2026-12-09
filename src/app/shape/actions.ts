@@ -23,6 +23,7 @@ import {
   retryLogoOverlay,
   rewritePictureAlt,
   saveLogoPlacements,
+  savePhotoAdjustments,
   saveTextLayers,
 } from "@/lib/post-drafts";
 import type { PictureEditMode } from "@/lib/picture-edit";
@@ -566,6 +567,36 @@ export async function writeFromPhotoAction(
   }
   if (!outcome.saved) return outcome.error ? { error: outcome.error } : {};
   refreshDraft(target, opened);
+}
+
+export async function savePhotoAdjustmentsAction(
+  workspaceId: string,
+  draftId: string,
+  pictureId: string,
+  adjustments: unknown,
+): Promise<ShapeActionResult> {
+  const access = await memberClient(workspaceId);
+  if (!access) redirect("/sign-in");
+  const target = typeof draftId === "string" ? draftId : "";
+  if (!DRAFT_ID.test(target)) return { error: REDO_MISSING_MESSAGE };
+  let outcome: { error: string | null; saved: boolean };
+  try {
+    outcome = await savePhotoAdjustments(access.supabase, {
+      workspaceId: access.workspaceId,
+      draftId: target,
+      pictureId: typeof pictureId === "string" ? pictureId : "",
+      adjustments,
+    });
+  } catch (error) {
+    return { error: makeErrorMessage(error) };
+  }
+  if (outcome.saved) {
+    revalidatePath("/draft");
+    revalidatePath(`/draft/${target}`);
+    revalidatePath("/history");
+    redirect(`/draft/${target}`);
+  }
+  return { error: outcome.error ?? REDO_MISSING_MESSAGE };
 }
 
 export async function saveTextAction(

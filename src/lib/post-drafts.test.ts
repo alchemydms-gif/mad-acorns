@@ -380,6 +380,11 @@ test("redo picture keeps every caption, and redo caption keeps the picture and t
   expect(picture.uploads[0]).toMatch(new RegExp(`^${workspaceId}/${draftId}/[0-9a-f-]{36}\\.png$`));
   expect(picture.uploads[0]).not.toContain("picture.png");
   expect(picture.writes[0]?.row.image_path).toBe(picture.uploads[0]);
+  expect(picture.writes[0]?.row.photo_adjustments).toEqual({
+    crop: { x: 0, y: 0, width: 1, height: 1 },
+    rotation: 0,
+    brightness: 0,
+  });
   expect(picture.removed).toEqual([]);
 
   const captions = memoryDraft();
@@ -410,6 +415,7 @@ test("redo picture keeps every caption, and redo caption keeps the picture and t
   expect(captionCalls[0]?.prompt).not.toContain("@dave.grows");
   expect(captions.uploads).toEqual([]);
   expect(captions.removed).toEqual([]);
+  expect(captions.writes.every((write) => !("photo_adjustments" in write.row))).toBe(true);
   expect(captions.writes.map((write) => write.table)).toEqual(["post_draft_caption_takes", "post_drafts"]);
   expect(captions.writes[0]?.row).toMatchObject({
     handle_id: secondHandle,

@@ -2,6 +2,8 @@
 // so a later version of a different size keeps the same spot.
 // This file does not read fonts and does not call a model.
 
+import { identityAdjustments, parsePhotoAdjustments, type PhotoAdjustments } from "@/lib/photo-adjust";
+
 export const TEXT_LAYER_MAX = 5;
 export const TEXT_CHAR_MAX = 80;
 export const TEXT_FONT_MIN = 0.035;
@@ -280,36 +282,44 @@ type VersionDecor<P> = {
   id: string;
   placements: readonly P[];
   text: readonly TextLayer[];
+  adjustments?: PhotoAdjustments;
 };
+
+function copyAdjustments(value: PhotoAdjustments | undefined): PhotoAdjustments {
+  const parsed = parsePhotoAdjustments(value ?? identityAdjustments());
+  return parsed.ok ? parsed.adjustments : identityAdjustments();
+}
 
 // The picture a redo or edit continues from. Fractions are copied as they are.
 // pictureId "original" is the first picture. An empty id uses the chosen version,
-// then the newest picture.
+// then the newest picture. Photo adjustments travel with that same version.
 export function decorationsForVersion<P extends object>(input: {
   pictureId: string;
-  original: { placements: readonly P[]; text: readonly TextLayer[] } | null;
+  original: { placements: readonly P[]; text: readonly TextLayer[]; adjustments?: PhotoAdjustments } | null;
   pictures: readonly (VersionDecor<P> & { createdAt: string })[];
   choice: { kind: "unset" | "original" | "picture"; pictureId: string | null };
-}): { placements: P[]; text: TextLayer[] } {
-  const copy = (decor: { placements: readonly P[]; text: readonly TextLayer[] }) => ({
+}): { placements: P[]; text: TextLayer[]; adjustments: PhotoAdjustments } {
+  const copy = (decor: { placements: readonly P[]; text: readonly TextLayer[]; adjustments?: PhotoAdjustments }) => ({
     placements: decor.placements.map((item) => ({ ...item })),
     text: decor.text.map((item) => ({ ...item })),
+    adjustments: copyAdjustments(decor.adjustments),
   });
+  const empty = { placements: [] as P[], text: [] as TextLayer[], adjustments: identityAdjustments() };
   const ordered = [...input.pictures].sort(
     (left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id),
   );
   const byId = (id: string) => ordered.find((item) => item.id === id) ?? null;
-  if (input.pictureId === "original") return input.original ? copy(input.original) : { placements: [], text: [] };
+  if (input.pictureId === "original") return input.original ? copy(input.original) : empty;
   if (input.pictureId) {
     const match = byId(input.pictureId);
-    return match ? copy(match) : { placements: [], text: [] };
+    return match ? copy(match) : empty;
   }
-  if (input.choice.kind === "original") return input.original ? copy(input.original) : { placements: [], text: [] };
+  if (input.choice.kind === "original") return input.original ? copy(input.original) : empty;
   if (input.choice.kind === "picture" && input.choice.pictureId) {
     const chosen = byId(input.choice.pictureId);
     if (chosen) return copy(chosen);
   }
   const newest = ordered.at(-1);
   if (newest) return copy(newest);
-  return input.original ? copy(input.original) : { placements: [], text: [] };
+  return input.original ? copy(input.original) : empty;
 }
