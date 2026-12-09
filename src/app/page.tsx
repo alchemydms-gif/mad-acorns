@@ -6,7 +6,10 @@ import { redirect } from "next/navigation";
 import { signOut } from "./sign-in/actions";
 import { AppShell } from "@/components/app-shell";
 import { NewPostScreen, type InspirationView } from "@/components/new-post-screen";
-import { loadNewPostScreen, signedUrlForPostPhoto, type PostInspiration } from "@/lib/post-inputs";
+import { loadPostEstimate } from "@/lib/brief-shape";
+import { listHandles } from "@/lib/handles";
+import { loadNewPostScreen, openPostInput, signedUrlForPostPhoto, type PostInspiration } from "@/lib/post-inputs";
+import { listReferencePhotoOptions } from "@/lib/user-photo-store";
 import { createClient } from "@/lib/supabase/server";
 import { parseWorkspaceId, routeAfterSignIn, WORKSPACE_COOKIE } from "@/lib/workspace-choice";
 import { listMyWorkspaces, viewerIsAdmin } from "@/lib/workspaces";
@@ -116,6 +119,10 @@ async function HomeScreen({ loadFailed, writingFailed }: { loadFailed: boolean; 
   let views: InspirationView[] = [];
   let photoError = "";
   let continueDraft = false;
+  let postInputId = "";
+  let photoHandles: { id: string; name: string; platform: string }[] = [];
+  let referencePhotos: { id: string; fileName: string }[] = [];
+  let photoCaptionUsd: number | null = null;
   try {
     const draft = await loadNewPostScreen(supabase, current.id);
     const urls = new Map<string, string>();
@@ -132,6 +139,30 @@ async function HomeScreen({ loadFailed, writingFailed }: { loadFailed: boolean; 
     views = mapped.views;
     photoError = photoError || mapped.photoError;
     continueDraft = draft.continueDraft;
+    try {
+      postInputId = (await openPostInput(supabase, current.id))?.id ?? "";
+    } catch {
+      postInputId = "";
+    }
+    try {
+      photoHandles = (await listHandles(supabase, current.id)).map((handle) => ({
+        id: handle.id,
+        name: handle.name,
+        platform: handle.platform,
+      }));
+    } catch {
+      photoHandles = [];
+    }
+    try {
+      referencePhotos = await listReferencePhotoOptions(supabase, current.id);
+    } catch {
+      referencePhotos = [];
+    }
+    try {
+      photoCaptionUsd = (await loadPostEstimate(supabase, 1, 1))?.photoCaptionUsd ?? null;
+    } catch {
+      photoCaptionUsd = null;
+    }
   } catch {
     return (
       <>
@@ -150,6 +181,10 @@ async function HomeScreen({ loadFailed, writingFailed }: { loadFailed: boolean; 
         items={views}
         photoError={photoError}
         continueDraft={continueDraft}
+        postInputId={postInputId}
+        handles={photoHandles}
+        referencePhotos={referencePhotos}
+        photoCaptionUsd={photoCaptionUsd}
       />
     </>
   );

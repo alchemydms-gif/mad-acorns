@@ -8,7 +8,7 @@ import { GatewayError, SpendCapError } from "@/lib/ai/gateway";
 import { choosePictureVersion } from "@/lib/chosen-picture";
 import { IMAGE_PROMPT_MAX } from "@/lib/brief-schema";
 import type { GenerateRequest, GenerateResult } from "@/lib/ai/gateway";
-import { applyShapeIntent, briefErrorMessage, saveBriefEdit, savePictureChoice } from "@/lib/brief-shape";
+import { BriefFlowError, applyShapeIntent, briefErrorMessage, saveBriefEdit, savePhotoStartBrief, savePictureChoice } from "@/lib/brief-shape";
 import { SAVE_MESSAGE, type ShapeActionResult } from "@/lib/brief-view";
 import {
   editCurrentPicture,
@@ -24,9 +24,9 @@ import {
 } from "@/lib/post-drafts";
 import type { PictureEditMode } from "@/lib/picture-edit";
 import { ALT_RETRY_FAILED, DRAFT_NOT_FOUND_MESSAGE, REDO_MISSING_MESSAGE } from "@/lib/post-view";
-import { openPostInput } from "@/lib/post-inputs";
+import { ensurePostInput, openPostInput } from "@/lib/post-inputs";
 import { createClient } from "@/lib/supabase/server";
-import { CHOOSE_PHOTO_MESSAGE, PHOTO_SAVE_MESSAGE } from "@/lib/user-photo";
+import { CHOOSE_PHOTO_MESSAGE, PHOTO_SAVE_MESSAGE, parseUserPhotoChoice, type UserPhotoChoice } from "@/lib/user-photo";
 import { referenceChoiceForWorkspace, storeUploadedUserPhoto } from "@/lib/user-photo-store";
 import { parseWorkspaceId } from "@/lib/workspace-choice";
 import { listMyWorkspaces } from "@/lib/workspaces";
@@ -741,4 +741,90 @@ export async function uploadUserPhotoAction(formData: FormData): Promise<ShapeAc
   }
   refreshPictureChoice();
   return { notice: "" };
+}
+
+export type PhotoStartStoreResult = { error: string; postInputId: string; photo: UserPhotoChoice | null };
+
+export async function ensurePhotoStartInputAction(workspaceId: string): Promise<PhotoStartStoreResult> {
+  const access = await memberClient(workspaceId);
+  if (!access) return { error: "Unknown workspace.", postInputId: "", photo: null };
+  try {
+    const open = (await openPostInput(access.supabase, access.workspaceId)) ?? (await ensurePostInput(access.supabase, access.workspaceId, ""));
+    return { error: "", postInputId: open.id, photo: null };
+  } catch (error) {
+    return { error: briefErrorMessage(error, PHOTO_SAVE_MESSAGE), postInputId: "", photo: null };
+  }
+}
+
+// Stores the shrunk JPEG for a photo-first start. The brief is written when the post is made.
+export async function storePhotoStartAction(formData: FormData): Promise<PhotoStartStoreResult> {
+  const access = await memberClient(String(formData.get("workspaceId") ?? ""));
+  if (!access) return { error: "Unknown workspace.", postInputId: "", photo: null };
+  const file = formData.get("shrunk");
+  const originalPath = String(formData.get("originalPath") ?? "");
+  const fileName = String(formData.get("fileName") ?? "");
+  if (!(file instanceof File)) return { error: CHOOSE_PHOTO_MESSAGE, postInputId: "", photo: null };
+  try {
+    const open =
+      (await openPostInput(access.supabase, access.workspaceId)) ?? (await ensurePostInput(access.supabase, access.workspaceId, ""));
+    const stored = await storeUploadedUserPhoto(access.supabase, {
+      workspaceId: access.workspaceId,
+      postInputId: open.id,
+      shrunk: new Uint8Array(await file.arrayBuffer()),
+      originalPath,
+      fileName,
+    });
+    if ("error" in stored) return { error: stored.error, postInputId: open.id, photo: null };
+    return { error: "", postInputId: open.id, photo: stored.photo };
+  } catch (error) {
+    return { error: briefErrorMessage(error, PHOTO_SAVE_MESSAGE), postInputId: "", photo: null };
+  }
+}
+
+export async function startFromPhotoAction(formData: FormData): Promise<ShapeActionResult> {
+  const access = await memberClient(String(formData.get("workspaceId") ?? ""));
+  if (!access) return { error: "Unknown workspace." };
+  const note = String(formData.get("note") ?? "");
+  const handleIds = String(formData.get("handleIds") ?? "")
+    .split("\n")
+    .map((id) => id.trim())
+    .filter(Boolean);
+  const inspirationId = String(formData.get("inspirationId") ?? "").trim();
+  let photo: UserPhotoChoice | null = null;
+  if (inspirationId) {
+    const chosen = await referenceChoiceForWorkspace(access.supabase, access.workspaceId, inspirationId);
+    if ("error" in chosen) return { error: chosen.error };
+    photo = chosen.photo;
+  } else {
+    try {
+      photo = parseUserPhotoChoice(JSON.parse(String(formData.get("photo") ?? "")), access.workspaceId);
+    } catch {
+      photo = null;
+    }
+  }
+  if (!photo) return { error: CHOOSE_PHOTO_MESSAGE };
+  try {
+    await savePhotoStartBrief(access.supabase, { workspaceId: access.workspaceId, note, handleIds, photo });
+  } catch (error) {
+    return { error: error instanceof BriefFlowError ? error.message : briefErrorMessage(error, PHOTO_SAVE_MESSAGE) };
+  }
+  const fixture = postFixtureMode((await cookies()).get(POST_FIXTURE_COOKIE)?.value);
+  let outcome: { error: string | null; hasDraft: boolean };
+  try {
+    outcome = await makeCurrentPost(access.supabase, {
+      workspaceId: access.workspaceId,
+      userId: access.userId,
+      generateImpl: postFixtureGenerate(fixture, access.workspaceId, access.userId),
+    });
+  } catch (error) {
+    return { error: makeErrorMessage(error) };
+  }
+  if (outcome.hasDraft) {
+    revalidatePath("/");
+    revalidatePath("/draft");
+    revalidatePath("/shape");
+    revalidatePath("/history");
+    redirect("/draft");
+  }
+  return { error: outcome.error ?? SAVE_MESSAGE };
 }

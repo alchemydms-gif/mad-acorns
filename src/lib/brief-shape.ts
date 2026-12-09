@@ -25,9 +25,11 @@ import {
   type LoggedCall,
   type PostEstimate,
 } from "@/lib/brief-edit";
-import { pictureSourceOf, type UserPhotoChoice } from "@/lib/user-photo";
+import { pictureSourceOf, parseUserPhotoChoice, CHOOSE_PHOTO_MESSAGE, type UserPhotoChoice } from "@/lib/user-photo";
+import { buildPhotoStartBrief, parsePhotoNote, photoStartIdea } from "@/lib/photo-start";
 import {
   BriefSchemaError,
+  FALLBACK_TONE,
   PICTURE_DIRECTION_MAX,
   answersForSave,
   briefHandleFromProfile,
@@ -61,16 +63,19 @@ import {
   LOAD_MESSAGE,
   MIGRATION_MESSAGE,
   MODERATION_MESSAGE,
+  HANDLE_MESSAGE,
   NO_IDEA_MESSAGE,
+  PICK_HANDLE_MESSAGE,
   PROVIDER_MESSAGE,
   SAVE_MESSAGE,
   TOO_BIG_MESSAGE,
 } from "@/lib/brief-view";
-import { HandleDataError, listHandles, type Handle } from "@/lib/handles";
+import { DEFAULT_TONES, HandleDataError, listHandles, type Handle } from "@/lib/handles";
 import { LogoDataError, type LogoCorner } from "@/lib/logo-copy";
 import { rememberHandleLogo, saveExactLogos } from "@/lib/picture-logos";
 import {
   INSPIRATION_BUCKET,
+  ensurePostInput,
   loadPostDraft,
   openPostInput,
   parsePhotoBytes,
@@ -796,4 +801,95 @@ export async function applyShapeIntent(
     return { notice: plan.notice };
   }
   throw new BriefFlowError(SAVE_MESSAGE);
+}
+
+// Writes a saved brief from a photo, a short note, and the chosen handles.
+// Skips the idea pitch and the shaping questions. The photo is the picture.
+export async function savePhotoStartBrief(
+  supabase: SupabaseClient,
+  input: { workspaceId: string; note: string; handleIds: readonly string[]; photo: UserPhotoChoice },
+): Promise<void> {
+  const parsed = parsePhotoNote(input.note);
+  if ("error" in parsed) throw new BriefFlowError(parsed.error);
+  const photo = parseUserPhotoChoice(input.photo, input.workspaceId);
+  if (!photo) throw new BriefFlowError(CHOOSE_PHOTO_MESSAGE);
+  if (input.handleIds.length === 0) throw new BriefFlowError(PICK_HANDLE_MESSAGE);
+  let open = await openPostInput(supabase, input.workspaceId);
+  if (!open) open = await ensurePostInput(supabase, input.workspaceId, "");
+  let handles: Handle[] = [];
+  try {
+    handles = await listHandles(supabase, input.workspaceId);
+  } catch (error) {
+    if (error instanceof HandleDataError) throw new BriefFlowError(error.message);
+    throw new BriefFlowError(SAVE_MESSAGE);
+  }
+  const chosen = input.handleIds.flatMap((id) => {
+    const handle = handles.find((item) => item.id === id);
+    return handle ? [briefHandleFromProfile(handle)] : [];
+  });
+  if (chosen.length !== input.handleIds.length) throw new BriefFlowError(HANDLE_MESSAGE);
+  const tones = DEFAULT_TONES.filter((tone) =>
+    input.handleIds.some((id) => handles.find((handle) => handle.id === id)?.defaultTones.includes(tone)),
+  );
+  const cleared = await supabase
+    .from("post_ideas")
+    .update({ picked: false })
+    .eq("post_input_id", open.id)
+    .eq("workspace_id", input.workspaceId)
+    .eq("picked", true)
+    .select("id");
+  if (cleared.error) throw new BriefFlowError(SAVE_MESSAGE);
+  const ideaText = photoStartIdea(parsed.note);
+  const set = await supabase
+    .from("post_idea_sets")
+    .insert({
+      workspace_id: input.workspaceId,
+      post_input_id: open.id,
+      mode: "inspire",
+      steer: "",
+      notices: "",
+      image_count: 0,
+      link_count: 0,
+    })
+    .select("id")
+    .single();
+  if (set.error || !set.data?.id) throw new BriefFlowError(SAVE_MESSAGE);
+  const inserted = await supabase
+    .from("post_ideas")
+    .insert({
+      workspace_id: input.workspaceId,
+      post_input_id: open.id,
+      set_id: String(set.data.id),
+      position: 1,
+      title: ideaText.title,
+      hook: ideaText.hook,
+      reason: ideaText.why,
+      source: ideaText.source,
+      remix: "",
+      picked: true,
+    })
+    .select("id")
+    .single();
+  if (inserted.error || !inserted.data?.id) throw new BriefFlowError(SAVE_MESSAGE);
+  const ideaId = String(inserted.data.id);
+  const working = await ensureWorking(supabase, input.workspaceId, {
+    id: ideaId,
+    title: ideaText.title,
+    hook: ideaText.hook,
+    why: ideaText.why,
+    source: ideaText.source,
+    remix: "",
+    postInputId: open.id,
+  });
+  const brief = parseCreativeBrief(
+    buildPhotoStartBrief({
+      ideaId,
+      note: parsed.note,
+      handles: chosen,
+      photo,
+      tones: tones.length > 0 ? tones : [FALLBACK_TONE],
+    }),
+  );
+  if (!brief || brief.pictureSource !== "user_photo" || !brief.userPhoto) throw new BriefFlowError(SAVE_MESSAGE);
+  await persistEditedBrief(supabase, { working, previousHook: ideaText.hook, next: brief });
 }
