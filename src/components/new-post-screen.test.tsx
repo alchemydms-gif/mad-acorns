@@ -74,7 +74,7 @@ test("a blank new post offers the last draft, and a filled one does not", () => 
   const withPhoto = renderToStaticMarkup(
     <NewPostScreen workspaceId={workspaceId} note="" items={items} continueDraft />,
   );
-  expect(withPhoto).not.toContain("Continue your last draft");
+  expect(withPhoto).toContain("Continue your last draft");
 
   const nothingParked = renderToStaticMarkup(
     <NewPostScreen workspaceId={workspaceId} note="" items={[]} />,

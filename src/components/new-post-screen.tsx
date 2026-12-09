@@ -135,7 +135,7 @@ export function NewPostScreen({
 
   const busy = savingNote || linkPending || uploading || preparing;
   const shownFileError = fileError || photoError;
-  const showContinue = continueDraft && note.trim() === "" && draft.trim() === "" && items.length === 0;
+  const showContinue = continueDraft && note.trim() === "" && draft.trim() === "";
 
   function onNoteBlur() {
     const problem = noteProblem(draft);

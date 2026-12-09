@@ -439,12 +439,53 @@ async function hasChild(
   return Array.isArray(data) && data.length > 0;
 }
 
+async function hasPhotoOriginal(supabase: SupabaseClient, postInputId: string): Promise<boolean> {
+  const { data, error } = await supabase
+    .from("post_photo_originals")
+    .select("id")
+    .eq("post_input_id", postInputId)
+    .limit(1);
+  if (error) throw new PostInputError("Couldn't load what you're writing. Try again.");
+  return Array.isArray(data) && data.length > 0;
+}
+
 async function captureIsEmpty(supabase: SupabaseClient, id: string, note: string): Promise<boolean> {
   if (note.trim() !== "") return false;
   for (const table of CHILD_TABLES) {
     if (await hasChild(supabase, table, id)) return false;
   }
+  if (await hasPhotoOriginal(supabase, id)) return false;
   return true;
+}
+
+async function hasDraft(supabase: SupabaseClient, postInputId: string): Promise<boolean> {
+  const { data, error } = await supabase.from("post_drafts").select("id").eq("post_input_id", postInputId).limit(1);
+  if (error) throw new PostInputError("Couldn't load what you're writing. Try again.");
+  return Array.isArray(data) && data.length > 0;
+}
+
+async function hasLink(supabase: SupabaseClient, postInputId: string): Promise<boolean> {
+  const { data, error } = await supabase
+    .from("post_inspirations")
+    .select("id")
+    .eq("post_input_id", postInputId)
+    .eq("kind", "link")
+    .limit(1);
+  if (error) throw new PostInputError("Couldn't load what you're writing. Try again.");
+  return Array.isArray(data) && data.length > 0;
+}
+
+/**
+ * Real work is a typed note, a link, an idea, a brief, or a generated draft.
+ * An empty row, or a row that only holds an uploaded photo, is not real work.
+ */
+async function hasRealWork(supabase: SupabaseClient, id: string, note: string): Promise<boolean> {
+  if (note.trim() !== "") return true;
+  if (await hasChild(supabase, "post_idea_sets", id)) return true;
+  if (await hasChild(supabase, "post_briefs", id)) return true;
+  if (await hasDraft(supabase, id)) return true;
+  if (await hasLink(supabase, id)) return true;
+  return false;
 }
 
 async function markStatus(
@@ -479,20 +520,20 @@ export async function latestUnfinishedDraft(
     .eq("status", "draft")
     .order("updated_at", { ascending: false })
     .order("created_at", { ascending: false })
-    .limit(25);
+    .limit(100);
   if (error || !Array.isArray(data)) throw new PostInputError("Couldn't load what you're writing. Try again.");
   for (const row of data) {
     const draft = postInputFromRow(row, "draft");
-    if (!(await captureIsEmpty(supabase, draft.id, draft.note))) return draft;
+    if (await hasRealWork(supabase, draft.id, draft.note)) return draft;
   }
   return null;
 }
 
-/** Park a non-empty open capture. An empty one stays, and no new row is inserted. */
+/** Park an open capture that holds real work. An empty or photo-only one stays open. */
 export async function startBlankPost(supabase: SupabaseClient, workspaceId: string): Promise<void> {
   const open = await openPostInput(supabase, workspaceId);
   if (!open) return;
-  if (await captureIsEmpty(supabase, open.id, open.note)) return;
+  if (!(await hasRealWork(supabase, open.id, open.note))) return;
   const parked = await markStatus(supabase, open.id, open.workspaceId, "open", "draft");
   if (parked) return;
   const still = await openPostInput(supabase, workspaceId);
@@ -501,9 +542,10 @@ export async function startBlankPost(supabase: SupabaseClient, workspaceId: stri
 }
 
 /**
- * Make the newest unfinished draft the open capture.
- * A non-empty open capture is left alone. An empty open shell is removed
- * only after the draft is open again, and only if that shell is still empty.
+ * Make the newest real draft the open capture.
+ * A capture with a note, a link, an idea, a brief, or a generated draft is left alone.
+ * An empty open shell is removed only after the real draft is open again.
+ * A photo-only open shell is set aside so the real draft can open, and its files stay.
  */
 export async function continueLastDraft(supabase: SupabaseClient, workspaceId: string): Promise<void> {
   const draft = await latestUnfinishedDraft(supabase, workspaceId);
@@ -511,12 +553,12 @@ export async function continueLastDraft(supabase: SupabaseClient, workspaceId: s
   const open = await openPostInput(supabase, workspaceId);
   let emptyShellId: string | null = null;
   if (open) {
-    if (!(await captureIsEmpty(supabase, open.id, open.note))) return;
+    if (await hasRealWork(supabase, open.id, open.note)) return;
     const parked = await markStatus(supabase, open.id, open.workspaceId, "open", "draft");
     if (!parked) {
       const still = await openPostInput(supabase, workspaceId);
       if (still) throw new PostInputError("Couldn't open that draft. Try again.");
-    } else {
+    } else if (await captureIsEmpty(supabase, open.id, open.note)) {
       emptyShellId = open.id;
     }
   }
@@ -548,12 +590,7 @@ export async function loadNewPostScreen(
     return { note: "", items: [], continueDraft: draft !== null };
   }
   const items = await listForInput(supabase, open.id);
-  const inputsBlank = open.note.trim() === "" && items.length === 0;
-  const empty =
-    inputsBlank &&
-    !(await hasChild(supabase, "post_idea_sets", open.id)) &&
-    !(await hasChild(supabase, "post_briefs", open.id));
-  if (!empty) return { note: open.note, items, continueDraft: false };
+  if (await hasRealWork(supabase, open.id, open.note)) return { note: open.note, items, continueDraft: false };
   const draft = await latestUnfinishedDraft(supabase, workspaceId);
   return { note: open.note, items, continueDraft: draft !== null };
 }
@@ -568,11 +605,19 @@ export async function ensurePostInput(
 
 /**
  * A photo-first post does not continue the open capture.
- * A capture that already has a note, a photo, an idea, or a brief is parked.
- * The returned row is a new or still-empty open post.
+ * Only real work is parked: a note, a link, an idea, a brief, or a generated draft.
+ * An empty capture, or one that only holds a photo, stays open and is reused.
+ * Stored photo files are left where they are.
  */
 export async function beginPhotoStartInput(supabase: SupabaseClient, workspaceId: string): Promise<PostInput> {
-  await startBlankPost(supabase, workspaceId);
+  const open = await openPostInput(supabase, workspaceId);
+  if (open && (await hasRealWork(supabase, open.id, open.note))) {
+    const parked = await markStatus(supabase, open.id, open.workspaceId, "open", "draft");
+    if (!parked) {
+      const still = await openPostInput(supabase, workspaceId);
+      if (still?.id === open.id) throw new PostInputError("Couldn't start a new post. Try again.");
+    }
+  }
   return ensurePostInput(supabase, workspaceId, "");
 }
 

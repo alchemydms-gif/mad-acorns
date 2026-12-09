@@ -90,7 +90,7 @@ test("Start from my photo writes captions from the photo and skips ideas", async
 });
 
 test("two Start from my photo posts in a row each send their own picture and note", async ({ page }) => {
-  test.setTimeout(240_000);
+  test.setTimeout(300_000);
   mkdirSync(artifacts, { recursive: true });
   const stamp = Date.now();
   const email = `playwright-photo-two-${stamp}@example.com`;
@@ -153,6 +153,30 @@ test("two Start from my photo posts in a row each send their own picture and not
   expect(canoe).not.toContain("boat");
   expect(canoe).toContain("Photo file: red-canoe.png");
   expect(puppy).toContain("Photo file: puppy-desk.png");
+
+  await page.getByRole("button", { name: "New post", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "What's on your mind?" })).toBeVisible();
+  await expect(mind).toHaveValue("");
+  await expect(page.getByText("puppy-desk.png")).toHaveCount(0);
+  await expect(page.getByText("red-canoe.png")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Continue your last draft" })).toBeVisible();
+  await page.getByRole("button", { name: "Continue your last draft" }).click();
+  await expect(page.getByRole("heading", { name: "What's on your mind?" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Continue your last draft" })).toHaveCount(0);
+  const restored = await mind.inputValue();
+  if (restored !== oldIdea) {
+    await page.goto("/shape");
+    await expect(page.getByLabel("Key message")).toHaveValue(secondNote);
+  }
+  const openRow = query(
+    `select 'OPEN note=' || coalesce(i.note, '') || ' briefs=' || (select count(*) from public.post_briefs b where b.post_input_id = i.id) || ' drafts=' || (select count(*) from public.post_drafts d where d.post_input_id = i.id) from public.post_inputs i where i.workspace_id = '${workspaceId}' and i.status = 'open'`,
+  );
+  const realOpen = openRow.includes(oldIdea) || /briefs=[1-9]/.test(openRow);
+  expect(realOpen).toBe(true);
+  const kept = query(
+    `select note from public.post_inputs where workspace_id = '${workspaceId}' and note like '%Tailgating with my daughter%'`,
+  );
+  expect(kept).toContain(oldIdea);
 });
 
 async function photoStart(
