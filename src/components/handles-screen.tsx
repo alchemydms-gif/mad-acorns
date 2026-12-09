@@ -13,6 +13,7 @@ import {
   saveProfileAction,
 } from "@/app/handles/actions";
 import { HandleLogoForm, LogosSection, type LogoPreview } from "@/components/logos-panel";
+import { PhotoThumbnail } from "@/components/photo-thumbnail";
 import { prepareScreenshotUpload } from "@/lib/client-image-shrink";
 import {
   EMPTY_LEARNED_STYLE,
@@ -443,22 +444,15 @@ function HandleDetail({
           {screenshots.length > 0 ? (
             <ul className="flex flex-wrap gap-3">
               {screenshots.map((shot, index) => (
-                <li key={shot.id} className="grid justify-items-start gap-1">
-                  {/* Signed URLs expire. The image optimizer must not rewrite them. */}
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
+                <li key={shot.id}>
+                  <PhotoThumbnail
                     src={shot.url}
+                    name={`Screenshot ${index + 1}`}
                     alt={`Screenshot ${index + 1} for ${handle.name}`}
-                    className="size-[72px] rounded-[10px] border border-line object-cover"
-                  />
-                  <button
-                    type="button"
-                    className={ghost}
+                    removeLabel={`Remove screenshot ${index + 1}`}
                     disabled={uploading || preparing || learning}
-                    onClick={() => onRemoveScreenshot(shot.id)}
-                  >
-                    Remove screenshot {index + 1}
-                  </button>
+                    onRemove={() => onRemoveScreenshot(shot.id)}
+                  />
                 </li>
               ))}
             </ul>

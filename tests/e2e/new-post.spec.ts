@@ -91,15 +91,17 @@ test("fill, validate, and save what's on your mind", async ({ page }) => {
     mimeType: "image/png",
     buffer: png,
   });
-  const shot = page.locator("main img").first();
-  await expect(page.getByText("kitchen-peppers.jpg")).toBeVisible();
+  const shot = page.locator('img[title="kitchen-peppers.jpg"]');
+  await expect(shot).toBeVisible();
+  await expect(shot).toHaveAttribute("alt", "Selected photo");
+  await expect(page.getByText("kitchen-peppers.jpg")).toHaveCount(0);
   await expect(shot).toHaveAttribute("src", /\/object\/sign\/post-inspiration-images\//);
   await expect(shot).not.toHaveAttribute("src", /\/object\/public\//);
   await expect.poll(async () => shot.evaluate((node: HTMLImageElement) => node.naturalWidth)).toBeGreaterThan(0);
 
   await page.reload();
   await expect(mind).toHaveValue(thought);
-  await expect(page.getByText("kitchen-peppers.jpg")).toBeVisible();
+  await expect(page.locator('img[title="kitchen-peppers.jpg"]')).toBeVisible();
   await expect(page.getByText("seriouseats.com/hot-sauce-guide")).toBeVisible();
   await expect(
     page.getByText("This site usually can't be read automatically. Add a screenshot of the post instead."),
@@ -121,10 +123,10 @@ test("fill, validate, and save what's on your mind", async ({ page }) => {
     mimeType: "image/png",
     buffer: large,
   });
-  await expect(page.getByText("iphone.jpg")).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('img[title="iphone.jpg"]')).toBeVisible({ timeout: 60_000 });
   await expect(page.getByText("Please save this photo as a PNG or JPEG and try again.")).toHaveCount(0);
   await expect(page.getByText("Each photo must be 4 MB or smaller.")).toHaveCount(0);
-  const shrunk = page.getByRole("listitem").filter({ hasText: "iphone.jpg" }).locator("img");
+  const shrunk = page.getByRole("listitem").filter({ has: page.locator('img[title="iphone.jpg"]') }).locator("img");
   await expect(shrunk).toBeVisible();
   const src = await shrunk.getAttribute("src");
   expect(src).toMatch(/\.jpg(\?|$)/);
@@ -140,11 +142,11 @@ test("fill, validate, and save what's on your mind", async ({ page }) => {
   expect(meta.format).toBe("jpeg");
   expect(meta.width).toBe(1600);
   expect(meta.height).toBe(1200);
-  await page.getByRole("button", { name: "Remove iphone.jpg" }).click();
-  await expect(page.getByText("iphone.jpg")).toHaveCount(0);
+  await page.getByRole("listitem").filter({ has: page.locator('img[title="iphone.jpg"]') }).getByRole("button", { name: "Remove photo" }).click();
+  await expect(page.locator('img[title="iphone.jpg"]')).toHaveCount(0);
 
-  await page.getByRole("button", { name: "Remove kitchen-peppers.jpg" }).click();
-  await expect(page.getByText("kitchen-peppers.jpg")).toHaveCount(0);
+  await page.getByRole("listitem").filter({ has: page.locator('img[title="kitchen-peppers.jpg"]') }).getByRole("button", { name: "Remove photo" }).click();
+  await expect(page.locator('img[title="kitchen-peppers.jpg"]')).toHaveCount(0);
   await page.getByRole("button", { name: "Remove www.instagram.com/p/abc" }).click();
   await page.getByRole("button", { name: "Remove seriouseats.com/hot-sauce-guide" }).click();
   await expect(page.getByText("seriouseats.com/hot-sauce-guide")).toHaveCount(0);

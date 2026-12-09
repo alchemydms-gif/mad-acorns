@@ -31,7 +31,7 @@ test("saving adjustments redraws the photo and leaves the caption alone", async 
   await page.getByRole("radio", { name: "Use my photo" }).click();
   await setPostFixture(page, "ok");
   await page.getByLabel("Upload a photo").setInputFiles({ name: "garden.jpg", mimeType: "image/jpeg", buffer: photo });
-  await expect(page.getByText("Using garden.jpg")).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('img[alt="Selected photo"][title="garden.jpg"]')).toBeVisible({ timeout: 60_000 });
   await page.getByRole("button", { name: "Make the post" }).click();
   await expect(page.getByRole("heading", { name: "Review the draft" })).toBeVisible();
   await expect(page.getByText("Version 1 of 1 · Your photo")).toBeVisible();

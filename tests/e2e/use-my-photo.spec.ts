@@ -62,7 +62,7 @@ test("Use my photo from a new upload is version 1, with no picture call", async 
     mimeType: "image/png",
     buffer: large,
   });
-  await expect(page.getByText("Using backyard.png")).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('img[alt="Selected photo"][title="backyard.png"]')).toBeVisible({ timeout: 60_000 });
   await expect(page.getByRole("button", { name: "Make the post" })).toBeEnabled();
   await page.getByRole("button", { name: "Make the post" }).click();
   await expect(page.getByRole("heading", { name: "Review the draft" })).toBeVisible();
@@ -183,7 +183,7 @@ test("Use my photo can be an existing reference photo", async ({ page }) => {
     mimeType: "image/png",
     buffer: photo,
   });
-  await expect(page.getByText("garden-reference.jpg")).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('img[title="garden-reference.jpg"]')).toBeVisible({ timeout: 60_000 });
   await page.getByRole("button", { name: "I've got nothing, inspire me" }).click();
   await page.getByRole("button", { name: "Use this" }).first().click();
   await page.getByRole("button", { name: "@dave.grows" }).click();
@@ -191,7 +191,9 @@ test("Use my photo can be an existing reference photo", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Check the brief" })).toBeVisible();
   await page.getByRole("radio", { name: "Use my photo" }).click();
   await page.getByRole("radio", { name: "garden-reference.jpg" }).click();
-  await expect(page.getByText("Using garden-reference.jpg")).toBeVisible();
+  await expect(
+    page.getByRole("group", { name: "Picture" }).locator('img[alt="Selected photo"][title="garden-reference.jpg"]'),
+  ).toBeVisible();
   await page.screenshot({ path: `${artifacts}/use-my-photo-reference-brief.png`, fullPage: true });
 
   await setPostFixture(page, "ok");
@@ -265,7 +267,7 @@ test("a mismatched photo warns, then Write from the photo rewrites the caption",
     mimeType: "image/png",
     buffer: photo,
   });
-  await expect(page.getByText("Using couch.png")).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('img[alt="Selected photo"][title="couch.png"]')).toBeVisible({ timeout: 60_000 });
   await page.getByRole("button", { name: "Make the post" }).click();
   await expect(page.getByRole("heading", { name: "Review the draft" })).toBeVisible();
   const warning = page.getByRole("region", { name: "Your photo doesn't match this idea. Write from the photo instead?" });

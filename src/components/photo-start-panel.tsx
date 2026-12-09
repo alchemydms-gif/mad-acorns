@@ -3,6 +3,7 @@
 import { useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { ensurePhotoStartInputAction, startFromPhotoAction, storePhotoStartAction } from "@/app/shape/actions";
+import { LocalPhotoThumbnail, PhotoThumbnail } from "@/components/photo-thumbnail";
 import { captionOnlyCostSentence, ceilingHeading, estimateCaptionOnlyCost } from "@/lib/brief-edit";
 import { COST_UNAVAILABLE_MESSAGE, PICK_HANDLE_MESSAGE } from "@/lib/brief-view";
 import { preparePhotoUpload } from "@/lib/client-image-shrink";
@@ -24,7 +25,7 @@ import {
 } from "@/lib/user-photo";
 
 export type PhotoStartHandle = { id: string; name: string; platform: string };
-export type PhotoStartReference = { id: string; fileName: string };
+export type PhotoStartReference = { id: string; fileName: string; url?: string };
 
 const control = "w-full rounded-[10px] border border-line bg-bg px-3 py-[11px] text-base text-ink";
 const button =
@@ -53,6 +54,8 @@ export function PhotoStartPanel({
   const [noteError, setNoteError] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   const [fileName, setFileName] = useState("");
+  const [localFile, setLocalFile] = useState<File | null>(null);
+  const [storedUrl, setStoredUrl] = useState("");
   const [photo, setPhoto] = useState<UserPhotoChoice | null>(null);
   const [inspirationId, setInspirationId] = useState("");
   const [error, setError] = useState("");
@@ -63,6 +66,9 @@ export function PhotoStartPanel({
   const priced =
     captionUsd === null ? null : estimateCaptionOnlyCost(captionUsd, 1, Math.max(selected.length, 1));
   const ready = Boolean(photo || inspirationId);
+  const chosenReference = photos.find((item) => item.id === inspirationId);
+  const previewName = fileName || localFile?.name || chosenReference?.fileName || "";
+  const previewUrl = storedUrl || (inspirationId ? chosenReference?.url ?? "" : "");
 
   async function inputReady(): Promise<string> {
     const result = await ensurePhotoStartInputAction(workspaceId);
@@ -81,11 +87,15 @@ export function PhotoStartPanel({
     setInspirationId("");
     setPhoto(null);
     setFileName("");
+    setStoredUrl("");
+    setLocalFile(file);
     if (file.size > ORIGINAL_MAX_BYTES) {
+      setLocalFile(null);
       setError(ORIGINAL_TOO_BIG_MESSAGE);
       return;
     }
     if (!originalExtension(file.name)) {
+      setLocalFile(null);
       setError("Use a PNG, JPEG, or WebP image.");
       return;
     }
@@ -93,11 +103,13 @@ export function PhotoStartPanel({
     const id = await inputReady();
     if (!id) {
       setPreparing(false);
+      setLocalFile(null);
       return;
     }
     const prepared = await preparePhotoUpload(file);
     if ("error" in prepared) {
       setPreparing(false);
+      setLocalFile(null);
       setError(prepared.error);
       return;
     }
@@ -107,6 +119,7 @@ export function PhotoStartPanel({
     const uploaded = path ? await uploadPhotoOriginal(file, path) : "Couldn't save that photo. Try again.";
     if (uploaded) {
       setPreparing(false);
+      setLocalFile(null);
       setError(uploaded);
       return;
     }
@@ -120,6 +133,7 @@ export function PhotoStartPanel({
       const result = await storePhotoStartAction(body);
       if (seq !== uploadSeq.current) return;
       if (result.error || !result.photo) {
+        setLocalFile(null);
         setError(result.error || "Couldn't save that photo. Try again.");
         return;
       }
@@ -127,7 +141,21 @@ export function PhotoStartPanel({
       setPhoto(result.photo);
       setInspirationId("");
       setFileName(file.name);
+      if (result.previewUrl) {
+        setStoredUrl(result.previewUrl);
+        setLocalFile(null);
+      }
     });
+  }
+
+  function clearPhoto() {
+    uploadSeq.current += 1;
+    setError("");
+    setInspirationId("");
+    setPhoto(null);
+    setFileName("");
+    setStoredUrl("");
+    setLocalFile(null);
   }
 
   function chooseReference(id: string, name: string) {
@@ -136,6 +164,8 @@ export function PhotoStartPanel({
     setInspirationId(id);
     setPhoto(null);
     setFileName(name);
+    setStoredUrl("");
+    setLocalFile(null);
   }
 
   function make() {
@@ -191,20 +221,39 @@ export function PhotoStartPanel({
           }}
         />
         {preparing ? <p className="mt-2 text-sm text-muted">Preparing photo…</p> : null}
-        {fileName ? <p className="mt-2 text-sm">Using {fileName}</p> : null}
+        {localFile && !storedUrl && !inspirationId ? (
+          <div className="mt-3">
+            <LocalPhotoThumbnail file={localFile} disabled={busy} onRemove={clearPhoto} />
+          </div>
+        ) : previewUrl ? (
+          <div className="mt-3">
+            <PhotoThumbnail src={previewUrl} name={previewName} disabled={busy} onRemove={clearPhoto} />
+          </div>
+        ) : null}
         {photos.length > 0 ? (
-          <div className="mt-3 flex flex-col gap-2" role="radiogroup" aria-label="Previous photos">
+          <div className="mt-3 flex flex-wrap gap-3" role="radiogroup" aria-label="Previous photos">
             {photos.map((item) => (
-              <label key={item.id} className="flex min-h-11 items-center gap-2 text-sm">
+              <label key={item.id} title={item.fileName} className="relative size-20">
                 <input
                   type="radio"
                   name="photo-start-reference"
                   value={item.id}
+                  aria-label={item.fileName}
                   checked={inspirationId === item.id}
                   disabled={busy}
                   onChange={() => chooseReference(item.id, item.fileName)}
+                  className="peer absolute inset-0 z-10 cursor-pointer opacity-0"
                 />
-                {item.fileName}
+                {item.url ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={item.url}
+                    alt=""
+                    className="size-20 rounded-[10px] border border-line object-cover peer-checked:ring-2 peer-checked:ring-oak"
+                  />
+                ) : (
+                  <span className="sr-only">{item.fileName}</span>
+                )}
               </label>
             ))}
           </div>

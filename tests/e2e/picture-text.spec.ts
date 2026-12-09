@@ -37,7 +37,7 @@ test("add text on a photo, drag it, and keep it off the clean picture", async ({
   await page.getByRole("radio", { name: "Use my photo" }).click();
   await setPostFixture(page, "ok");
   await page.getByLabel("Upload a photo").setInputFiles({ name: "backyard.jpg", mimeType: "image/jpeg", buffer: photo });
-  await expect(page.getByText("Using backyard.jpg")).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('img[alt="Selected photo"][title="backyard.jpg"]')).toBeVisible({ timeout: 60_000 });
   await page.getByRole("button", { name: "Make the post" }).click();
   await expect(page.getByRole("heading", { name: "Review the draft" })).toBeVisible();
   const before = generationCount(workspaceId);

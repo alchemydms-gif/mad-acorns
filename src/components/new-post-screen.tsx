@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useState, useTransition, type ChangeEvent, type FormEvent } from "react";
+import { useActionState, useRef, useState, useTransition, type ChangeEvent, type FormEvent } from "react";
 import { startIdeasAction } from "@/app/ideas/actions";
 import {
   addLinkAction,
@@ -13,6 +13,7 @@ import { preparePhotoUpload } from "@/lib/client-image-shrink";
 import { emptyIdeaAction } from "@/lib/idea-view";
 import { PHOTO_START_LABEL } from "@/lib/photo-start";
 import { PhotoStartPanel, type PhotoStartHandle, type PhotoStartReference } from "@/components/photo-start-panel";
+import { LocalPhotoThumbnail, PhotoThumbnail, PhotoThumbnailRow } from "@/components/photo-thumbnail";
 import {
   emptyPostInputAction,
   linkProblem,
@@ -106,7 +107,9 @@ export function NewPostScreen({
   const [savingNote, startNoteSave] = useTransition();
   const [uploading, startUpload] = useTransition();
   const [preparing, setPreparing] = useState(false);
+  const [pendingPhotos, setPendingPhotos] = useState<File[]>([]);
   const [photoOpen, setPhotoOpen] = useState(false);
+  const skippedPhotos = useRef(new Set<string>());
 
   if (note !== seenNote) {
     setSeenNote(note);
@@ -211,45 +214,65 @@ export function NewPostScreen({
     setFileError("");
     setNoteError("");
     setPreparing(true);
+    setPendingPhotos(files);
     void uploadPhotos(files, parsed);
   }
 
+  function photoKey(file: File) {
+    return `${file.name}:${file.size}:${file.lastModified}`;
+  }
+
+  function dropPending(file: File) {
+    skippedPhotos.current.add(photoKey(file));
+    setPendingPhotos((current) => current.filter((item) => photoKey(item) !== photoKey(file)));
+  }
+
   async function uploadPhotos(files: File[], noteText: string) {
-    const ready: File[] = [];
+    const ready: { original: File; file: File }[] = [];
     try {
       for (const file of files) {
+        if (skippedPhotos.current.has(photoKey(file))) continue;
         let prepared: Awaited<ReturnType<typeof preparePhotoUpload>>;
         try {
           prepared = await preparePhotoUpload(file);
         } catch {
           setFileError(`${file.name}: Couldn't prepare this image. Try a PNG or JPEG.`);
+          setPendingPhotos([]);
           return;
         }
         if ("error" in prepared) {
           setFileError(`${file.name}: ${prepared.error}`);
+          setPendingPhotos([]);
           return;
         }
-        ready.push(prepared.file);
+        if (skippedPhotos.current.has(photoKey(file))) continue;
+        ready.push({ original: file, file: prepared.file });
       }
     } finally {
       setPreparing(false);
     }
-    if (ready.length !== files.length) return;
+    if (ready.length === 0) {
+      setPendingPhotos([]);
+      return;
+    }
     startUpload(async () => {
-      for (let index = 0; index < ready.length; index += 1) {
-        const file = ready[index];
-        const original = files[index];
-        if (!file) continue;
-        const body = new FormData();
-        body.set("workspaceId", workspaceId);
-        body.set("note", noteText);
-        body.set("file", file);
-        const result = await addPhotoAction(body);
-        if (result.error) {
-          if (result.field === "note") setNoteError(result.error);
-          else setFileError(`${original?.name ?? file.name}: ${result.error}`);
-          return;
+      try {
+        for (const item of ready) {
+          if (skippedPhotos.current.has(photoKey(item.original))) continue;
+          const body = new FormData();
+          body.set("workspaceId", workspaceId);
+          body.set("note", noteText);
+          body.set("file", item.file);
+          const result = await addPhotoAction(body);
+          if (result.error) {
+            if (result.field === "note") setNoteError(result.error);
+            else setFileError(`${item.original.name}: ${result.error}`);
+            return;
+          }
         }
+      } finally {
+        setPendingPhotos([]);
+        skippedPhotos.current.clear();
       }
     });
   }
@@ -313,48 +336,57 @@ export function NewPostScreen({
           <h2 className="text-lg font-semibold">
             Inspiration <span className="text-sm font-normal text-muted">(optional)</span>
           </h2>
-          {items.length > 0 ? (
+          {items.some((item) => item.kind === "image") || pendingPhotos.length > 0 ? (
+            <PhotoThumbnailRow label="Selected photos">
+              {items.map((item) =>
+                item.kind === "image" ? (
+                  <li key={item.id}>
+                    <PhotoThumbnail src={item.url} name={item.label} disabled={busy} onRemove={() => onRemove(item.id)} />
+                  </li>
+                ) : null,
+              )}
+              {pendingPhotos.map((file) => (
+                <li key={photoKey(file)}>
+                  <LocalPhotoThumbnail file={file} disabled={busy} onRemove={() => dropPending(file)} />
+                </li>
+              ))}
+            </PhotoThumbnailRow>
+          ) : null}
+          {items.some((item) => item.kind === "link") ? (
             <ul className="mt-3 grid gap-2">
-              {items.map((item) => (
-                <li
-                  key={item.id}
-                  className="grid grid-cols-[44px_minmax(0,1fr)_auto] items-center gap-3 rounded-[10px] border border-line bg-bg px-2 py-1.5"
-                >
-                  {item.kind === "image" ? (
-                    // Signed URLs expire. The image optimizer must not rewrite them.
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img src={item.url} alt="" className="size-11 rounded-lg object-cover" />
-                  ) : (
-                    <span
-                      aria-hidden="true"
-                      className="grid size-11 place-items-center rounded-lg bg-leaf text-oak"
-                    >
+              {items.map((item) =>
+                item.kind === "link" ? (
+                  <li
+                    key={item.id}
+                    className="grid grid-cols-[44px_minmax(0,1fr)_auto] items-center gap-3 rounded-[10px] border border-line bg-bg px-2 py-1.5"
+                  >
+                    <span aria-hidden="true" className="grid size-11 place-items-center rounded-lg bg-leaf text-oak">
                       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
                         <path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1" />
                         <path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1" />
                       </svg>
                     </span>
-                  )}
-                  <span className="min-w-0 text-sm break-words">
-                    {item.label}
-                    {item.kind === "link" && item.unreadable ? (
-                      <>
-                        <br />
-                        <span className="text-[13px] font-semibold text-acorn">{UNREADABLE_LINK_MESSAGE}</span>
-                      </>
-                    ) : null}
-                  </span>
-                  <button
-                    type="button"
-                    className={ghost}
-                    aria-label={`Remove ${item.label}`}
-                    disabled={busy}
-                    onClick={() => onRemove(item.id)}
-                  >
-                    ✕
-                  </button>
-                </li>
-              ))}
+                    <span className="min-w-0 text-sm break-words">
+                      {item.label}
+                      {item.unreadable ? (
+                        <>
+                          <br />
+                          <span className="text-[13px] font-semibold text-acorn">{UNREADABLE_LINK_MESSAGE}</span>
+                        </>
+                      ) : null}
+                    </span>
+                    <button
+                      type="button"
+                      className={ghost}
+                      aria-label={`Remove ${item.label}`}
+                      disabled={busy}
+                      onClick={() => onRemove(item.id)}
+                    >
+                      ✕
+                    </button>
+                  </li>
+                ) : null,
+              )}
             </ul>
           ) : null}
           <div className="mt-3">

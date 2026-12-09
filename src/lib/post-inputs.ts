@@ -722,13 +722,17 @@ export async function addPostPhoto(
 }
 
 export async function signedUrlForPostPhoto(supabase: SupabaseClient, photo: PostImage): Promise<string> {
-  const signed = await supabase.storage
-    .from(INSPIRATION_BUCKET)
-    .createSignedUrl(photo.path, INSPIRATION_URL_SECONDS);
-  const url = signed.data?.signedUrl;
-  if (signed.error || !url || !isPrivateInspirationUrl(url)) {
-    throw new PostInputError("Photo link was not private.");
-  }
+  const url = await signedInspirationUrl(supabase, photo.path);
+  if (!url) throw new PostInputError("Photo link was not private.");
+  return url;
+}
+
+/** A short-lived private link, or "" when the file cannot be shown. Never a public object URL. */
+export async function signedInspirationUrl(supabase: SupabaseClient, path: string): Promise<string> {
+  if (!path) return "";
+  const signed = await supabase.storage.from(INSPIRATION_BUCKET).createSignedUrl(path, INSPIRATION_URL_SECONDS);
+  const url = signed.data?.signedUrl ?? "";
+  if (signed.error || !isPrivateInspirationUrl(url)) return "";
   return url;
 }
 
@@ -743,10 +747,8 @@ export async function removePostInspiration(
   const items = await listForInput(supabase, open.id);
   const item = items.find((entry) => entry.id === itemId);
   if (!item) throw new PostInputError("That item is already gone.");
-  if (item.kind === "image") {
-    const removed = await supabase.storage.from(INSPIRATION_BUCKET).remove([item.path]);
-    if (removed.error) throw new PostInputError("Couldn't remove that photo. Try again.");
-  }
+  // The file stays in private storage. This only takes the photo off the open note,
+  // so a picture another draft already stored can still be opened.
   const deleted = await supabase.from("post_inspirations").delete().eq("id", item.id).select("id");
   if (deleted.error) throw new PostInputError("Couldn't remove that. Try again.");
   if (!Array.isArray(deleted.data) || deleted.data.length === 0) {
