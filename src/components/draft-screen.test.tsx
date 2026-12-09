@@ -76,6 +76,12 @@ test("the draft screen shows each redo with its ceiling before the click", () =>
   expect(html).toContain("This would go over the monthly budget.");
   expect(html).toContain("Finish the post");
   expect(html).toContain("Copy caption");
+  expect(html).toContain("Copy hashtags");
+  expect(html).toContain("Copy alt text");
+  expect(html).toContain("How to post.");
+  expect(html).toContain("Instagram: Share the picture, paste the caption, add alt text under Advanced settings.");
+  expect(html).not.toContain("Post on X");
+  expect(html).not.toContain("Post on Threads");
   expect(html).toContain("Getting the picture ready.");
   expect(html).toContain("aria-live=\"polite\"");
   expect(html).not.toContain("Share @dave.grows");
@@ -204,7 +210,47 @@ test("redo both is shown only on the first handle", () => {
   expect(onSecond).not.toContain("Redo both");
   expect(onSecond).toContain("Redo caption · up to $0.18");
   expect(onSecond).toContain("Copy caption");
+  expect(onSecond).toContain("Post on X");
+  expect(onSecond).toContain("https://x.com/intent/post?text=");
+  expect(onSecond).toContain('target="_blank"');
+  expect(onSecond).toContain('rel="noopener noreferrer"');
+  expect(onSecond).toContain("Attach the picture yourself (use Share or Download first).");
+  expect(onSecond).toContain("X: Tap Post on X, attach the picture, add alt text with +Alt.");
+  expect(onSecond).not.toContain("Post on Threads");
+  expect(onSecond).not.toContain("X allows 280 characters");
   expect(onSecond).toContain("This caption was rewritten, so the picture may no longer match it.");
+});
+
+test("a long X caption is still prefilled and notes the 280 character limit", () => {
+  const html = renderToStaticMarkup(
+    <DraftScreen
+      workspaceId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+      view={{
+        ...view,
+        variants: [
+          {
+            ...view.variants[0],
+            captions: [
+              {
+                ...view.variants[0].captions[0],
+                platform: "X",
+                caption: "a".repeat(281),
+                hashtags: [],
+                altText: "",
+                limit: 280,
+              },
+            ],
+          },
+        ],
+      }}
+    />,
+  );
+  expect(html).toContain("https://x.com/intent/post?text=");
+  expect(html).toContain("X allows 280 characters; trim it there.");
+  expect(html).toContain("Copy caption");
+  expect(html).not.toContain("Copy hashtags");
+  expect(html).not.toContain("Copy alt text");
+  expect(html).not.toContain("Post on Threads");
 });
 
 test("earlier picture versions stay selectable", () => {

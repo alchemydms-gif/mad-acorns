@@ -30,8 +30,15 @@ export const GENERATING_TITLE = "Writing captions and making the image…";
 export const GENERATING_HINT = "Usually 20 to 40 seconds.";
 export const NOTHING_POSTED = "Nothing is posted. Copy the caption and save the picture yourself.";
 export const COPY_CAPTION = "Copy caption";
-export const COPY_DONE = "Caption copied.";
+export const COPY_HASHTAGS = "Copy hashtags";
+export const COPY_ALT_TEXT = "Copy alt text";
+export const COPY_CAPTION_TOAST = "Caption copied";
+export const COPY_HASHTAGS_TOAST = "Hashtags copied";
+export const COPY_ALT_TOAST = "Alt text copied";
 export const COPY_FAILED = "Copy didn't work in this browser. Select the caption and copy it yourself.";
+export const POST_ON_X = "Post on X";
+export const POST_ON_THREADS = "Post on Threads";
+export const HOW_TO_POST_LABEL = "How to post";
 export const SHARE_POST = "Share";
 export const DOWNLOAD_PICTURE = "Download picture";
 export const SHARE_TOAST = "Caption copied, paste it in the app.";
@@ -315,7 +322,8 @@ export function captionBody(caption: string): string {
   return lines.join("\n").trim();
 }
 
-// The string Copy caption puts on the clipboard, and the string the counter measures.
+// The string the counter measures. Share, Post on X, and Post on Threads prefill this.
+// Copy caption is the caption alone; hashtags are copied on their own.
 export function postedCaptionText(platform: string, caption: string, hashtags: readonly string[]): string {
   const body = caption.replace(/\r\n/g, "\n").trim();
   if (!platformPostsHashtags(platform)) return body;

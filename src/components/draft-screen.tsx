@@ -20,9 +20,6 @@ import {
   CAPTION_PICTURE_DRIFT,
   CAPTION_PROMPT_SENT,
   CHANGE_BRIEF,
-  COPY_CAPTION,
-  COPY_DONE,
-  COPY_FAILED,
   EDIT_PICTURE_HINT,
   EDIT_PICTURE_TITLE,
   FINISH_POST,
@@ -106,8 +103,6 @@ export function DraftScreen({
   const [tabIndex, setTabIndex] = useState(initialCaptionIndex);
   const [texts, setTexts] = useState(() => view.variants.map((variant) => variant.captions.map((caption) => captionBody(caption.caption))));
   const [alts, setAlts] = useState(() => view.variants.map((variant) => variant.captions.map((caption) => caption.altText)));
-  const [copied, setCopied] = useState("");
-  const [copyError, setCopyError] = useState("");
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
   const [pictureIndex, setPictureIndex] = useState<number | null>(null);
@@ -175,8 +170,6 @@ export function DraftScreen({
     setPlacing(false);
     setTexting(false);
     setAdjusting(false);
-    setCopied("");
-    setCopyError("");
   }
 
   function choosePicture(index: number) {
@@ -206,8 +199,6 @@ export function DraftScreen({
 
   function chooseTab(index: number) {
     setTabIndex(index);
-    setCopied("");
-    setCopyError("");
   }
 
   function editText(value: string) {
@@ -230,18 +221,6 @@ export function DraftScreen({
       setPendingPiece(null);
       if (result?.error) setError(result.error);
     });
-  }
-
-  async function copy() {
-    const body = postedCaptionText(caption?.platform ?? "", text, caption?.hashtags ?? []);
-    try {
-      await navigator.clipboard.writeText(body);
-      setCopied(COPY_DONE);
-      setCopyError("");
-    } catch {
-      setCopied("");
-      setCopyError(COPY_FAILED);
-    }
   }
 
   function keepIdea() {
@@ -765,16 +744,18 @@ export function DraftScreen({
               {photoDraft ? REDO_BOTH_PHOTO_NOTE : CAPTION_PICTURE_DRIFT}
             </p>
           ) : null}
-          {caption && shownUrl ? (
+          {caption ? (
             <SharePost
+              key={caption.handleId}
               imageUrl={shownUrl}
               handleName={caption.handleName}
               platform={caption.platform}
               caption={text}
               hashtags={caption.hashtags}
+              altText={alt}
             />
           ) : null}
-          <div className={`flex flex-wrap gap-2 ${caption && shownUrl ? "mt-2" : variant?.captionAhead ? "mt-3" : "mt-4"}`}>
+          <div className={`flex flex-wrap gap-2 ${caption ? "mt-2" : variant?.captionAhead ? "mt-3" : "mt-4"}`}>
             {caption && view.captionRedoLabel ? (
               <button type="button" className={button} onClick={() => redo("caption")}>
                 {view.captionRedoLabel}
@@ -785,9 +766,6 @@ export function DraftScreen({
                 {photoDraft ? photoRedoBothLabel(view.captionRedoLabel) : view.redoBothLabel}
               </button>
             ) : null}
-            <button type="button" className={button} onClick={() => void copy()} disabled={!text.trim()}>
-              {COPY_CAPTION}
-            </button>
             <Link href="/shape" className={`${button} border-transparent text-oak`}>
               {CHANGE_BRIEF}
             </Link>
@@ -798,16 +776,6 @@ export function DraftScreen({
             ) : null}
           </div>
           {caption && !view.captionRedoLabel ? <p className="mt-2 text-sm text-muted">{COST_UNAVAILABLE_MESSAGE}</p> : null}
-          {copied ? (
-            <p role="status" className="mt-2 text-sm text-oak">
-              {copied}
-            </p>
-          ) : null}
-          {copyError ? (
-            <p role="alert" className="mt-2 text-sm text-danger">
-              {copyError}
-            </p>
-          ) : null}
           <div className="mt-5 flex flex-wrap items-center gap-3">
             {view.canFinish && !view.draftId ? (
               <button type="button" className={primary} onClick={finish}>

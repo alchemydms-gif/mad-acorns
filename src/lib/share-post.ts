@@ -1,6 +1,5 @@
 // Share one handle's finished picture and the caption that handle would post.
-// Later work can add separate copy buttons, X and Threads links, and a checklist,
-// and can size the JPEG for each platform. This file does neither.
+// Sizing the JPEG for each platform comes later. This file does not do that.
 
 import { isDraftImageUrl } from "@/lib/draft-image";
 import { SHARE_FAILED, postedCaptionText } from "@/lib/post-view";
