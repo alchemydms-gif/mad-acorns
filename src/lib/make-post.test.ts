@@ -20,7 +20,7 @@ import {
   type MadeCaption,
 } from "@/lib/make-post";
 import { POST_CAP_MESSAGE } from "@/lib/brief-view";
-import { CHOOSE_PHOTO_MESSAGE } from "@/lib/user-photo";
+import { CHOOSE_PHOTO_MESSAGE, PHOTO_READ_MESSAGE } from "@/lib/user-photo";
 import {
   CAPTION_BAD_MESSAGE,
   IMAGE_PROVIDER_MESSAGE,
@@ -423,6 +423,8 @@ test("the picture follows the first caption, and the stored brief prompt is left
   const images = sent.filter((request) => request.assetType === "image");
   expect(texts).toHaveLength(2);
   expect(images).toHaveLength(1);
+  expect(texts.every((request) => request.images === undefined)).toBe(true);
+  expect(texts.every((request) => !request.prompt.includes("Look at the attached photo"))).toBe(true);
   expect(texts[0]?.prompt).toContain("onImageText");
   expect(texts[1]?.prompt).not.toContain("onImageText");
   expect(texts.map((request) => request.qualityTier)).toEqual(["best", "best"]);
@@ -1278,12 +1280,15 @@ test("redo reuses the saved photos, and a refusal says so in plain words", async
   expect(modelProblem(new CostCeilingError(PHOTO_OVER_CEILING_MESSAGE), "image", true)).toBe(PHOTO_OVER_CEILING_MESSAGE);
 });
 
-test("a photo post writes the caption and does not reserve or call a picture", async () => {
+test("a photo post sends the shrunk JPEG to the vision model and does not call a picture model", async () => {
   const photoBrief = parseCreativeBrief({ ...brief(), pictureSource: "user_photo" });
   if (!photoBrief) throw new Error("fixture brief");
-  const kinds: string[] = [];
   const jpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0xd9]);
+  const encoded = Buffer.from(jpeg).toString("base64");
+  const sent: GenerateRequest[] = [];
   let pictureCalls = 0;
+  let savedCaption = false;
+  let savedImage = false;
   const made = await makePost({
     brief: photoBrief,
     workspaceId,
@@ -1296,14 +1301,18 @@ test("a photo post writes the caption and does not reserve or call a picture", a
       originalPath: `${workspaceId}/${userId}/original.jpg`,
     },
     generateImpl: async (request) => {
-      kinds.push(request.assetType);
+      sent.push(request);
       if (request.assetType === "image") pictureCalls += 1;
       return reply(captionJson);
     },
     onCaption: async (caption) => {
+      savedCaption = true;
       expect(caption.caption).toContain("gloves");
+      expect(caption.altText).toContain("jar");
+      expect(caption.calls.length).toBeGreaterThan(0);
     },
     onImage: async (image) => {
+      savedImage = true;
       expect(image.source).toBe("user_photo");
       expect(image.bytes).toBe(jpeg);
       expect(image.calls).toEqual([]);
@@ -1311,8 +1320,20 @@ test("a photo post writes the caption and does not reserve or call a picture", a
     },
   });
   expect(made.complete).toBe(true);
-  expect(kinds).toEqual(["text"]);
+  expect(savedCaption).toBe(true);
+  expect(savedImage).toBe(true);
   expect(pictureCalls).toBe(0);
+  const vision = sent.filter((request) => request.qualityTier === "standard");
+  const alt = sent.filter((request) => request.prompt.startsWith("Look at the attached picture."));
+  expect(vision).toHaveLength(1);
+  expect(vision[0]?.assetType).toBe("text");
+  expect(vision[0]?.images).toEqual([{ mediaType: "image/jpeg", base64: encoded }]);
+  expect(vision[0]?.prompt).toContain("Look at the attached photo");
+  expect(vision[0]?.prompt).not.toContain(encoded);
+  expect(alt).toHaveLength(1);
+  expect(alt[0]?.images?.[0]?.base64).toBe(encoded);
+  expect(sent.some((request) => request.assetType === "image")).toBe(false);
+
   const missing = await makePost({
     brief: photoBrief,
     workspaceId,
@@ -1325,4 +1346,127 @@ test("a photo post writes the caption and does not reserve or call a picture", a
   });
   expect(missing.error).toBe(CHOOSE_PHOTO_MESSAGE);
   expect(missing.complete).toBe(false);
+
+  const calls: string[] = [];
+  const unreadable = await makePost({
+    brief: photoBrief,
+    workspaceId,
+    userId,
+    userPhoto: {
+      bytes: Uint8Array.from([1, 2, 3, 4]),
+      contentType: "image/jpeg",
+      extension: "jpg",
+      originalBucket: "post-photo-originals",
+      originalPath: `${workspaceId}/${userId}/original.jpg`,
+    },
+    generateImpl: async () => {
+      calls.push("called");
+      return reply(captionJson);
+    },
+    onCaption: async () => undefined,
+    onImage: async () => undefined,
+  });
+  expect(unreadable.error).toBe(PHOTO_READ_MESSAGE);
+  expect(calls).toEqual([]);
+});
+
+test("a failed photo caption is not saved, and an over-cap caption shows the monthly cap message", async () => {
+  const photoBrief = parseCreativeBrief({ ...brief(), pictureSource: "user_photo" });
+  if (!photoBrief) throw new Error("fixture brief");
+  const jpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0xd9]);
+  const userPhoto = {
+    bytes: jpeg,
+    contentType: "image/jpeg" as const,
+    extension: "jpg" as const,
+    originalBucket: "post-photo-originals" as const,
+    originalPath: `${workspaceId}/${userId}/original.jpg`,
+  };
+  let saved = false;
+  const failed = await makePost({
+    brief: photoBrief,
+    workspaceId,
+    userId,
+    userPhoto,
+    generateImpl: async (request) => {
+      expect(request.images?.[0]?.mediaType).toBe("image/jpeg");
+      throw new GatewayError("The provider returned an error.", 502);
+    },
+    onCaption: async () => {
+      saved = true;
+    },
+    onImage: async () => {
+      saved = true;
+    },
+  });
+  expect(failed.complete).toBe(false);
+  expect(failed.error).toBe("The caption didn't come back. Try again in a moment.");
+  expect(saved).toBe(false);
+
+  const capped = await makePost({
+    brief: photoBrief,
+    workspaceId,
+    userId,
+    userPhoto,
+    generateImpl: async () => {
+      throw new SpendCapError("This call could cost up to $0.05 and $0.00 is left this month.");
+    },
+    onCaption: async () => {
+      saved = true;
+    },
+    onImage: async () => {
+      saved = true;
+    },
+  });
+  expect(capped.error).toBe(POST_CAP_MESSAGE);
+  expect(capped.complete).toBe(false);
+  expect(saved).toBe(false);
+});
+
+test("redo caption and redo both on a photo post look at the photo and keep it", async () => {
+  const photoBrief = parseCreativeBrief({ ...brief(), pictureSource: "user_photo" });
+  if (!photoBrief) throw new Error("fixture brief");
+  const jpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0xd9]);
+  const encoded = Buffer.from(jpeg).toString("base64");
+  const photo = { mediaType: "image/jpeg" as const, base64: encoded };
+  const sent: GenerateRequest[] = [];
+  const caption = await redoCaptionPiece({
+    brief: photoBrief,
+    workspaceId,
+    userId,
+    variant: 1,
+    handleId,
+    photo,
+    generateImpl: async (request) => {
+      sent.push(request);
+      return reply(captionJson);
+    },
+    onCaption: async (made) => {
+      expect(made.caption).toContain("gloves");
+    },
+  });
+  expect(caption.complete).toBe(true);
+  expect(sent.some((request) => request.assetType === "image")).toBe(false);
+  expect(sent.find((request) => request.qualityTier === "standard")?.images).toEqual([photo]);
+
+  const images: string[] = [];
+  const both = await redoCaptionAndImage({
+    brief: photoBrief,
+    workspaceId,
+    userId,
+    variant: 1,
+    handleId,
+    priorMatch: null,
+    photo,
+    generateImpl: async (request) => {
+      if (request.assetType === "image") images.push("image");
+      return reply(captionJson);
+    },
+    onCaption: async () => undefined,
+    onImage: async () => {
+      images.push("saved-image");
+    },
+  });
+  expect(both.captionSaved).toBe(true);
+  expect(both.imageSaved).toBe(false);
+  expect(images).toEqual([]);
 });

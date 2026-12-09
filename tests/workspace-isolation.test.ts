@@ -3,7 +3,7 @@ import { afterAll, beforeAll, expect, test } from "vitest";
 import ws from "ws";
 import { createWorkspaceLogo, deleteWorkspaceLogo, LOGO_BUCKET } from "../src/lib/logos";
 import { PHOTO_NOT_IN_WORKSPACE } from "../src/lib/user-photo";
-import { referenceChoiceForWorkspace } from "../src/lib/user-photo-store";
+import { loadUserPhotoBytes, loadVersionOnePhoto, referenceChoiceForWorkspace } from "../src/lib/user-photo-store";
 
 // supabase-js always builds a realtime client. Keep a fallback for runtimes without a global WebSocket.
 if (typeof globalThis.WebSocket === "undefined") {
@@ -2345,6 +2345,22 @@ test("another workspace cannot read or use a photo original or a reference photo
     expect("photo" in allowed && allowed.photo.shrunkPath).toBe(ownInspiration);
     const hiddenInspiration = await ownerB.client.from("post_inspirations").select("file_name").eq("id", inspirationA);
     expect(hiddenInspiration.data ?? []).toEqual([]);
+    const stolenChoice = await loadUserPhotoBytes(memberA.client, sessions.workspaceA, "user_photo", {
+      kind: "reference",
+      fileName: "theirs.jpg",
+      shrunkPath: foreignInspiration,
+      originalPath: foreignInspiration,
+      originalBucket: "post-inspiration-images",
+      inspirationId: inspirationB,
+    });
+    expect(stolenChoice).toEqual({ error: PHOTO_NOT_IN_WORKSPACE });
+    const stolenVersion = await loadVersionOnePhoto(
+      memberA.client,
+      sessions.workspaceA,
+      "user_photo",
+      `${sessions.workspaceB}/${inputBId}/picture.jpg`,
+    );
+    expect(stolenVersion).toEqual({ error: PHOTO_NOT_IN_WORKSPACE });
   } finally {
     await admin.storage.from(bucket).remove([originalPath, `${sessions.workspaceA}/${inputAId}/big.png`, `${sessions.workspaceA}/${inputAId}/sneak.png`]);
     if (inspirationA) await admin.from("post_inspirations").delete().eq("id", inspirationA);

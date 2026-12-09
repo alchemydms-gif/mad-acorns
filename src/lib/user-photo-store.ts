@@ -2,7 +2,10 @@
 // The caller's Supabase client is used, so row security applies as well as the checks here.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import type { GenerateImageInput } from "@/lib/ai/gateway";
+import { DRAFT_IMAGE_BUCKET } from "@/lib/draft-image";
 import { INSPIRATION_BUCKET, PHOTO_MAX_BYTES, PHOTO_SIZE_MESSAGE, PHOTO_TYPE_MESSAGE, parsePhotoBytes, parsePhotoFileName } from "@/lib/post-inputs";
+import { jpegInput } from "@/lib/photo-caption";
 import {
   ORIGINAL_BUCKET,
   ORIGINAL_MAX_BYTES,
@@ -18,6 +21,7 @@ import {
   referencePhotoProblem,
   shrunkObjectPath,
   sniffOriginal,
+  versionOnePhotoPath,
   type PictureSource,
   type ReferencePhotoRow,
   type UserPhotoChoice,
@@ -222,4 +226,20 @@ export async function loadUserPhotoBytes(
       fileName: choice.fileName,
     },
   };
+}
+
+/** The version-1 JPEG in the draft picture bucket. Never the 25 MB original. */
+export async function loadVersionOnePhoto(
+  supabase: SupabaseClient,
+  workspaceId: string,
+  source: PictureSource,
+  imagePath: string | null,
+): Promise<{ image: GenerateImageInput } | { error: string } | null> {
+  const located = versionOnePhotoPath(workspaceId, source, imagePath);
+  if (!located) return null;
+  if ("error" in located) return located;
+  const bytes = await downloadBytes(supabase, DRAFT_IMAGE_BUCKET, located.path, PHOTO_MAX_BYTES);
+  const image = bytes ? jpegInput(bytes) : null;
+  if (!image) return { error: PHOTO_READ_MESSAGE };
+  return { image };
 }

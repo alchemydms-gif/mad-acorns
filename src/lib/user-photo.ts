@@ -19,6 +19,7 @@ export const PHOTO_BUTTONS_NOTE =
 export const REDO_BOTH_PHOTO_NOTE = "Your photo stays. Redo both rewrites the caption only.";
 export const PHOTO_EDIT_LATER = "This photo stays as the picture. Picture edits that call the AI come later.";
 export const NO_PICTURE_COST_NOTE = "No picture cost. The caption is still charged.";
+export const PHOTO_CAPTION_NOTE = "The caption and alt text are written from your photo. That call counts toward the monthly cap.";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FILE_PART = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
@@ -71,6 +72,20 @@ export function redoBothPiece(source: PictureSource, piece: "image" | "caption" 
 export function photoRedoBothLabel(captionLabel: string | null): string {
   if (!captionLabel) return "Redo both";
   return captionLabel.replace("Redo caption", "Redo both · caption only");
+}
+
+/**
+ * The shrunk JPEG saved as version 1. A path from another workspace is refused.
+ * The untouched original is a different bucket and is not this path.
+ */
+export function versionOnePhotoPath(
+  workspaceId: string,
+  source: PictureSource,
+  imagePath: string | null,
+): { path: string } | { error: string } | null {
+  if (source !== PICTURE_SOURCE_PHOTO) return null;
+  if (!imagePath || !pathInWorkspace(workspaceId, imagePath)) return { error: PHOTO_NOT_IN_WORKSPACE };
+  return { path: imagePath };
 }
 
 export function pathInWorkspace(workspaceId: string, path: string): boolean {

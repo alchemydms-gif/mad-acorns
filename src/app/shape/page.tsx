@@ -139,7 +139,7 @@ async function ShapeGate() {
           logoLibrary={logoLibrary}
           postInputId={screen.postInputId}
           referencePhotos={referencePhotos}
-          captionUsd={estimate?.captionUsd ?? null}
+          photoCaptionUsd={estimate?.photoCaptionUsd ?? null}
         />
       </>
     );
