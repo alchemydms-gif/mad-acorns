@@ -19,7 +19,7 @@ import {
   parseUserPhotoChoice,
   pathInWorkspace,
   referencePhotoProblem,
-  shrunkObjectPath,
+  shrunkPathForOriginal,
   sniffOriginal,
   versionOnePhotoPath,
   type PictureSource,
@@ -142,6 +142,8 @@ export async function storeUploadedUserPhoto(
     return { error: message === PHOTO_SIZE_MESSAGE ? message : PHOTO_READ_MESSAGE };
   }
   if (!isJpeg(shrunk) || shrunk.byteLength > PHOTO_MAX_BYTES) return { error: PHOTO_READ_MESSAGE };
+  const shrunkPath = shrunkPathForOriginal(input.originalPath);
+  if (!shrunkPath) return { error: PHOTO_NOT_IN_WORKSPACE };
   const original = await downloadBytes(supabase, ORIGINAL_BUCKET, input.originalPath, ORIGINAL_MAX_BYTES + 1);
   if (!original) return { error: PHOTO_READ_MESSAGE };
   if (original.byteLength > ORIGINAL_MAX_BYTES) {
@@ -152,8 +154,6 @@ export async function storeUploadedUserPhoto(
     await supabase.storage.from(ORIGINAL_BUCKET).remove([input.originalPath]);
     return { error: PHOTO_READ_MESSAGE };
   }
-  const photoId = crypto.randomUUID();
-  const shrunkPath = shrunkObjectPath(input.workspaceId, input.postInputId, photoId);
   const uploaded = await supabase.storage.from(INSPIRATION_BUCKET).upload(shrunkPath, shrunk, {
     contentType: "image/jpeg",
     upsert: false,
@@ -195,6 +195,7 @@ export async function loadUserPhotoBytes(
   if (!choice || !pathInWorkspace(workspaceId, choice.shrunkPath) || !pathInWorkspace(workspaceId, choice.originalPath)) {
     return { error: PHOTO_NOT_IN_WORKSPACE };
   }
+  let preferredPath = "";
   if (choice.kind === "reference") {
     if (!choice.inspirationId) return { error: PHOTO_NOT_IN_WORKSPACE };
     const checked = await referenceChoiceForWorkspace(supabase, workspaceId, choice.inspirationId);
@@ -209,8 +210,16 @@ export async function loadUserPhotoBytes(
     const owner = typeof row.data?.workspace_id === "string" ? row.data.workspace_id : "";
     const path = typeof row.data?.path === "string" ? row.data.path : "";
     if (row.error || owner !== workspaceId || path !== choice.originalPath) return { error: PHOTO_NOT_IN_WORKSPACE };
+    preferredPath = shrunkPathForOriginal(choice.originalPath) ?? "";
   }
-  const bytes = await downloadBytes(supabase, INSPIRATION_BUCKET, choice.shrunkPath, PHOTO_MAX_BYTES);
+  // An upload's shrunk file is named from the original. A client path that
+  // names some other photo is not used when that file is present.
+  let bytes: Uint8Array | null = null;
+  if (preferredPath && preferredPath !== choice.shrunkPath && pathInWorkspace(workspaceId, preferredPath)) {
+    const preferred = await downloadBytes(supabase, INSPIRATION_BUCKET, preferredPath, PHOTO_MAX_BYTES);
+    if (preferred && isJpeg(preferred)) bytes = preferred;
+  }
+  if (!bytes) bytes = await downloadBytes(supabase, INSPIRATION_BUCKET, choice.shrunkPath, PHOTO_MAX_BYTES);
   if (!bytes || !isJpeg(bytes)) return { error: PHOTO_READ_MESSAGE };
   if (choice.kind === "upload") {
     const original = await downloadBytes(supabase, ORIGINAL_BUCKET, choice.originalPath, ORIGINAL_MAX_BYTES);

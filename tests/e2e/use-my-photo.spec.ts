@@ -78,11 +78,11 @@ test("Use my photo from a new upload is version 1, with no picture call", async 
   );
   await expect(page.getByText("#fromthephoto")).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Alt text", exact: true })).toHaveValue(
-    "Ripe red tomatoes in a backyard garden bed.",
+    "A glass jar of hot sauce on a wooden table, seen up close.",
   );
   await expect(page.getByRole("button", { name: "Redo caption · up to $0.05" })).toBeVisible();
   await expect(page.getByText("$0.02 of $5.00")).toBeVisible();
-  const picture = page.getByRole("img", { name: "Ripe red tomatoes in a backyard garden bed." });
+  const picture = page.getByRole("img", { name: "A glass jar of hot sauce on a wooden table, seen up close." });
   await expect(picture).toBeVisible();
   const src = await picture.getAttribute("src");
   expect(src ?? "").toMatch(/picture(-finished)?\.jpg/);
@@ -105,7 +105,7 @@ test("Use my photo from a new upload is version 1, with no picture call", async 
   await expect(page.getByText("#secondlook")).toBeVisible();
   await expect(page.getByText("Your photo stays. Redo both rewrites the caption only.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Redo both · caption only · up to $0.05" })).toBeVisible();
-  const afterCaption = page.getByRole("img", { name: "Ripe red tomatoes in a backyard garden bed." });
+  const afterCaption = page.getByRole("img", { name: "A glass jar of hot sauce on a wooden table, seen up close." });
   await expect(afterCaption).toBeVisible();
   const captionSrc = (await afterCaption.getAttribute("src")) ?? "";
   expect(captionSrc).toMatch(/picture(-finished)?\.jpg/);
@@ -117,7 +117,7 @@ test("Use my photo from a new upload is version 1, with no picture call", async 
     "A second look at those backyard tomatoes.",
   );
   await expect(page.getByRole("button", { name: /Redo image/ })).toHaveCount(0);
-  const kept = page.getByRole("img", { name: "Ripe red tomatoes in a backyard garden bed." });
+  const kept = page.getByRole("img", { name: "A glass jar of hot sauce on a wooden table, seen up close." });
   await expect(kept).toBeVisible();
   const keptSrc = (await kept.getAttribute("src")) ?? "";
   expect(keptSrc).toMatch(/picture(-finished)?\.jpg/);
@@ -150,7 +150,7 @@ test("Use my photo from a new upload is version 1, with no picture call", async 
   await expect(history.getByRole("heading", { name: "History" })).toBeVisible();
   await history.getByRole("button").filter({ hasText: "Homemade gift" }).first().click();
   await expect(history.getByText("Version 1 of 1 · Your photo").first()).toBeVisible();
-  await expect(history.getByRole("img", { name: "Ripe red tomatoes in a backyard garden bed." }).first()).toBeVisible();
+  await expect(history.getByRole("img", { name: "A glass jar of hot sauce on a wooden table, seen up close." }).first()).toBeVisible();
   await expect(history.getByText("$0.07").first()).toBeVisible();
   await page.screenshot({ path: `${artifacts}/use-my-photo-history.png`, fullPage: true });
 });
@@ -204,7 +204,7 @@ test("Use my photo can be an existing reference photo", async ({ page }) => {
     "The backyard tomatoes are ready to bottle.",
   );
   await expect(page.getByRole("button", { name: "Redo caption · up to $0.05" })).toBeVisible();
-  const picture = page.getByRole("img", { name: "Ripe red tomatoes in a backyard garden bed." });
+  const picture = page.getByRole("img", { name: "A glass jar of hot sauce on a wooden table, seen up close." });
   await expect(picture).toBeVisible();
   const src = await picture.getAttribute("src");
   const downloaded = await page.request.get(src ?? "");
@@ -273,7 +273,7 @@ test("a mismatched photo warns, then Write from the photo rewrites the caption",
   await expect(warning.getByText("Up to $0.05 per version")).toBeVisible();
   const note = page.getByLabel("One-line note");
   await expect(note).toBeVisible();
-  await note.fill("Giants tailgate with my daughter");
+  await note.fill("Cute little puppy I saw this morning.");
   await page.screenshot({ path: `${artifacts}/photo-fit-warning.png`, fullPage: true });
 
   await page.getByRole("button", { name: "Write from the photo" }).click();

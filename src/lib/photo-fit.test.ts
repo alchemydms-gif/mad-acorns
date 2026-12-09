@@ -118,16 +118,30 @@ test("the idea-flow photo prompt asks for a lenient fit, and a photo-first brief
     retry: false,
   });
   expect(second.prompt).not.toContain("photo_fits_idea");
-  const switched = captionBriefForChoice(brief, "photo", "Giants tailgate with my daughter");
-  const fromPhoto = buildPhotoCaptionRequest({
-    brief: switched,
+  const placeholderBrief = captionBriefForChoice(brief, "photo", "Giants tailgate with my daughter");
+  const placeholderPrompt = buildPhotoCaptionRequest({
+    brief: placeholderBrief,
     handleIndex: 0,
     workspaceId,
     userId,
     image: jpeg,
     retry: false,
   });
-  expect(fromPhoto.prompt).toContain("Giants tailgate with my daughter");
+  expect(placeholderPrompt.prompt).toContain("Note: none");
+  expect(placeholderPrompt.prompt).not.toContain("Giants tailgate with my daughter");
+  const switched = captionBriefForChoice(brief, "photo", "Cute little puppy I saw this morning.");
+  const fromPhoto = buildPhotoCaptionRequest({
+    brief: switched,
+    handleIndex: 0,
+    workspaceId,
+    userId,
+    image: jpeg,
+    photoFileName: "watch.jpg",
+    photoPath: `${workspaceId}/33333333-3333-4333-8333-333333333333/picture.jpg`,
+    retry: false,
+  });
+  expect(fromPhoto.prompt).toContain("Cute little puppy I saw this morning.");
+  expect(fromPhoto.prompt).toContain("Photo file: watch.jpg");
   expect(fromPhoto.prompt).toContain("Short and warm.");
   expect(fromPhoto.prompt).not.toContain("photo_fits_idea");
   expect(fromPhoto.prompt).not.toContain("The parking lot is the party.");
@@ -154,7 +168,9 @@ test("the warning is only a clear mismatch that has not been chosen yet", () => 
   const kept = callsWithPhotoFitChoice([{ referencePhotos: [] }], "kept");
   expect(photoFitChoiceFromCalls(kept)).toEqual({ choice: "kept", note: "" });
   expect(kept[0]).toEqual({ referencePhotos: [] });
-  const written = callsWithPhotoFitChoice(kept, "photo", "Giants tailgate with my daughter");
-  expect(photoFitChoiceFromCalls(written)).toEqual({ choice: "photo", note: "Giants tailgate with my daughter" });
+  const ignored = callsWithPhotoFitChoice(kept, "photo", "Giants tailgate with my daughter");
+  expect(photoFitChoiceFromCalls(ignored)).toEqual({ choice: "photo", note: "" });
+  const written = callsWithPhotoFitChoice(kept, "photo", "Cute little puppy I saw this morning.");
+  expect(photoFitChoiceFromCalls(written)).toEqual({ choice: "photo", note: "Cute little puppy I saw this morning." });
   expect(written.some((item) => item && typeof item === "object" && "referencePhotos" in item)).toBe(true);
 });

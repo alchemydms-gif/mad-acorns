@@ -375,14 +375,18 @@ test("Keep my idea dismisses the warning and does not call the model", async () 
 test("Write from the photo rewrites from the photo and the note, then the warning stays gone", async () => {
   install("rewrite");
   const { db, supabase } = draftClient();
-  const written = await writeCaptionFromPhoto(supabase, { workspaceId, userId, draftId, note });
+  const puppy = "Cute little puppy I saw this morning.";
+  const written = await writeCaptionFromPhoto(supabase, { workspaceId, userId, draftId, note: puppy });
   expect(written.saved).toBe(true);
   expect(written.error).toBeNull();
   const requests = vi.mocked(generate).mock.calls.map((call) => call[0]);
   expect(requests).toHaveLength(2);
   const vision = requests.find((request) => request.prompt.includes("Look at the attached photo"));
-  expect(vision?.prompt).toContain(note);
+  expect(vision?.prompt).toContain(puppy);
+  expect(vision?.prompt).toContain(`Note: ${puppy}`);
+  expect(vision?.prompt).not.toContain("Giants tailgate with my daughter");
   expect(vision?.prompt).toContain("Short and warm.");
+  expect(vision?.prompt).toContain(`${workspaceId}/${draftId}/picture.jpg`);
   expect(vision?.prompt).not.toContain("photo_fits_idea");
   expect(vision?.prompt).not.toContain("The parking lot is the party.");
   expect(vision?.prompt).not.toContain("Show up before kickoff.");
@@ -394,7 +398,7 @@ test("Write from the photo rewrites from the photo and the note, then the warnin
     hashtags: ["#giants"],
     alt_text: "A cat asleep on a couch.",
   });
-  expect(photoFitChoiceFromCalls(db.post_drafts[0]?.calls)).toEqual({ choice: "photo", note });
+  expect(photoFitChoiceFromCalls(db.post_drafts[0]?.calls)).toEqual({ choice: "photo", note: puppy });
   expect(noticeFor(false, "photo")).toBeNull();
   vi.mocked(generate).mockClear();
   const again = await writeCaptionFromPhoto(supabase, { workspaceId, userId, draftId, note: "A different note" });

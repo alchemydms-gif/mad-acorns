@@ -1,5 +1,6 @@
 "use server";
 
+import { createHash } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
@@ -27,7 +28,7 @@ import {
 } from "@/lib/post-drafts";
 import type { PictureEditMode } from "@/lib/picture-edit";
 import { ALT_RETRY_FAILED, DRAFT_NOT_FOUND_MESSAGE, REDO_MISSING_MESSAGE } from "@/lib/post-view";
-import { ensurePostInput, openPostInput } from "@/lib/post-inputs";
+import { beginPhotoStartInput, openPostInput } from "@/lib/post-inputs";
 import { createClient } from "@/lib/supabase/server";
 import { CHOOSE_PHOTO_MESSAGE, PHOTO_SAVE_MESSAGE, parseUserPhotoChoice, type UserPhotoChoice } from "@/lib/user-photo";
 import { referenceChoiceForWorkspace, storeUploadedUserPhoto } from "@/lib/user-photo-store";
@@ -182,6 +183,13 @@ async function writeFixtureGeneration(row: {
   if (inserted.error) throw new Error("The stand-in could not write the generation log.");
 }
 
+function loggedPrompt(request: GenerateRequest): string {
+  const image = request.images?.[0]?.base64 ?? "";
+  if (!image) return request.prompt;
+  const digest = createHash("sha256").update(image).digest("hex").slice(0, 16);
+  return `${request.prompt}\nAttached image: ${digest}`;
+}
+
 function postFixtureGenerate(
   mode: PostFixtureMode,
   workspaceId: string,
@@ -209,7 +217,7 @@ function postFixtureGenerate(
           workspace_id: workspaceId,
           user_id: userId,
           model_id: seen.modelId,
-          prompt: request.prompt,
+          prompt: loggedPrompt(request),
           input_tokens: seen.inputTokens,
           output_tokens: seen.outputTokens,
           image_count: seen.imageCount,
@@ -231,7 +239,7 @@ function postFixtureGenerate(
         workspace_id: workspaceId,
         user_id: userId,
         model_id: described.modelId,
-        prompt: request.prompt,
+        prompt: loggedPrompt(request),
         input_tokens: described.inputTokens,
         output_tokens: described.outputTokens,
         image_count: described.imageCount,
@@ -316,6 +324,7 @@ function photoCaptionReply(mode: PostFixtureMode, prompt: string): string {
 function fixtureAlt(prompt: string): string {
   const mark = "Context: ";
   const context = prompt.includes(mark) ? (prompt.split(mark).at(-1) ?? "") : prompt;
+  if (context.includes("puppy")) return "A small puppy on a wooden desk.";
   if (context.includes("backyard") || context.includes("tomato")) return "Ripe red tomatoes in a backyard garden bed.";
   if (context.includes("ribbon")) return "A glass jar of hot sauce with a blue ribbon on a wooden table.";
   if (context.includes("blue")) return "A blue glass jar of hot sauce on a wooden table.";
@@ -845,7 +854,7 @@ export async function ensurePhotoStartInputAction(workspaceId: string): Promise<
   const access = await memberClient(workspaceId);
   if (!access) return { error: "Unknown workspace.", postInputId: "", photo: null };
   try {
-    const open = (await openPostInput(access.supabase, access.workspaceId)) ?? (await ensurePostInput(access.supabase, access.workspaceId, ""));
+    const open = await beginPhotoStartInput(access.supabase, access.workspaceId);
     return { error: "", postInputId: open.id, photo: null };
   } catch (error) {
     return { error: briefErrorMessage(error, PHOTO_SAVE_MESSAGE), postInputId: "", photo: null };
@@ -861,8 +870,7 @@ export async function storePhotoStartAction(formData: FormData): Promise<PhotoSt
   const fileName = String(formData.get("fileName") ?? "");
   if (!(file instanceof File)) return { error: CHOOSE_PHOTO_MESSAGE, postInputId: "", photo: null };
   try {
-    const open =
-      (await openPostInput(access.supabase, access.workspaceId)) ?? (await ensurePostInput(access.supabase, access.workspaceId, ""));
+    const open = await beginPhotoStartInput(access.supabase, access.workspaceId);
     const stored = await storeUploadedUserPhoto(access.supabase, {
       workspaceId: access.workspaceId,
       postInputId: open.id,
@@ -886,17 +894,22 @@ export async function startFromPhotoAction(formData: FormData): Promise<ShapeAct
     .map((id) => id.trim())
     .filter(Boolean);
   const inspirationId = String(formData.get("inspirationId") ?? "").trim();
-  let photo: UserPhotoChoice | null = null;
-  if (inspirationId) {
+  let uploaded: UserPhotoChoice | null = null;
+  const rawPhoto = String(formData.get("photo") ?? "");
+  if (rawPhoto) {
+    try {
+      uploaded = parseUserPhotoChoice(JSON.parse(rawPhoto), access.workspaceId);
+    } catch {
+      uploaded = null;
+    }
+  }
+  // A photo uploaded for this post wins. A previous-photo id is used only when
+  // there is no upload, so a stale picker cannot replace this picture.
+  let photo: UserPhotoChoice | null = uploaded;
+  if (!photo && inspirationId) {
     const chosen = await referenceChoiceForWorkspace(access.supabase, access.workspaceId, inspirationId);
     if ("error" in chosen) return { error: chosen.error };
     photo = chosen.photo;
-  } else {
-    try {
-      photo = parseUserPhotoChoice(JSON.parse(String(formData.get("photo") ?? "")), access.workspaceId);
-    } catch {
-      photo = null;
-    }
   }
   if (!photo) return { error: CHOOSE_PHOTO_MESSAGE };
   try {

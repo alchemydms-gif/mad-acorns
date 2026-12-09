@@ -27,7 +27,9 @@ function clip(value: string, max: number): string {
 export function parsePhotoNote(value: string): { note: string } | { error: string } {
   if (typeof value !== "string") return { error: PHOTO_NOTE_LONG };
   if (/[\r\n]/.test(value)) return { error: PHOTO_NOTE_LONG };
-  const note = value.replace(/\s+/g, " ").trim();
+  const trimmed = value.replace(/\s+/g, " ").trim();
+  // The field's placeholder is an example, not a note. An empty field stays empty.
+  const note = trimmed === PHOTO_NOTE_PLACEHOLDER ? "" : trimmed;
   if (Array.from(note).length > PHOTO_NOTE_MAX) return { error: PHOTO_NOTE_LONG };
   return { note };
 }

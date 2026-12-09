@@ -46,6 +46,8 @@ export function buildAltTextRequest(input: {
   userId: string;
   image: GenerateImageInput;
   hint: string;
+  photoFileName?: string;
+  photoPath?: string;
 }): GenerateRequest {
   const hint = altHintFrom(input.hint);
   const lines = [
@@ -55,6 +57,12 @@ export function buildAltTextRequest(input: {
     "Describe only what is visible. Do not start with Image of or Picture of.",
     "At most 200 characters.",
   ];
+  const name = (input.photoFileName ?? "").replace(/\s+/g, " ").trim();
+  const stored = (input.photoPath ?? "").trim();
+  if (name && stored && !stored.includes("..")) {
+    lines.push(`Photo file: ${name}`);
+    lines.push(`Photo path: ${stored}`);
+  }
   if (hint) lines.push(`Context: ${hint}`);
   return {
     workspaceId: input.workspaceId,
@@ -104,6 +112,8 @@ export async function describePicture(input: {
   image: GenerateImageInput;
   previousAlt: string;
   hint: string;
+  photoFileName?: string;
+  photoPath?: string;
   generateImpl?: GenerateFn;
 }): Promise<PictureAlt> {
   const request = buildAltTextRequest(input);

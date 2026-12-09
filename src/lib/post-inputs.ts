@@ -566,6 +566,16 @@ export async function ensurePostInput(
   return ensureOpen(supabase, workspaceId, parseNote(note));
 }
 
+/**
+ * A photo-first post does not continue the open capture.
+ * A capture that already has a note, a photo, an idea, or a brief is parked.
+ * The returned row is a new or still-empty open post.
+ */
+export async function beginPhotoStartInput(supabase: SupabaseClient, workspaceId: string): Promise<PostInput> {
+  await startBlankPost(supabase, workspaceId);
+  return ensurePostInput(supabase, workspaceId, "");
+}
+
 export async function savePostNote(
   supabase: SupabaseClient,
   workspaceId: string,

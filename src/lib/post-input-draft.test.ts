@@ -4,6 +4,7 @@ import {
   continueLastDraft,
   loadNewPostScreen,
   loadPostDraft,
+  beginPhotoStartInput,
   startBlankPost,
 } from "./post-inputs";
 
@@ -46,6 +47,7 @@ function link(postInputId: string) {
 function memory(tables: Record<string, Row[]>) {
   const inserts: string[] = [];
   let tick = 20;
+  let insertedCount = 0;
   const stamp = () => {
     tick += 1;
     return `2026-12-05T12:00:${String(tick).padStart(2, "0")}.000Z`;
@@ -77,7 +79,13 @@ function memory(tables: Record<string, Row[]>) {
       const execute = () => {
         if (op === "insert" && inserted) {
           inserts.push(table);
-          const row = { id: "99999999-9999-4999-8999-999999999999", ...inserted, updated_at: stamp() };
+          insertedCount += 1;
+          const row = {
+            id: `99999999-9999-4999-8999-${String(insertedCount).padStart(12, "0")}`,
+            created_at: stamp(),
+            ...inserted,
+            updated_at: stamp(),
+          };
           rows.push(row);
           return { data: [{ ...row }], error: null as null };
         }
@@ -195,6 +203,24 @@ test("New post with nothing saved inserts nothing and offers no draft", async ()
   expect(store.inserts).toEqual([]);
   expect(tables.post_inputs ?? []).toHaveLength(0);
   expect((await loadNewPostScreen(supabase, workspaceId)).continueDraft).toBe(false);
+});
+
+test("a photo start parks an open post that already has an idea and opens a blank one", async () => {
+  const tables = {
+    post_inputs: [input(openId, "open", "Tailgating with my daughter", "2026-12-05T12:00:01.000Z")],
+    post_briefs: [{ id: briefId, post_input_id: openId }],
+    post_idea_sets: [{ id: ideaSetId, post_input_id: openId }],
+  };
+  const { supabase } = db(tables);
+  const fresh = await beginPhotoStartInput(supabase, workspaceId);
+  expect(fresh.id).not.toBe(openId);
+  expect(fresh.note).toBe("");
+  expect(fresh.status).toBe("open");
+  expect(notes(tables)).toContain("draft:Tailgating with my daughter");
+  expect(notes(tables)).toContain("open:");
+  const again = await beginPhotoStartInput(supabase, workspaceId);
+  expect(again.id).toBe(fresh.id);
+  expect(tables.post_briefs).toEqual([{ id: briefId, post_input_id: openId }]);
 });
 
 test("a note-free capture with a link, ideas, or a brief is kept", async () => {

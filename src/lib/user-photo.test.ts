@@ -10,6 +10,7 @@ import {
   redoBothPiece,
   referencePhotoProblem,
   reservesPictureCost,
+  shrunkPathForOriginal,
   sniffOriginal,
   versionOnePhotoPath,
 } from "@/lib/user-photo";
@@ -98,4 +99,11 @@ test("an original is recognized by its file bytes", () => {
   heic.set([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63], 0);
   expect(sniffOriginal(heic, "heic")).toBe(true);
   expect(sniffOriginal(Uint8Array.from([1, 2, 3, 4]), "jpg")).toBe(false);
+});
+
+test("the shrunk file is named from the original, not from a client path", () => {
+  const original = `${workspaceA}/${inputId}/${photoId}.png`;
+  expect(shrunkPathForOriginal(original)).toBe(`${workspaceA}/${inputId}/${photoId}.jpg`);
+  expect(shrunkPathForOriginal(`${workspaceB}/${inputId}/not-a-uuid.jpg`)).toBeNull();
+  expect(shrunkPathForOriginal(`${workspaceB}/../${photoId}.jpg`)).toBeNull();
 });

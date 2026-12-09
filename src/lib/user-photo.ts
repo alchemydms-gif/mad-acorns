@@ -20,6 +20,7 @@ export const REDO_BOTH_PHOTO_NOTE = "Your photo stays. Redo both rewrites the ca
 export const PHOTO_EDIT_LATER = "This photo stays as the picture. Picture edits that call the AI come later.";
 export const NO_PICTURE_COST_NOTE = "No picture cost. The caption is still charged.";
 export const PHOTO_CAPTION_NOTE = "The caption and alt text are written from your photo. That call counts toward the monthly cap.";
+export const DRAFT_PHOTO_MISSING = "This draft has no photo, so the caption was not written.";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FILE_PART = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
@@ -121,6 +122,24 @@ export function originalObjectPath(workspaceId: string, postInputId: string, pho
 
 export function shrunkObjectPath(workspaceId: string, postInputId: string, photoId: string): string {
   return `${workspaceId}/${postInputId}/${photoId}.jpg`;
+}
+
+/**
+ * The shrunk JPEG that belongs to an uploaded original.
+ * The id is taken from the original's own file name, so a client cannot point
+ * this post at a different file by sending another path.
+ */
+export function shrunkPathForOriginal(originalPath: string): string | null {
+  const parts = originalPath.split("/");
+  const workspaceId = parts[0] ?? "";
+  const postInputId = parts[1] ?? "";
+  const file = parts[2] ?? "";
+  if (!pathInWorkspace(workspaceId, originalPath)) return null;
+  const dot = file.lastIndexOf(".");
+  if (dot <= 0) return null;
+  const photoId = file.slice(0, dot);
+  if (!UUID.test(photoId)) return null;
+  return shrunkObjectPath(workspaceId, postInputId, photoId);
 }
 
 function oneLine(value: unknown, max: number): string {

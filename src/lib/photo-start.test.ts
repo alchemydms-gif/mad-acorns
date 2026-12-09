@@ -3,14 +3,14 @@ import type { GenerateRequest, GenerateResult } from "@/lib/ai/gateway";
 import { parseCreativeBrief } from "@/lib/brief-schema";
 import { makePost } from "@/lib/make-post";
 import { buildPhotoCaptionRequest, jpegInput } from "@/lib/photo-caption";
-import { PHOTO_NOTE_LONG, PHOTO_NOTE_MAX, buildPhotoStartBrief, parsePhotoNote } from "@/lib/photo-start";
+import { PHOTO_NOTE_LONG, PHOTO_NOTE_MAX, PHOTO_NOTE_PLACEHOLDER, buildPhotoStartBrief, parsePhotoNote } from "@/lib/photo-start";
 
 const workspaceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const userId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const ideaId = "11111111-1111-4111-8111-111111111111";
 const handleId = "22222222-2222-4222-8222-222222222222";
 const postInputId = "33333333-3333-4333-8333-333333333333";
-const note = "Giants tailgate with my daughter";
+const note = "Cute little puppy I saw this morning.";
 
 const photo = {
   kind: "upload" as const,
@@ -44,6 +44,9 @@ function brief() {
 
 test("the note is one line, optional, and capped", () => {
   expect(parsePhotoNote("")).toEqual({ note: "" });
+  expect(parsePhotoNote("   ")).toEqual({ note: "" });
+  expect(parsePhotoNote(PHOTO_NOTE_PLACEHOLDER)).toEqual({ note: "" });
+  expect(parsePhotoNote(`  ${PHOTO_NOTE_PLACEHOLDER}  `)).toEqual({ note: "" });
   expect(parsePhotoNote(`  ${note}  `)).toEqual({ note });
   expect(parsePhotoNote("two\nlines")).toEqual({ error: PHOTO_NOTE_LONG });
   expect(parsePhotoNote("a".repeat(PHOTO_NOTE_MAX + 1))).toEqual({ error: PHOTO_NOTE_LONG });
@@ -71,7 +74,9 @@ test("a photo start brief skips a picture and keeps the note for the caption", (
   });
   expect(request.assetType).toBe("text");
   expect(request.qualityTier).toBe("standard");
+  expect(request.prompt).toContain(`Note: ${note}`);
   expect(request.prompt).toContain(note);
+  expect(request.prompt).not.toContain(PHOTO_NOTE_PLACEHOLDER);
   expect(request.prompt).toContain("Short and warm.");
   expect(request.prompt).toContain("Look at the attached photo");
   expect(request.prompt).not.toContain("photo_fits_idea");
