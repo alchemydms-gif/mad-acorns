@@ -422,6 +422,39 @@ test("the caption counter counts what gets posted, not the brief, alt text, or p
   expect(regular).not.toContain(`${Array.from(plain).length.toLocaleString()} / 2,200 characters`);
 });
 
+test("an uploaded photo offers adjustments and an AI picture does not", () => {
+  const photo = renderToStaticMarkup(
+    <DraftScreen
+      workspaceId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+      view={{
+        ...view,
+        imageRedoLabel: null,
+        notesEditLabel: null,
+        preciseEditLabel: null,
+        variants: [
+          {
+            ...view.variants[0],
+            pictures: [
+              {
+                ...view.variants[0].pictures[0],
+                source: "user_photo",
+                adjustBaseUrl: "https://files.example/storage/v1/object/sign/post-inspiration-images/a/b/photo.jpg?token=short",
+                adjustments: { crop: { x: 0.1, y: 0, width: 0.8, height: 1 }, rotation: 0, brightness: 10 },
+              },
+            ],
+          },
+        ],
+      }}
+    />,
+  );
+  expect(photo).toContain("Edit adjustments");
+  expect(photo).toContain("Your photo");
+  expect(photo).not.toContain("picture-note");
+  const plain = renderToStaticMarkup(<DraftScreen workspaceId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" view={view} />);
+  expect(plain).not.toContain("Adjust photo");
+  expect(plain).not.toContain("Edit adjustments");
+});
+
 test("a photo that does not fit the idea shows the warning and both choices", () => {
   const html = renderToStaticMarkup(
     <DraftScreen

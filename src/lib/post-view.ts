@@ -2,6 +2,7 @@
 
 import { POST_CAP_MESSAGE } from "@/lib/brief-view";
 import type { LogoCorner } from "@/lib/logo-copy";
+import type { PhotoAdjustments } from "@/lib/photo-adjust";
 import type { TextLayer } from "@/lib/picture-text";
 import { captionNorm } from "@/lib/platform-norms";
 import { formatUsd } from "@/lib/workspace-choice";
@@ -138,6 +139,9 @@ export type PictureVersionView = {
   // is the one under the logos. The finished picture is imageUrl.
   logos?: PlacedLogoView[];
   textLayers?: TextLayer[];
+  adjustments?: PhotoAdjustments;
+  // Signed link to the untouched shrunk photo, used only for the live preview.
+  adjustBaseUrl?: string | null;
   cleanImageUrl?: string | null;
   // ai is the default, including pictures made before this field existed.
   source?: "ai" | "user_photo";

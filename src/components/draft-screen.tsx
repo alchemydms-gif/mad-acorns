@@ -3,11 +3,13 @@
 import { useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { addLogoAgainAction, choosePictureAction, editPictureAction, keepPhotoIdeaAction, makePostAction, placeLogosAction, redoPostAction, rewriteAltAction, saveTextAction, writeFromPhotoAction } from "@/app/shape/actions";
+import { addLogoAgainAction, choosePictureAction, editPictureAction, keepPhotoIdeaAction, makePostAction, placeLogosAction, redoPostAction, rewriteAltAction, savePhotoAdjustmentsAction, saveTextAction, writeFromPhotoAction } from "@/app/shape/actions";
 import { LogoPlacer } from "@/components/logo-placer";
+import { PhotoAdjuster } from "@/components/photo-adjuster";
 import { TextPlacer } from "@/components/text-placer";
 import { ADD_LOGO_AGAIN, LOGO_OVERLAY_FAILED, MOVE_LOGO, MOVE_LOGOS } from "@/lib/logo-copy";
 import { ADD_TEXT, EDIT_TEXT, hasAppDrawnText, type TextLayer } from "@/lib/picture-text";
+import { ADJUSTING_HINT, ADJUSTING_TITLE, ADJUST_PHOTO, EDIT_ADJUSTMENTS, hasPhotoAdjustments, identityAdjustments, type PhotoAdjustments } from "@/lib/photo-adjust";
 import type { PlacementEdit } from "@/lib/logo-placement";
 import { COST_UNAVAILABLE_MESSAGE } from "@/lib/brief-view";
 import {
@@ -87,11 +89,13 @@ export function DraftScreen({
   workspaceId,
   view,
   openPlacement = false,
+  openAdjust = false,
   initialCaptionIndex = 0,
 }: {
   workspaceId: string;
   view: DraftView;
   openPlacement?: boolean;
+  openAdjust?: boolean;
   initialCaptionIndex?: number;
 }) {
   const router = useRouter();
@@ -106,12 +110,14 @@ export function DraftScreen({
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
   const [pictureIndex, setPictureIndex] = useState<number | null>(null);
-  const [pendingPiece, setPendingPiece] = useState<"image" | "caption" | "both" | "finish" | "notes" | "precise" | "alt" | "logo" | "text" | "fit" | "keep" | null>(null);
+  const [pendingPiece, setPendingPiece] = useState<"image" | "caption" | "both" | "finish" | "notes" | "precise" | "alt" | "logo" | "text" | "fit" | "keep" | "adjust" | null>(null);
   const [fitNotes, setFitNotes] = useState<Record<string, string>>({});
   const [placing, setPlacing] = useState(openPlacement);
   const [texting, setTexting] = useState(false);
+  const [adjusting, setAdjusting] = useState(openAdjust);
   const [savingPlacement, setSavingPlacement] = useState(false);
   const [savingText, setSavingText] = useState(false);
+  const [savingAdjust, setSavingAdjust] = useState(false);
   const [typedAlt, setTypedAlt] = useState<{ key: string; value: string } | null>(null);
   const variant = view.variants[Math.min(variantIndex, view.variants.length - 1)] ?? view.variants[0];
   const captionIndex = variant ? Math.min(tabIndex, Math.max(variant.captions.length - 1, 0)) : 0;
@@ -165,6 +171,7 @@ export function DraftScreen({
     setPictureIndex(null);
     setPlacing(false);
     setTexting(false);
+    setAdjusting(false);
     setCopied("");
     setCopyError("");
   }
@@ -173,6 +180,7 @@ export function DraftScreen({
     setPictureIndex(index);
     setPlacing(false);
     setTexting(false);
+    setAdjusting(false);
   }
 
   function saveThisVersion(index: number) {
@@ -181,6 +189,7 @@ export function DraftScreen({
     setPictureIndex(index);
     setPlacing(false);
     setTexting(false);
+    setAdjusting(false);
     setError("");
     startChoose(async () => {
       const result = await choosePictureAction(workspaceId, variant.draftId, id);
@@ -268,6 +277,20 @@ export function DraftScreen({
     });
   }
 
+  function saveAdjustments(adjustments: PhotoAdjustments) {
+    if (!variant || !selected) return;
+    setError("");
+    setSavingAdjust(true);
+    setPendingPiece("adjust");
+    start(async () => {
+      const result = await savePhotoAdjustmentsAction(workspaceId, variant.draftId, selected.id, adjustments);
+      setSavingAdjust(false);
+      setPendingPiece(null);
+      if (result?.error) setError(result.error);
+      else setAdjusting(false);
+    });
+  }
+
   function saveText(layers: TextLayer[]) {
     if (!variant || !selected) return;
     setError("");
@@ -339,6 +362,8 @@ export function DraftScreen({
           ? KEEPING_IDEA
         : pendingPiece === "logo"
         ? "Adding the logo"
+        : pendingPiece === "adjust"
+          ? ADJUSTING_TITLE
         : pendingPiece === "text"
           ? "Adding the text"
         : pendingPiece === "alt"
@@ -357,8 +382,8 @@ export function DraftScreen({
         ? WRITING_FROM_PHOTO_HINT
         : pendingPiece === "keep"
           ? KEEPING_IDEA_HINT
-        : pendingPiece === "logo" || pendingPiece === "text"
-        ? "This does not use a model."
+        : pendingPiece === "logo" || pendingPiece === "text" || pendingPiece === "adjust"
+        ? ADJUSTING_HINT
         : pendingPiece === "alt"
         ? "The picture stays as it is."
         : pendingPiece === "notes" || pendingPiece === "precise"
@@ -464,7 +489,15 @@ export function DraftScreen({
       ) : null}
       <div className="mt-4 grid items-start gap-6 min-[861px]:grid-cols-2">
         <div>
-          {placing && selected?.logos && selected.logos.length > 0 && selected.cleanImageUrl ? (
+          {adjusting && photoPicture && selected?.adjustBaseUrl ? (
+            <PhotoAdjuster
+              baseUrl={selected.adjustBaseUrl}
+              initial={selected.adjustments ?? identityAdjustments()}
+              saving={savingAdjust}
+              onSave={saveAdjustments}
+              onCancel={() => setAdjusting(false)}
+            />
+          ) : placing && selected?.logos && selected.logos.length > 0 && selected.cleanImageUrl ? (
             <LogoPlacer
               pictureUrl={selected.cleanImageUrl}
               logos={selected.logos}
@@ -495,13 +528,28 @@ export function DraftScreen({
               {variant?.hasImage ? view.pictureNote || "The picture is saved. Reload to see it." : "The picture is not ready yet."}
             </div>
           )}
-          {!placing && !texting && selected?.cleanImageUrl ? (
+          {selected && !placing && !texting && !adjusting && (selected.cleanImageUrl || (photoPicture && selected.adjustBaseUrl)) ? (
             <div className="mt-2 flex flex-wrap gap-2">
-              <button type="button" className={button} onClick={() => { setTexting(true); setPlacing(false); }}>
-                {hasAppDrawnText(selected.textLayers) ? EDIT_TEXT : ADD_TEXT}
-              </button>
+              {photoPicture && selected.adjustBaseUrl ? (
+                <button
+                  type="button"
+                  className={button}
+                  onClick={() => {
+                    setAdjusting(true);
+                    setTexting(false);
+                    setPlacing(false);
+                  }}
+                >
+                  {hasPhotoAdjustments(selected.adjustments ?? identityAdjustments()) ? EDIT_ADJUSTMENTS : ADJUST_PHOTO}
+                </button>
+              ) : null}
+              {selected.cleanImageUrl ? (
+                <button type="button" className={button} onClick={() => { setTexting(true); setPlacing(false); setAdjusting(false); }}>
+                  {hasAppDrawnText(selected.textLayers) ? EDIT_TEXT : ADD_TEXT}
+                </button>
+              ) : null}
               {selected.logos && selected.logos.length > 0 ? (
-                <button type="button" className={button} onClick={() => { setPlacing(true); setTexting(false); }}>
+                <button type="button" className={button} onClick={() => { setPlacing(true); setTexting(false); setAdjusting(false); }}>
                   {selected.logos.length > 1 ? MOVE_LOGOS : MOVE_LOGO}
                 </button>
               ) : null}
