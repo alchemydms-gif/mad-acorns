@@ -422,15 +422,12 @@ test("the caption counter counts what gets posted, not the brief, alt text, or p
   expect(regular).not.toContain(`${Array.from(plain).length.toLocaleString()} / 2,200 characters`);
 });
 
-test("an uploaded photo offers adjustments and an AI picture does not", () => {
+test("an uploaded photo offers adjustments and edits, and an AI picture does not offer adjustments", () => {
   const photo = renderToStaticMarkup(
     <DraftScreen
       workspaceId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
       view={{
         ...view,
-        imageRedoLabel: null,
-        notesEditLabel: null,
-        preciseEditLabel: null,
         variants: [
           {
             ...view.variants[0],
@@ -438,6 +435,7 @@ test("an uploaded photo offers adjustments and an AI picture does not", () => {
               {
                 ...view.variants[0].pictures[0],
                 source: "user_photo",
+                switchNote: "",
                 adjustBaseUrl: "https://files.example/storage/v1/object/sign/post-inspiration-images/a/b/photo.jpg?token=short",
                 adjustments: { crop: { x: 0.1, y: 0, width: 0.8, height: 1 }, rotation: 0, brightness: 10 },
               },
@@ -449,10 +447,49 @@ test("an uploaded photo offers adjustments and an AI picture does not", () => {
   );
   expect(photo).toContain("Edit adjustments");
   expect(photo).toContain("Your photo");
-  expect(photo).not.toContain("picture-note");
+  expect(photo).toContain("picture-note");
+  expect(photo).toContain("Change with my notes · up to $0.179");
+  expect(photo).toContain("Precise edit · up to $0.166");
+  expect(photo).toContain("Redo picture stays off");
+  expect(photo).not.toContain("Redo image");
+  expect(photo).not.toContain("Back to my original photo");
+  expect(photo).not.toContain("This edit will use FLUX");
+  const edited = renderToStaticMarkup(
+    <DraftScreen
+      workspaceId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+      view={{
+        ...view,
+        variants: [
+          {
+            ...view.variants[0],
+            pictures: [
+              {
+                ...view.variants[0].pictures[0],
+                source: "user_photo",
+                switchNote: "",
+              },
+              {
+                ...view.variants[0].pictures[0],
+                id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+                source: "ai",
+                versionNote: "Edited with FLUX.",
+              },
+            ],
+          },
+        ],
+      }}
+    />,
+  );
+  expect(edited).toContain("Back to my original photo");
+  expect(edited).toContain("Change with my notes · up to $0.179");
+  expect(edited).toContain("Precise edit · up to $0.166");
+  expect(edited).not.toContain("Redo image");
+  expect(edited).not.toContain("hover:");
   const plain = renderToStaticMarkup(<DraftScreen workspaceId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" view={view} />);
   expect(plain).not.toContain("Adjust photo");
   expect(plain).not.toContain("Edit adjustments");
+  expect(plain).not.toContain("Back to my original photo");
+  expect(plain).toContain("Redo image · up to $0.15");
 });
 
 test("a photo that does not fit the idea shows the warning and both choices", () => {

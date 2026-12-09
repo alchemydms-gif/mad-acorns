@@ -47,7 +47,9 @@ import {
   CHOOSE_PHOTO_MESSAGE,
   DRAFT_PHOTO_MISSING,
   ORIGINAL_MAX_BYTES,
-  PHOTO_EDIT_LATER,
+  BACK_TO_ORIGINAL_FAILED,
+  BACK_TO_ORIGINAL_UNAVAILABLE,
+  PHOTO_REDO_STAYS,
   PHOTO_SAVE_MESSAGE,
   pathInWorkspace,
   pictureSourceOf,
@@ -275,6 +277,15 @@ export function makeErrorMessage(error: unknown): string {
 
 function asUuid(value: unknown): string {
   return typeof value === "string" && UUID.test(value) ? value : "";
+}
+
+/** A picture file that belongs to this draft. Another draft's photo is refused. */
+export function imagePathOnDraft(workspaceId: string, draftId: string, path: string): boolean {
+  if (!UUID.test(workspaceId) || !UUID.test(draftId) || path.includes("..") || path.includes("\\")) return false;
+  const prefix = `${workspaceId}/${draftId}/`;
+  if (!path.startsWith(prefix)) return false;
+  const name = path.slice(prefix.length);
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(name);
 }
 
 export function draftImagePath(workspaceId: string, draftId: string, extension: MadeImage["extension"]): string {
@@ -1444,7 +1455,7 @@ async function versionViews(
       adjustBaseUrl: source.source === "user_photo" ? adjustBaseUrl : null,
       modelId,
       prompts: piecePrompts(source.calls),
-      switchNote: editorDifferenceNote(DEFAULT_IMAGE_EDITOR.modelId, modelId),
+      switchNote: source.source === "user_photo" ? "" : editorDifferenceNote(DEFAULT_IMAGE_EDITOR.modelId, modelId),
       versionNote: versionMakerNote(source.calls),
       photoNote: photoSetupLine(source.photos),
       altText: source.altText,
@@ -1516,7 +1527,7 @@ async function loadEditImage(
     return [{ id, path, createdAt: typeof item.created_at === "string" ? item.created_at : "" }];
   });
   const path = resolvePicturePath(originalPath, pictures, pictureId);
-  if (!path) return { error: REDO_MISSING_MESSAGE };
+  if (!path || !imagePathOnDraft(workspaceId, draftId, path)) return { error: REDO_MISSING_MESSAGE };
   const downloaded = await supabase.storage.from(DRAFT_IMAGE_BUCKET).download(path);
   if (downloaded.error || !downloaded.data) return { error: PICTURE_CLOSED };
   const bytes = new Uint8Array(await downloaded.data.arrayBuffer());
@@ -1663,7 +1674,6 @@ async function editOnDraft(
     note: string;
     mode: PictureEditMode;
     userId: string;
-    pictureSource: PictureSource;
     source: { logo_placements: StoredLogoPlacement[]; text_layers: TextLayer[]; choice: PictureChoice };
     noticeDraftId?: string;
     generateImpl?: GenerateFn;
@@ -1675,11 +1685,6 @@ async function editOnDraft(
     return { error: REDO_MISSING_MESSAGE, saved: false };
   }
   const carried = decorationsFromDraft(input.source, picturesForSource, input.pictureId);
-  const editedSource =
-    input.pictureId === ORIGINAL_PICTURE_ID
-      ? input.pictureSource
-      : picturesForSource.find((picture) => picture.id === input.pictureId)?.picture_source ?? "ai";
-  if (editedSource === "user_photo") return { error: PHOTO_EDIT_LATER, saved: false };
   let loaded: { image: GenerateImageInput } | { error: string };
   try {
     loaded = await loadEditImage(supabase, input.located.workspaceId, input.draftId, input.originalPath, input.pictureId);
@@ -1728,7 +1733,6 @@ export async function editDraftById(
     note: input.note,
     mode: input.mode,
     userId: input.userId,
-    pictureSource: pinned.row.picture_source,
     source: pinned.row,
     noticeDraftId: pinned.row.id,
     generateImpl: input.generateImpl,
@@ -1763,10 +1767,48 @@ export async function editCurrentPicture(
     note: input.note,
     mode: input.mode,
     userId: input.userId,
-    pictureSource: row.picture_source,
     source: row,
     generateImpl: input.generateImpl,
   });
+}
+
+// Selects the uploaded photo again. No model call and no charge.
+// Crop, turn, brightness, text, and logo stay on that version.
+// The uploaded original file is not read or written.
+export async function restoreOriginalPhoto(
+  supabase: SupabaseClient,
+  input: { workspaceId: string; draftId: string },
+): Promise<{ error: string | null }> {
+  if (!UUID.test(input.draftId)) return { error: REDO_MISSING_MESSAGE };
+  let pinned: PinnedDraft | null;
+  try {
+    pinned = await readPinnedDraft(supabase, input.workspaceId, input.draftId);
+  } catch (error) {
+    if (missingDraftStore(error)) throw new PostDraftError(POST_MIGRATION_MESSAGE);
+    throw error;
+  }
+  if (!pinned) return { error: DRAFT_NOT_FOUND_MESSAGE };
+  if (
+    pinned.row.picture_source !== "user_photo" ||
+    !pinned.row.image_path ||
+    !imagePathOnDraft(pinned.located.workspaceId, pinned.row.id, pinned.row.image_path)
+  ) {
+    return { error: BACK_TO_ORIGINAL_UNAVAILABLE };
+  }
+  const pictures = await pictureRows(supabase, pinned.located, [pinned.row.id]);
+  if (!pictures.some((picture) => picture.picture_source !== "user_photo")) {
+    return { error: BACK_TO_ORIGINAL_UNAVAILABLE };
+  }
+  const updated = await supabase
+    .from("post_drafts")
+    .update({ chosen_picture_kind: "original", chosen_picture_id: null })
+    .eq("workspace_id", pinned.located.workspaceId)
+    .eq("id", pinned.row.id)
+    .select("id");
+  if (updated.error || !Array.isArray(updated.data) || updated.data.length !== 1) {
+    return { error: BACK_TO_ORIGINAL_FAILED };
+  }
+  return { error: null };
 }
 
 export async function loadRedoCeilings(
@@ -2130,8 +2172,8 @@ export async function redoDraftById(
   const captions = await captionRows(supabase, pinned.located, [pinned.row.id]);
   const takes = await takeRows(supabase, pinned.located, [pinned.row.id]);
   const pictures = await pictureRows(supabase, pinned.located, [pinned.row.id]);
-  const pictureSource = shownPictureSource(pinned.row, pictures);
-  if (pictureSource === "user_photo" && input.piece === "image") return { error: PHOTO_EDIT_LATER, saved: false };
+  const pictureSource = pinned.row.picture_source === "user_photo" ? "user_photo" : shownPictureSource(pinned.row, pictures);
+  if (pictureSource === "user_photo" && input.piece === "image") return { error: PHOTO_REDO_STAYS, saved: false };
   const piece = redoBothPiece(pictureSource, input.piece);
   const requireDraftPhoto = pinned.row.picture_source === "user_photo" && piece !== "image";
   const photo = await loadVersionOnePhoto(
@@ -2204,8 +2246,8 @@ export async function redoCurrentPiece(
   const captions = await captionRows(supabase, located, [row.id]);
   const takes = await takeRows(supabase, located, [row.id]);
   const pictures = await pictureRows(supabase, located, [row.id]);
-  const pictureSource = shownPictureSource(row, pictures);
-  if (pictureSource === "user_photo" && input.piece === "image") return { error: PHOTO_EDIT_LATER, saved: false };
+  const pictureSource = row.picture_source === "user_photo" ? "user_photo" : shownPictureSource(row, pictures);
+  if (pictureSource === "user_photo" && input.piece === "image") return { error: PHOTO_REDO_STAYS, saved: false };
   const piece = redoBothPiece(pictureSource, input.piece);
   const requireDraftPhoto = row.picture_source === "user_photo" && piece !== "image";
   const photo = await loadVersionOnePhoto(

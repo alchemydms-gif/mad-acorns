@@ -15,9 +15,12 @@ export const YOUR_PHOTO = "Your photo";
 export const PHOTO_VERSION_LABEL = "Version 1 of 1";
 export const PHOTO_HISTORY_LABEL = "Version 1 of 1 · Your photo";
 export const PHOTO_BUTTONS_NOTE =
-  "Redo picture, Change with my notes, and Precise edit stay off for your photo. A later update will edit the photo itself.";
+  "Redo picture stays off, so your photo is not replaced. Change with my notes and Precise edit change this photo. Your original file is kept.";
 export const REDO_BOTH_PHOTO_NOTE = "Your photo stays. Redo both rewrites the caption only.";
-export const PHOTO_EDIT_LATER = "This photo stays as the picture. Picture edits that call the AI come later.";
+export const PHOTO_REDO_STAYS = "Redo picture stays off for your photo. Change with my notes and Precise edit change the photo.";
+export const BACK_TO_ORIGINAL_PHOTO = "Back to my original photo";
+export const BACK_TO_ORIGINAL_UNAVAILABLE = "This photo has no edited version to leave.";
+export const BACK_TO_ORIGINAL_FAILED = "Couldn't go back to your photo. Try again.";
 export const NO_PICTURE_COST_NOTE = "No picture cost. The caption is still charged.";
 export const PHOTO_CAPTION_NOTE = "The caption and alt text are written from your photo. That call counts toward the monthly cap.";
 export const DRAFT_PHOTO_MISSING = "This draft has no photo, so the caption was not written.";
@@ -56,9 +59,23 @@ export function reservesPictureCost(source: PictureSource): boolean {
   return source !== PICTURE_SOURCE_PHOTO;
 }
 
-/** Redo picture, Change with my notes, and Precise edit call a picture model. */
-export function hidesAiPictureButtons(source: PictureSource): boolean {
+/** Redo picture would replace the photo with a new picture from the brief. */
+export function hidesRedoPicture(source: PictureSource): boolean {
   return source === PICTURE_SOURCE_PHOTO;
+}
+
+/**
+ * Back to my original photo is on once this draft's photo has an AI-edited version.
+ * A missing source is not treated as an edit, so an ordinary AI picture does not show it.
+ */
+export function showsOriginalPhotoButton(pictures: readonly { source?: PictureSource }[]): boolean {
+  let photo = false;
+  let edited = false;
+  for (const picture of pictures) {
+    if (picture.source === PICTURE_SOURCE_PHOTO) photo = true;
+    else if (picture.source === PICTURE_SOURCE_AI) edited = true;
+  }
+  return photo && edited;
 }
 
 /**

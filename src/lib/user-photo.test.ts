@@ -3,7 +3,8 @@ import { estimateCaptionOnlyCost } from "@/lib/brief-edit";
 import {
   ORIGINAL_BUCKET,
   PHOTO_NOT_IN_WORKSPACE,
-  hidesAiPictureButtons,
+  hidesRedoPicture,
+  showsOriginalPhotoButton,
   parseUserPhotoChoice,
   pathInWorkspace,
   photoRedoBothLabel,
@@ -29,9 +30,13 @@ test("a photo post does not reserve a picture cost, and an AI post does", () => 
   expect(twoHandles).toEqual({ perVersionUsd: 0.3648, totalUsd: 0.3648 });
 });
 
-test("picture buttons that call a model stay off for a photo, and redo both is caption only", () => {
-  expect(hidesAiPictureButtons("user_photo")).toBe(true);
-  expect(hidesAiPictureButtons("ai")).toBe(false);
+test("redo picture stays off for a photo, and an edited photo can go back to the original", () => {
+  expect(hidesRedoPicture("user_photo")).toBe(true);
+  expect(hidesRedoPicture("ai")).toBe(false);
+  expect(showsOriginalPhotoButton([{ source: "user_photo" }])).toBe(false);
+  expect(showsOriginalPhotoButton([{ source: "ai" }])).toBe(false);
+  expect(showsOriginalPhotoButton([{ source: "user_photo" }, { source: "ai" }])).toBe(true);
+  expect(showsOriginalPhotoButton([{ source: "user_photo" }, {}])).toBe(false);
   expect(redoBothPiece("user_photo", "both")).toBe("caption");
   expect(redoBothPiece("user_photo", "image")).toBe("image");
   expect(redoBothPiece("ai", "both")).toBe("both");

@@ -3,7 +3,7 @@
 import { useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { addLogoAgainAction, choosePictureAction, editPictureAction, keepPhotoIdeaAction, makePostAction, placeLogosAction, redoPostAction, rewriteAltAction, savePhotoAdjustmentsAction, saveTextAction, writeFromPhotoAction } from "@/app/shape/actions";
+import { addLogoAgainAction, choosePictureAction, editPictureAction, keepPhotoIdeaAction, makePostAction, placeLogosAction, redoPostAction, restoreOriginalPhotoAction, rewriteAltAction, savePhotoAdjustmentsAction, saveTextAction, writeFromPhotoAction } from "@/app/shape/actions";
 import { LogoPlacer } from "@/components/logo-placer";
 import { PhotoAdjuster } from "@/components/photo-adjuster";
 import { TextPlacer } from "@/components/text-placer";
@@ -59,7 +59,7 @@ import {
   WRITING_FROM_PHOTO_HINT,
 } from "@/lib/photo-fit";
 import { PHOTO_NOTE_MAX, parsePhotoNote } from "@/lib/photo-start";
-import { PHOTO_BUTTONS_NOTE, PHOTO_VERSION_LABEL, REDO_BOTH_PHOTO_NOTE, YOUR_PHOTO, photoRedoBothLabel } from "@/lib/user-photo";
+import { BACK_TO_ORIGINAL_PHOTO, PHOTO_BUTTONS_NOTE, PHOTO_VERSION_LABEL, REDO_BOTH_PHOTO_NOTE, YOUR_PHOTO, photoRedoBothLabel, showsOriginalPhotoButton } from "@/lib/user-photo";
 
 const button =
   "inline-flex min-h-11 cursor-pointer items-center justify-center rounded-[10px] border border-line bg-bg px-[18px] py-2.5 font-semibold text-ink no-underline disabled:cursor-not-allowed disabled:opacity-50";
@@ -153,6 +153,8 @@ export function DraftScreen({
       : Math.min(pictureIndex ?? (savedPictureIndex >= 0 ? savedPictureIndex : versions.length - 1), versions.length - 1);
   const selected = versions[selectedIndex] ?? null;
   const photoPicture = selected?.source === "user_photo";
+  const photoDraft = (variant?.pictures ?? []).some((item) => item.source === "user_photo");
+  const canRestorePhoto = showsOriginalPhotoButton(variant?.pictures ?? []);
   const versionKey = `${variant?.draftId ?? variantIndex}:${selected?.id ?? "none"}:${selected?.altText ? "picture" : captionIndex}`;
   const alt = typedAlt?.key === versionKey ? typedAlt.value : altForPicture(selected, captionAlt);
   const shownUrl = selected?.imageUrl ?? variant?.imageUrl ?? null;
@@ -324,6 +326,23 @@ export function DraftScreen({
       const result = await addLogoAgainAction(workspaceId, variant.draftId, selected.id);
       setPendingPiece(null);
       if (result?.error) setError(result.error);
+    });
+  }
+
+  function restoreOriginal() {
+    if (!variant || choosing) return;
+    setError("");
+    setPictureIndex(0);
+    setPlacing(false);
+    setTexting(false);
+    setAdjusting(false);
+    startChoose(async () => {
+      const result = await restoreOriginalPhotoAction(workspaceId, variant.draftId);
+      if (result?.error) {
+        setError(result.error);
+        return;
+      }
+      router.refresh();
     });
   }
 
@@ -633,7 +652,7 @@ export function DraftScreen({
             <SavedPrompt title={PICTURE_PROMPT_SENT} prompts={shownPrompts} missing={variant.hasImage} />
           ) : null}
           {photoPicture ? <p className="mt-3 text-sm text-muted">{PHOTO_BUTTONS_NOTE}</p> : null}
-          {variant?.hasImage && !photoPicture ? (
+          {variant?.hasImage ? (
             <div className="mt-4">
               <label className="text-sm font-semibold" htmlFor="picture-note">
                 Change with my notes
@@ -661,18 +680,23 @@ export function DraftScreen({
                     {view.preciseEditLabel}
                   </button>
                 ) : null}
+                {canRestorePhoto ? (
+                  <button type="button" className={button} disabled={choosing} onClick={restoreOriginal}>
+                    {BACK_TO_ORIGINAL_PHOTO}
+                  </button>
+                ) : null}
               </div>
               {!view.notesEditLabel || !view.preciseEditLabel ? (
                 <p className="mt-2 text-sm text-muted">{COST_UNAVAILABLE_MESSAGE}</p>
               ) : null}
             </div>
           ) : null}
-          {variant?.hasImage && !photoPicture && view.imageRedoLabel ? (
+          {variant?.hasImage && !photoDraft && view.imageRedoLabel ? (
             <button type="button" className={`${button} mt-3`} onClick={() => redo("image")}>
               {view.imageRedoLabel}
             </button>
           ) : null}
-          {variant?.hasImage && !photoPicture && !view.imageRedoLabel ? (
+          {variant?.hasImage && !photoDraft && !view.imageRedoLabel ? (
             <p className="mt-3 text-sm text-muted">{COST_UNAVAILABLE_MESSAGE}</p>
           ) : null}
           {shownUrl ? (
@@ -737,7 +761,7 @@ export function DraftScreen({
           ) : null}
           {variant?.captionAhead ? (
             <p role="status" className="mt-4 text-sm text-danger">
-              {photoPicture ? REDO_BOTH_PHOTO_NOTE : CAPTION_PICTURE_DRIFT}
+              {photoDraft ? REDO_BOTH_PHOTO_NOTE : CAPTION_PICTURE_DRIFT}
             </p>
           ) : null}
           <div className={`flex flex-wrap gap-2 ${variant?.captionAhead ? "mt-3" : "mt-4"}`}>
@@ -748,7 +772,7 @@ export function DraftScreen({
             ) : null}
             {caption && variant?.captionAhead && captionIndex === 0 ? (
               <button type="button" className={button} onClick={() => redo("both")}>
-                {photoPicture ? photoRedoBothLabel(view.captionRedoLabel) : view.redoBothLabel}
+                {photoDraft ? photoRedoBothLabel(view.captionRedoLabel) : view.redoBothLabel}
               </button>
             ) : null}
             <button type="button" className={button} onClick={() => void copy()} disabled={!text.trim()}>

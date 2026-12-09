@@ -21,6 +21,7 @@ import {
   redoDraftById,
   writeCaptionFromPhoto,
   retryLogoOverlay,
+  restoreOriginalPhoto,
   rewritePictureAlt,
   saveLogoPlacements,
   savePhotoAdjustments,
@@ -643,6 +644,26 @@ export async function choosePictureAction(
       workspaceId: access.workspaceId,
       draftId: target,
       pictureId: typeof pictureId === "string" ? pictureId : "",
+    });
+    if (outcome.error) return { error: outcome.error };
+  } catch (error) {
+    return { error: makeErrorMessage(error) };
+  }
+  revalidatePath("/draft");
+  revalidatePath(`/draft/${target}`);
+  revalidatePath("/history");
+  return {};
+}
+
+export async function restoreOriginalPhotoAction(workspaceId: string, draftId: string): Promise<ShapeActionResult> {
+  const access = await memberClient(workspaceId);
+  if (!access) redirect("/sign-in");
+  const target = typeof draftId === "string" ? draftId : "";
+  if (!DRAFT_ID.test(target)) return { error: DRAFT_NOT_FOUND_MESSAGE };
+  try {
+    const outcome = await restoreOriginalPhoto(access.supabase, {
+      workspaceId: access.workspaceId,
+      draftId: target,
     });
     if (outcome.error) return { error: outcome.error };
   } catch (error) {
