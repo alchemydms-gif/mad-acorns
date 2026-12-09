@@ -129,7 +129,7 @@ test("add text on a photo, drag it, and keep it off the clean picture", async ({
   await expect(iphone.getByRole("button", { name: "Edit text" })).toBeVisible();
   expect(generationCount(workspaceId)).toBe(before);
   const savedCount = generationCount(workspaceId);
-  const finishedSrc = await iphone.getByRole("img", { name: "Ripe red tomatoes in a backyard garden bed." }).getAttribute("src");
+  const finishedSrc = await iphone.getByRole("img", { name: "A glass jar of hot sauce on a wooden table, seen up close." }).getAttribute("src");
   expect(finishedSrc ?? "").toMatch(/picture-finished\.jpg/);
   const finished = Buffer.from(await (await iphone.request.get(finishedSrc ?? "")).body());
   writeFileSync(`${artifacts}/picture-text-finished.jpg`, finished);

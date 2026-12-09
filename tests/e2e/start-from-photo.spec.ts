@@ -61,7 +61,7 @@ test("Start from my photo writes captions from the photo and skips ideas", async
   await expect(page.getByRole("button", { name: "Redo caption · up to $0.05" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Add text" })).toBeVisible();
   await expect(page.getByRole("button", { name: /Redo image/ })).toHaveCount(0);
-  const picture = page.getByRole("img", { name: "Ripe red tomatoes in a backyard garden bed." });
+  const picture = page.getByRole("img", { name: "A small puppy on a wooden desk." });
   await expect(picture).toBeVisible();
   const src = await picture.getAttribute("src");
   const downloaded = await page.request.get(src ?? "");

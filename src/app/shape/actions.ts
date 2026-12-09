@@ -315,6 +315,7 @@ function photoCaptionReply(mode: PostFixtureMode, prompt: string): string {
 function fixtureAlt(prompt: string): string {
   const mark = "Context: ";
   const context = prompt.includes(mark) ? (prompt.split(mark).at(-1) ?? "") : prompt;
+  if (context.includes("puppy")) return "A small puppy on a wooden desk.";
   if (context.includes("backyard") || context.includes("tomato")) return "Ripe red tomatoes in a backyard garden bed.";
   if (context.includes("ribbon")) return "A glass jar of hot sauce with a blue ribbon on a wooden table.";
   if (context.includes("blue")) return "A blue glass jar of hot sauce on a wooden table.";
