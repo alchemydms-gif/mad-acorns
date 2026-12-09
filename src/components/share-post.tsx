@@ -1,8 +1,25 @@
 "use client";
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useState, useSyncExternalStore } from "react";
 import {
+  ATTACH_PICTURE_HINT,
+  howToPost,
+  intentPostHref,
+  postingCopy,
+  xTrimNote,
+} from "@/lib/posting-copy";
+import {
+  COPY_ALT_TEXT,
+  COPY_ALT_TOAST,
+  COPY_CAPTION,
+  COPY_CAPTION_TOAST,
+  COPY_FAILED,
+  COPY_HASHTAGS,
+  COPY_HASHTAGS_TOAST,
   DOWNLOAD_PICTURE,
+  HOW_TO_POST_LABEL,
+  POST_ON_THREADS,
+  POST_ON_X,
   SHARE_CLIPBOARD_FAILED,
   SHARE_FAILED,
   SHARE_POST,
@@ -40,19 +57,23 @@ export function SharePost({
   platform,
   caption,
   hashtags,
+  altText,
 }: {
   imageUrl: string | null;
   handleName: string;
   platform: string;
   caption: string;
   hashtags: readonly string[];
+  altText: string;
 }) {
   const mode = useSyncExternalStore(subscribeShareSupport, readShareMode, () => "pending" as const);
   const [ready, setReady] = useState<{ url: string; blob: Blob } | null>(null);
   const [problem, setProblem] = useState<{ url: string; message: string } | null>(null);
   const [toast, setToast] = useState("");
   const [shareError, setShareError] = useState("");
+  const [copyError, setCopyError] = useState("");
   const [offerFallback, setOfferFallback] = useState(false);
+  const hintId = useId();
   const picture = ready?.url === imageUrl ? ready.blob : null;
   const prepareError = imageUrl && !isDraftImageUrl(imageUrl) ? SHARE_PREPARE_FAILED : problem?.url === imageUrl ? problem.message : "";
 
@@ -74,10 +95,12 @@ export function SharePost({
     };
   }, [imageUrl]);
 
-  if (!imageUrl) return null;
-
-  const showShare = mode === "share" && !prepareError;
-  const showDownload = !prepareError && (mode === "fallback" || offerFallback);
+  const showShare = Boolean(imageUrl) && mode === "share" && !prepareError;
+  const showDownload = Boolean(imageUrl) && !prepareError && (mode === "fallback" || offerFallback);
+  const pieces = postingCopy({ caption, hashtags, altText });
+  const posted = shareClipboardText({ platform, caption, hashtags });
+  const intent = platform === "X" || platform === "Threads" ? platform : null;
+  const lengthNote = intent === "X" ? xTrimNote(posted) : "";
 
   function onShare() {
     if (!picture || !imageUrl) return;
@@ -85,6 +108,7 @@ export function SharePost({
     const text = shareClipboardText({ platform, caption, hashtags });
     setToast("");
     setShareError("");
+    setCopyError("");
     const pending = beginShare({
       file,
       text,
@@ -116,8 +140,20 @@ export function SharePost({
     URL.revokeObjectURL(url);
   }
 
+  function onCopy(value: string, message: string) {
+    setCopyError("");
+    setToast("");
+    void startClipboardWrite(value, navigator.clipboard).then(
+      () => setToast(message),
+      () => {
+        setToast("");
+        setCopyError(COPY_FAILED);
+      },
+    );
+  }
+
   return (
-    <div className="mt-4">
+    <section aria-label="Posting" className="mt-4">
       <div className="flex flex-wrap gap-2">
         {showShare ? (
           <button type="button" className={primary} aria-label={`${SHARE_POST} ${handleName}`} disabled={!picture} onClick={onShare}>
@@ -136,7 +172,43 @@ export function SharePost({
           </button>
         ) : null}
       </div>
-      {!picture && !prepareError ? <p className="mt-2 text-sm text-muted">{SHARE_PREPARING}</p> : null}
+      {imageUrl && !picture && !prepareError ? <p className="mt-2 text-sm text-muted">{SHARE_PREPARING}</p> : null}
+      <div className="mt-2 flex flex-col gap-2 min-[861px]:flex-row min-[861px]:flex-wrap">
+        <button type="button" className={button} disabled={!pieces.caption} onClick={() => onCopy(pieces.caption, COPY_CAPTION_TOAST)}>
+          {COPY_CAPTION}
+        </button>
+        {pieces.hashtags ? (
+          <button type="button" className={button} onClick={() => onCopy(pieces.hashtags, COPY_HASHTAGS_TOAST)}>
+            {COPY_HASHTAGS}
+          </button>
+        ) : null}
+        {pieces.altText ? (
+          <button type="button" className={button} onClick={() => onCopy(pieces.altText, COPY_ALT_TOAST)}>
+            {COPY_ALT_TEXT}
+          </button>
+        ) : null}
+      </div>
+      {intent ? (
+        <div className="mt-3">
+          <a
+            href={intentPostHref(intent, posted)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={button}
+            aria-describedby={hintId}
+          >
+            {intent === "X" ? POST_ON_X : POST_ON_THREADS}
+          </a>
+          {lengthNote ? <p className="mt-2 text-sm text-muted">{lengthNote}</p> : null}
+          <p id={hintId} className="mt-2 text-sm text-muted">
+            {ATTACH_PICTURE_HINT}
+          </p>
+        </div>
+      ) : null}
+      <p className="mt-3 text-sm leading-6 text-ink">
+        <span className="font-semibold">{HOW_TO_POST_LABEL}. </span>
+        {howToPost(platform)}
+      </p>
       {prepareError ? (
         <p role="alert" className="mt-2 text-sm text-danger">
           {prepareError}
@@ -147,6 +219,11 @@ export function SharePost({
           {shareError}
         </p>
       ) : null}
+      {copyError ? (
+        <p role="alert" className="mt-2 text-sm text-danger">
+          {copyError}
+        </p>
+      ) : null}
       <div
         role="status"
         aria-live="polite"
@@ -155,6 +232,6 @@ export function SharePost({
       >
         {toast}
       </div>
-    </div>
+    </section>
   );
 }
