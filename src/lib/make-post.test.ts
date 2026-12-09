@@ -252,6 +252,10 @@ test("a caption reply keeps the text, the tags, and the alt text", () => {
   });
   expect(parseCaptionReply("nope")).toBeNull();
   expect(parseCaptionReply("Wear gloves today, friends.")?.caption).toBe("Wear gloves today, friends.");
+  const visible = "The backyard tomatoes are ready to bottle.";
+  const echoed = `${visible}\n\nFollow this brief:\n${"B".repeat(900)}\naltText: Ripe red tomatoes.\nonImageText: \nsubject: backyard tomatoes`;
+  expect(Array.from(echoed).length).toBeGreaterThan(900);
+  expect(parseCaptionReply(echoed)?.caption).toBe(visible);
   const file = imageFileFromDataUrl(PNG);
   expect(file?.contentType).toBe("image/png");
   expect(file?.bytes[0]).toBe(0x89);

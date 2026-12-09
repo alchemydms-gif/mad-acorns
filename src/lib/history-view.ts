@@ -7,7 +7,7 @@ import { ORIGINAL_PICTURE_CHOICE, pictureChoiceFromId, resolveChosenPicture } fr
 import { isDraftImageUrl } from "@/lib/draft-image";
 import { REMOVED_MEMBER } from "@/lib/member-label";
 import { loggedMicros, type HistoryCall } from "@/lib/piece-calls";
-import { PICTURE_LINK_MESSAGE, versionLabel } from "@/lib/post-view";
+import { PICTURE_LINK_MESSAGE, captionBody, versionLabel } from "@/lib/post-view";
 import { PHOTO_HISTORY_LABEL, YOUR_PHOTO } from "@/lib/user-photo";
 import { formatUsd } from "@/lib/workspace-choice";
 
@@ -333,7 +333,7 @@ function entryOf(draft: HistoryDraftInput, removedGenerationIds: ReadonlySet<str
     captions.push({
       handleName: shown.handleName,
       platform: shown.platform,
-      caption: shown.caption,
+      caption: captionBody(shown.caption),
       hashtags: shown.hashtags,
       altText: shown.altText,
     });
@@ -350,7 +350,7 @@ function entryOf(draft: HistoryDraftInput, removedGenerationIds: ReadonlySet<str
       earlier.push({
         id: piece.id,
         label: older.length > 1 ? `Earlier caption ${index + 1} for ${piece.handleName} on ${piece.platform}` : `Earlier caption for ${piece.handleName} on ${piece.platform}`,
-        caption: piece.caption,
+        caption: captionBody(piece.caption),
         hashtags: piece.hashtags,
         altText: piece.altText,
         pictureUrl: null,

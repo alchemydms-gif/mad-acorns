@@ -39,8 +39,10 @@ import {
   REDO_IMAGE_TITLE,
   REOPENED_NOTE,
   altForPicture,
+  captionBody,
   pictureNoteProblem,
   pictureVersionLabel,
+  postedCaptionText,
   type DraftView,
   type PictureVersionView,
   type PiecePrompt,
@@ -87,7 +89,7 @@ export function DraftScreen({
   const [choosing, startChoose] = useTransition();
   const [variantIndex, setVariantIndex] = useState(0);
   const [tabIndex, setTabIndex] = useState(initialCaptionIndex);
-  const [texts, setTexts] = useState(() => view.variants.map((variant) => variant.captions.map((caption) => caption.caption)));
+  const [texts, setTexts] = useState(() => view.variants.map((variant) => variant.captions.map((caption) => captionBody(caption.caption))));
   const [alts, setAlts] = useState(() => view.variants.map((variant) => variant.captions.map((caption) => caption.altText)));
   const [copied, setCopied] = useState("");
   const [copyError, setCopyError] = useState("");
@@ -103,10 +105,12 @@ export function DraftScreen({
   const variant = view.variants[Math.min(variantIndex, view.variants.length - 1)] ?? view.variants[0];
   const captionIndex = variant ? Math.min(tabIndex, Math.max(variant.captions.length - 1, 0)) : 0;
   const caption = variant?.captions[captionIndex];
-  const text = texts[variantIndex]?.[captionIndex] ?? caption?.caption ?? "";
+  const text = texts[variantIndex]?.[captionIndex] ?? (caption ? captionBody(caption.caption) : "");
   const captionAlt = alts[variantIndex]?.[captionIndex] ?? caption?.altText ?? "";
   const limit = caption?.limit ?? 0;
-  const over = limit > 0 && Array.from(text).length > limit;
+  const posted = postedCaptionText(caption?.platform ?? "", text, caption?.hashtags ?? []);
+  const postedCount = Array.from(posted).length;
+  const over = limit > 0 && postedCount > limit;
   const versions: PictureVersionView[] =
     variant && variant.pictures.length > 0
       ? variant.pictures
@@ -201,8 +205,7 @@ export function DraftScreen({
   }
 
   async function copy() {
-    const tags = caption?.hashtags.join(" ") ?? "";
-    const body = tags ? `${text.trim()}\n\n${tags}` : text.trim();
+    const body = postedCaptionText(caption?.platform ?? "", text, caption?.hashtags ?? []);
     try {
       await navigator.clipboard.writeText(body);
       setCopied(COPY_DONE);
@@ -554,7 +557,7 @@ export function DraftScreen({
           />
           {caption ? (
             <p className={`mt-1 text-sm ${over ? "text-danger" : "text-muted"}`}>
-              {Array.from(text).length.toLocaleString()} / {limit.toLocaleString()} characters
+              {postedCount.toLocaleString()} / {limit.toLocaleString()} characters
             </p>
           ) : (
             <p className="mt-1 text-sm text-muted">{PARTIAL_MESSAGE}</p>

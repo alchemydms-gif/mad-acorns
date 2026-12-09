@@ -351,3 +351,72 @@ test("a placed logo can be moved with visible handles, without a hover-only cont
   expect(open).not.toContain("hover:");
   expect(open).not.toContain("/object/public/");
 });
+
+test("the caption counter counts what gets posted, not the brief, alt text, or prompt", () => {
+  const visible = "The backyard tomatoes are ready to bottle.";
+  const brief = "B".repeat(900);
+  const alt = "Ripe red tomatoes in a backyard garden bed.";
+  const prompt = "P".repeat(900);
+  const stored = `${visible}\n\nFollow this brief:\n${brief}\naltText: ${alt}\nonImageText: \nsubject: backyard tomatoes`;
+  expect(Array.from(stored).length).toBeGreaterThan(900);
+  const posted = `${visible}\n\n#fromthephoto`;
+  const html = renderToStaticMarkup(
+    <DraftScreen
+      workspaceId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+      view={{
+        ...view,
+        variants: [
+          {
+            ...view.variants[0],
+            pictures: [{ ...view.variants[0].pictures[0], source: "user_photo" }],
+            captions: [
+              {
+                ...view.variants[0].captions[0],
+                caption: stored,
+                hashtags: ["#fromthephoto"],
+                altText: alt,
+                prompts: [{ label: "Prompt sent", prompt }],
+              },
+            ],
+          },
+        ],
+      }}
+    />,
+  );
+  expect(html).toContain(visible);
+  expect(html).toContain(`${Array.from(posted).length.toLocaleString()} / 2,200 characters`);
+  expect(html).not.toContain(`${Array.from(stored).length.toLocaleString()} /`);
+  expect(html).not.toContain(`${Array.from(prompt).length.toLocaleString()} /`);
+  expect(html).not.toContain(`${Array.from(alt).length.toLocaleString()} /`);
+
+  const shorts = renderToStaticMarkup(
+    <DraftScreen
+      workspaceId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+      view={{
+        ...view,
+        variants: [
+          {
+            ...view.variants[0],
+            captions: [
+              {
+                ...view.variants[0].captions[0],
+                platform: "YouTube Shorts",
+                caption: visible,
+                hashtags: ["#fromthephoto"],
+                limit: 100,
+              },
+            ],
+          },
+        ],
+      }}
+    />,
+  );
+  expect(shorts).toContain(`${Array.from(visible).length.toLocaleString()} / 100 characters`);
+  expect(shorts).not.toContain(`${Array.from(posted).length.toLocaleString()} / 100`);
+
+  const plain = "Wear gloves when you bottle the hot sauce.";
+  const withTags = `${plain}\n\n#hotsauce`;
+  const regular = renderToStaticMarkup(<DraftScreen workspaceId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" view={view} />);
+  expect(regular).toContain(`${Array.from(withTags).length.toLocaleString()} / 2,200 characters`);
+  expect(regular).not.toContain(`${Array.from(plain).length.toLocaleString()} / 2,200 characters`);
+});
