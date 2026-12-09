@@ -68,8 +68,9 @@ test("Use my photo from a new upload is version 1, with no picture call", async 
   await expect(page.getByRole("heading", { name: "Review the draft" })).toBeVisible();
   await expect(page.getByText("Version 1 of 1 · Your photo")).toBeVisible();
   await expect(page.getByRole("button", { name: /Redo image/ })).toHaveCount(0);
-  await expect(page.getByLabel("Change with my notes")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: /Precise edit/ })).toHaveCount(0);
+  await expect(page.getByLabel("Change with my notes")).toBeVisible();
+  await expect(page.getByRole("button", { name: /Precise edit/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Back to my original photo" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Move logo" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Open picture" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Copy caption" })).toBeVisible();
