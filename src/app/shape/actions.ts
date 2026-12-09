@@ -192,6 +192,29 @@ function postFixtureGenerate(
       }
     }
     if (request.assetType === "text" && request.images && request.images.length > 0) {
+      const altRead = request.prompt.startsWith("Look at the attached picture.");
+      if (!altRead && request.qualityTier === "standard") {
+        const seen = postFixtureReply(request, photoCaptionReply(mode));
+        seen.modelId = "anthropic/claude-sonnet-5.5";
+        seen.costUsd = 0.021;
+        seen.ceilingUsd = 0.0456;
+        seen.imageCount = null;
+        await writeFixtureGeneration({
+          id: seen.generationId,
+          workspace_id: workspaceId,
+          user_id: userId,
+          model_id: seen.modelId,
+          prompt: request.prompt,
+          input_tokens: seen.inputTokens,
+          output_tokens: seen.outputTokens,
+          image_count: seen.imageCount,
+          cost_usd: seen.costUsd,
+          provider_generation_id: seen.providerGenerationId ?? null,
+          ceiling_usd: seen.ceilingUsd ?? 0,
+          cost_is_actual: seen.costIsActual === true,
+        });
+        return seen;
+      }
       if (mode === "alt-fail") throw new GatewayError("The alt text didn't come back.", 502);
       const described = postFixtureReply(request, fixtureAlt(request.prompt));
       described.modelId = "anthropic/claude-haiku-5.5";
@@ -264,9 +287,21 @@ function postFixtureGenerate(
   };
 }
 
+function photoCaptionReply(mode: PostFixtureMode): string {
+  const redo = mode === "redo";
+  return JSON.stringify({
+    caption: redo ? "A second look at those backyard tomatoes." : "The backyard tomatoes are ready to bottle.",
+    hashtags: redo ? ["#secondlook"] : ["#fromthephoto"],
+    altText: "Red tomatoes on the vine.",
+    onImageText: "",
+    subject: "backyard tomatoes",
+  });
+}
+
 function fixtureAlt(prompt: string): string {
   const mark = "Context: ";
   const context = prompt.includes(mark) ? (prompt.split(mark).at(-1) ?? "") : prompt;
+  if (context.includes("backyard") || context.includes("tomato")) return "Ripe red tomatoes in a backyard garden bed.";
   if (context.includes("ribbon")) return "A glass jar of hot sauce with a blue ribbon on a wooden table.";
   if (context.includes("blue")) return "A blue glass jar of hot sauce on a wooden table.";
   if (context.includes("lid")) return "A glass jar of hot sauce with the lid on, on a wooden table.";

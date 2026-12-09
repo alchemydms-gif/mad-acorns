@@ -2202,6 +2202,79 @@ test("a photo is reserved before the call and is left out of the generation log"
   expect(JSON.stringify(inserted)).not.toContain(photo);
 });
 
+const shrunkJpeg = Buffer.from(Uint8Array.from([0xff, 0xd8, 0xff, 0xd9])).toString("base64");
+
+const sonnet: ModelRow = {
+  asset_type: "text",
+  quality_tier: "standard",
+  model_id: "anthropic/claude-sonnet-5.5",
+  max_cost_usd: "0.045600",
+  max_output_tokens: 2048,
+  max_prompt_usd_per_million: "2.500000",
+  max_completion_usd_per_million: "12.500000",
+  max_image_usd: "0",
+  enabled: true,
+};
+
+test("a photo caption reserves the photo, settles the real cost, and releases a failed call", async () => {
+  const prompt = "Look";
+  const photoRequest: GenerateRequest = {
+    ...request,
+    assetType: "text",
+    qualityTier: "standard",
+    prompt,
+    images: [{ mediaType: "image/jpeg", base64: shrunkJpeg }],
+  };
+  const textOnly = setup({
+    model: sonnet,
+    spend: { monthly_spend_cap_usd: "0.027000", spend_usd: "0" },
+  });
+  await generate({ ...photoRequest, images: undefined }, textOnly.deps);
+  expect(textOnly.rpcCalls.map((call) => call.name)).toEqual(["reserve_spend", "settle_spend"]);
+
+  const over = setup({
+    model: sonnet,
+    spend: { monthly_spend_cap_usd: "0.027000", spend_usd: "0" },
+  });
+  await expect(generate(photoRequest, over.deps)).rejects.toBeInstanceOf(SpendCapError);
+  expect(over.requests).toHaveLength(0);
+  expect(over.inserted).toHaveLength(0);
+  expect(over.rpcCalls.map((call) => call.name)).toEqual(["reserve_spend"]);
+  expect(over.rpcCalls[0]?.args.p_ceiling_usd).toBe("0.029610");
+
+  const paid = setup({
+    model: sonnet,
+    spend: { monthly_spend_cap_usd: "1", spend_usd: "0" },
+    body: {
+      id: "gen-photocaption0001",
+      choices: [{ message: { content: "Tomatoes in the backyard." } }],
+      usage: { prompt_tokens: 1800, completion_tokens: 40, cost: 0.008 },
+    },
+  });
+  const result = await generate(photoRequest, paid.deps);
+  expect(result.costUsd).toBe(0.008);
+  expect(result.modelId).toBe("anthropic/claude-sonnet-5.5");
+  const body = JSON.parse(String(paid.requests[0]?.init?.body));
+  expect(body.messages[0].content[1].image_url.url).toContain(shrunkJpeg);
+  expect(paid.inserted[0]?.prompt).toBe(prompt);
+  expect(JSON.stringify(paid.inserted)).not.toContain(shrunkJpeg);
+  expect(paid.inserted[0]?.cost_usd).toBe(0.008);
+  expect(paid.rpcCalls.map((call) => call.name)).toEqual(["reserve_spend", "settle_spend"]);
+  expect(paid.rpcCalls[0]?.args.p_ceiling_usd).toBe("0.029610");
+  expect(paid.rpcCalls[1]?.args.p_cost_usd).toBe("0.008000");
+
+  const failed = setup({
+    model: sonnet,
+    spend: { monthly_spend_cap_usd: "1", spend_usd: "0" },
+    status: 502,
+    body: { error: { message: "overloaded" }, usage: { cost: 9 } },
+  });
+  await expect(generate(photoRequest, failed.deps)).rejects.toBeInstanceOf(GatewayError);
+  expect(failed.inserted).toHaveLength(0);
+  expect(failed.rpcCalls.map((call) => call.name)).toEqual(["reserve_spend", "release_spend"]);
+  expect(failed.rpcCalls.some((call) => call.name === "settle_spend")).toBe(false);
+});
+
 test("an image edit sends the picture as an input reference and keeps it out of the log", async () => {
   const spies = consoleSpies();
   try {

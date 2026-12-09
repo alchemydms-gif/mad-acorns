@@ -14,7 +14,7 @@ import {
   typicalLine,
   type PostEstimate,
 } from "@/lib/brief-edit";
-import { NO_PICTURE_COST_NOTE, pictureSourceOf, type PictureSource } from "@/lib/user-photo";
+import { NO_PICTURE_COST_NOTE, PHOTO_CAPTION_NOTE, pictureSourceOf, type PictureSource } from "@/lib/user-photo";
 import { compileCaptionPrompt, type KeptPostExamples } from "@/lib/prompt-compiler";
 import { composeImagePrompt, pictureAspectRatio } from "@/lib/platform-norms";
 import {
@@ -166,7 +166,7 @@ export function BriefScreen({
   logoLibrary = [],
   postInputId = "",
   referencePhotos = [],
-  captionUsd = null,
+  photoCaptionUsd = null,
 }: {
   workspaceId: string;
   workspaceName: string;
@@ -183,7 +183,7 @@ export function BriefScreen({
   logoLibrary?: readonly LogoOption[];
   postInputId?: string;
   referencePhotos?: readonly ReferencePhotoChoice[];
-  captionUsd?: number | null;
+  photoCaptionUsd?: number | null;
 }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -222,7 +222,7 @@ export function BriefScreen({
         logoLibrary={logoLibrary}
         postInputId={postInputId}
         referencePhotos={referencePhotos}
-        captionUsd={captionUsd}
+        photoCaptionUsd={photoCaptionUsd}
         onDone={onDone}
       />
     </main>
@@ -243,7 +243,7 @@ function Editor({
   logoLibrary,
   postInputId,
   referencePhotos,
-  captionUsd,
+  photoCaptionUsd,
   onDone,
 }: {
   workspaceId: string;
@@ -259,7 +259,7 @@ function Editor({
   logoLibrary: readonly LogoOption[];
   postInputId: string;
   referencePhotos: readonly ReferencePhotoChoice[];
-  captionUsd: number | null;
+  photoCaptionUsd: number | null;
   onDone: (result: ShapeActionResult) => void;
 }) {
   const router = useRouter();
@@ -559,8 +559,8 @@ function Editor({
 
   const savedSource = pictureSourceOf(brief.pictureSource);
   const photoEstimate =
-    pictureMode === "user_photo" && captionUsd !== null
-      ? estimateCaptionOnlyCost(captionUsd, brief.variations, brief.handles.length)
+    pictureMode === "user_photo" && photoCaptionUsd !== null
+      ? estimateCaptionOnlyCost(photoCaptionUsd, brief.variations, brief.handles.length)
       : null;
   const shownEstimate = pictureMode === "user_photo" ? photoEstimate : estimate;
   const shownOver = shownEstimate ? overMonthlyBudget(shownEstimate.totalUsd, capUsd, spendUsd) : false;
@@ -1113,7 +1113,10 @@ function Editor({
             : costSentence(brief.variations, brief.handles.length)}
         </p>
         {pictureMode === "user_photo" ? (
-          <p className="mt-2 mb-4 text-sm text-muted">{NO_PICTURE_COST_NOTE}</p>
+          <div className="mt-2 mb-4 space-y-2 text-sm text-muted">
+            <p>{NO_PICTURE_COST_NOTE}</p>
+            <p>{PHOTO_CAPTION_NOTE}</p>
+          </div>
         ) : (
           <p className="mt-2 mb-4 text-sm text-muted">{IMAGE_REWRITE_NOTE}</p>
         )}

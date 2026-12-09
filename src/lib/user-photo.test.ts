@@ -11,6 +11,7 @@ import {
   referencePhotoProblem,
   reservesPictureCost,
   sniffOriginal,
+  versionOnePhotoPath,
 } from "@/lib/user-photo";
 
 const workspaceA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -34,6 +35,18 @@ test("picture buttons that call a model stay off for a photo, and redo both is c
   expect(redoBothPiece("user_photo", "image")).toBe("image");
   expect(redoBothPiece("ai", "both")).toBe("both");
   expect(photoRedoBothLabel("Redo caption · up to $0.18")).toBe("Redo both · caption only · up to $0.18");
+});
+
+test("version 1 is the draft JPEG, and another workspace's path is refused", () => {
+  const own = `${workspaceA}/${inputId}/picture.jpg`;
+  expect(versionOnePhotoPath(workspaceA, "ai", own)).toBeNull();
+  expect(versionOnePhotoPath(workspaceA, "user_photo", own)).toEqual({ path: own });
+  expect(versionOnePhotoPath(workspaceA, "user_photo", `${workspaceB}/${inputId}/picture.jpg`)).toEqual({
+    error: PHOTO_NOT_IN_WORKSPACE,
+  });
+  expect(versionOnePhotoPath(workspaceA, "user_photo", `${workspaceA}/${inputId}/../picture.jpg`)).toEqual({
+    error: PHOTO_NOT_IN_WORKSPACE,
+  });
 });
 
 test("a path or reference photo from another workspace is refused", () => {

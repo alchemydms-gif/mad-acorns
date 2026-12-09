@@ -6,7 +6,8 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { CostCeilingError, GatewayError, SpendCapError, generate, type GenerateRequest, type GenerateResult } from "@/lib/ai/gateway";
-import { imagePromptForSavedEdit } from "@/lib/image-prompt";
+import { IMAGE_PROMPT_ROW, imagePromptForSavedEdit } from "@/lib/image-prompt";
+import { PHOTO_CAPTION_ROW, photoCaptionCeilingUsd } from "@/lib/photo-caption";
 import { composeImagePrompt, pictureAspectRatio } from "@/lib/platform-norms";
 import { getModel } from "@/lib/ai/models";
 import { readPictureTier } from "@/lib/picture-tier";
@@ -554,14 +555,22 @@ export async function loadPostEstimate(
   supabase: SupabaseClient,
   variations: number,
   handleCount: number,
-): Promise<(PostEstimate & { captionUsd: number }) | null> {
+): Promise<(PostEstimate & { captionUsd: number; photoCaptionUsd: number | null }) | null> {
   try {
     const caption = await getModel(supabase, CAPTION_COST_ROW.assetType, CAPTION_COST_ROW.qualityTier);
     const pictureTier = await readPictureTier(supabase);
     const image = await getModel(supabase, IMAGE_COST_ROW.assetType, pictureTier);
     const estimate = estimatePostCost({ captionUsd: caption.maxCostUsd, imageUsd: image.maxCostUsd }, variations, handleCount);
     if (!estimate) return null;
-    return { ...estimate, captionUsd: caption.maxCostUsd };
+    let photoCaptionUsd: number | null = null;
+    try {
+      const vision = await getModel(supabase, PHOTO_CAPTION_ROW.assetType, PHOTO_CAPTION_ROW.qualityTier);
+      const alt = await getModel(supabase, IMAGE_PROMPT_ROW.assetType, IMAGE_PROMPT_ROW.qualityTier);
+      photoCaptionUsd = photoCaptionCeilingUsd(vision.maxCostUsd, alt.maxCostUsd);
+    } catch {
+      photoCaptionUsd = null;
+    }
+    return { ...estimate, captionUsd: caption.maxCostUsd, photoCaptionUsd };
   } catch {
     return null;
   }

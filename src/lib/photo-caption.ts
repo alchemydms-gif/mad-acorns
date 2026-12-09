@@ -1,0 +1,87 @@
+// A photo post's caption is one text call that also sees the shrunk JPEG.
+// The row is the standard text tier. Its model id and ceiling live in model_configs.
+// The cheap text tier cannot hold a caption prompt plus the photo's token reserve,
+// so this call does not use that row. The 25 MB original is never attached.
+// An AI-picture caption does not come through here and does not send a photo.
+
+import { Buffer } from "node:buffer";
+import type { GenerateImageInput, GenerateRequest } from "@/lib/ai/gateway";
+import type { CreativeBrief } from "@/lib/brief-schema";
+import { IMAGE_PROMPT_ROW } from "@/lib/image-prompt";
+import { compileCaptionPrompt, type KeptPostExamples } from "@/lib/prompt-compiler";
+import { isJpeg } from "@/lib/user-photo";
+
+export const PHOTO_CAPTION_ROW = { assetType: "text" as const, qualityTier: "standard" as const };
+
+// text/standard allows 8,000 prompt tokens before its output reservation.
+// The gateway counts one attached photo as 1,600 of those tokens.
+export const PHOTO_CAPTION_TOKEN_BUDGET = 8_000;
+export const PHOTO_IMAGE_TOKENS = 1_600;
+export const PHOTO_CAPTION_TEXT_BUDGET = PHOTO_CAPTION_TOKEN_BUDGET - PHOTO_IMAGE_TOKENS;
+
+const NO_KEPT_POSTS: KeptPostExamples = [];
+
+const PHOTO_LINE =
+  "Look at the attached photo. Write the caption so it fits what is actually visible in that photo, and follow the brief.";
+
+const INSTRUCTION = [
+  "Return JSON only, no markdown.",
+  '{"caption":"","hashtags":[],"altText":""}',
+  "caption is the post text without a trailing hashtag line, within the length below.",
+  "hashtags is the list of tags, each starting with #, within the count below.",
+  "altText is one short sentence describing only what is visible in the photo.",
+  "Follow this brief:",
+].join("\n");
+
+const DRIVING_INSTRUCTION = [
+  "Return JSON only, no markdown.",
+  '{"caption":"","hashtags":[],"altText":"","onImageText":"","subject":""}',
+  "caption is the post text without a trailing hashtag line, within the length below.",
+  "hashtags is the list of tags, each starting with #, within the count below.",
+  "altText is one short sentence describing only what is visible in the photo.",
+  "onImageText is the exact short text that must appear on the picture, or an empty string if the picture should have no text.",
+  "subject is the main thing in the photo, in a few words.",
+  "Do not mention onImageText or subject inside the caption.",
+  "Follow this brief:",
+].join("\n");
+
+function clip(value: string, max: number): string {
+  const chars = Array.from(value);
+  if (chars.length <= max) return value;
+  return chars.slice(0, max).join("");
+}
+
+export function jpegInput(bytes: Uint8Array): GenerateImageInput | null {
+  if (!isJpeg(bytes) || bytes.byteLength < 4) return null;
+  return { mediaType: "image/jpeg", base64: Buffer.from(bytes).toString("base64") };
+}
+
+export function photoCaptionCeilingUsd(visionUsd: number, altUsd: number): number | null {
+  if (!Number.isFinite(visionUsd) || !Number.isFinite(altUsd) || visionUsd < 0 || altUsd < 0) return null;
+  return (Math.round(visionUsd * 1_000_000) + Math.round(altUsd * 1_000_000)) / 1_000_000;
+}
+
+export function buildPhotoCaptionRequest(input: {
+  brief: CreativeBrief;
+  handleIndex: number;
+  workspaceId: string;
+  userId: string;
+  image: GenerateImageInput;
+  retry: boolean;
+}): GenerateRequest {
+  const handle = input.brief.handles[input.handleIndex];
+  const compiled = handle ? compileCaptionPrompt(input.brief, handle, NO_KEPT_POSTS) : "";
+  const instruction = input.handleIndex === 0 ? DRIVING_INSTRUCTION : INSTRUCTION;
+  const prefix = input.retry ? "Your previous reply was not valid JSON. Return only the JSON object.\n" : "";
+  const prompt = clip(`${prefix}${PHOTO_LINE}\n${instruction}\n${compiled}`, PHOTO_CAPTION_TEXT_BUDGET);
+  return {
+    workspaceId: input.workspaceId,
+    userId: input.userId,
+    assetType: PHOTO_CAPTION_ROW.assetType,
+    qualityTier: PHOTO_CAPTION_ROW.qualityTier,
+    prompt,
+    images: [input.image],
+  };
+}
+
+export const PHOTO_ALT_ROW = IMAGE_PROMPT_ROW;

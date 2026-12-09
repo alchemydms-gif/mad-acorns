@@ -16,6 +16,7 @@ import {
   GatewayError,
   SpendCapError,
   generate,
+  type GenerateImageInput,
   type GenerateRequest,
   type GenerateResult,
 } from "@/lib/ai/gateway";
@@ -33,6 +34,8 @@ import {
   withDifferentComposition,
   type PictureTakes,
 } from "@/lib/picture-take";
+import { describePicture } from "@/lib/alt-text";
+import { buildPhotoCaptionRequest, jpegInput } from "@/lib/photo-caption";
 import { compileCaptionPrompt, type KeptPostExamples } from "@/lib/prompt-compiler";
 import {
   CAPTION_BAD_MESSAGE,
@@ -59,7 +62,7 @@ import {
   type ReferenceImage,
   type ReferencePhoto,
 } from "@/lib/reference-photos";
-import { CHOOSE_PHOTO_MESSAGE, type OriginalBucket } from "@/lib/user-photo";
+import { CHOOSE_PHOTO_MESSAGE, PHOTO_READ_MESSAGE, type OriginalBucket } from "@/lib/user-photo";
 
 const NO_KEPT_POSTS: KeptPostExamples = [];
 const PROMPT_MAX = 16_000;
@@ -517,6 +520,20 @@ type ProducedCaption =
   | { error: string };
 type ProducedImage = { file: ImageFile; warning: string; calls: HistoryCall[] } | { error: string };
 
+function captionRequest(input: {
+  brief: CreativeBrief;
+  handleIndex: number;
+  workspaceId: string;
+  userId: string;
+  retry: boolean;
+  image: GenerateImageInput | null;
+}): GenerateRequest {
+  if (!input.image) {
+    return buildCaptionRequest(input);
+  }
+  return buildPhotoCaptionRequest({ ...input, image: input.image });
+}
+
 async function produceCaption(input: {
   call: GenerateFn;
   brief: CreativeBrief;
@@ -524,32 +541,22 @@ async function produceCaption(input: {
   workspaceId: string;
   userId: string;
   warning: string;
+  image?: GenerateImageInput | null;
 }): Promise<ProducedCaption> {
   let warning = input.warning;
   let parts: CaptionParts | null = null;
   let pictureMatch = normalizePictureMatch("", "", "");
   const calls: HistoryCall[] = [];
+  const image = input.image ?? null;
   try {
-    const firstRequest = buildCaptionRequest({
-      brief: input.brief,
-      handleIndex: input.handleIndex,
-      workspaceId: input.workspaceId,
-      userId: input.userId,
-      retry: false,
-    });
+    const firstRequest = captionRequest({ ...input, image, retry: false });
     const first = await input.call(firstRequest);
     warning = remembered(warning, first);
     calls.push(...callsFor(first, firstRequest.prompt));
     parts = parseCaptionReply(first.reply);
     if (parts) pictureMatch = parsePictureMatch(first.reply, parts.caption);
     if (!parts) {
-      const retryRequest = buildCaptionRequest({
-        brief: input.brief,
-        handleIndex: input.handleIndex,
-        workspaceId: input.workspaceId,
-        userId: input.userId,
-        retry: true,
-      });
+      const retryRequest = captionRequest({ ...input, image, retry: true });
       const second = await input.call(retryRequest);
       warning = remembered(warning, second);
       calls.push(...callsFor(second, retryRequest.prompt));
@@ -560,6 +567,19 @@ async function produceCaption(input: {
     return { error: modelProblem(error, "caption") };
   }
   if (!parts) return { error: CAPTION_BAD_MESSAGE };
+  if (image) {
+    const described = await describePicture({
+      workspaceId: input.workspaceId,
+      userId: input.userId,
+      image,
+      previousAlt: parts.altText,
+      hint: parts.caption,
+      generateImpl: input.call,
+    });
+    if (!described.stale && described.altText) parts = { ...parts, altText: described.altText };
+    calls.push(...described.calls);
+    if (described.warning) warning = warning ? `${warning} ${described.warning}` : described.warning;
+  }
   return { parts, pictureMatch, warning, calls };
 }
 
@@ -610,6 +630,8 @@ export async function makePost(input: {
   const usePhoto = brief.pictureSource === "user_photo";
   const userPhoto = usePhoto ? input.userPhoto ?? null : null;
   if (usePhoto && !userPhoto) return { error: CHOOSE_PHOTO_MESSAGE, complete: false };
+  const photoImage = userPhoto ? jpegInput(userPhoto.bytes) : null;
+  if (usePhoto && !photoImage) return { error: PHOTO_READ_MESSAGE, complete: false };
   if (!usePhoto) {
     const photoProblem = postPhotoProblem(referencePhotosFromBrief(brief.inspiration.items));
     if (photoProblem) return { error: photoProblem, complete: false };
@@ -644,6 +666,7 @@ export async function makePost(input: {
         workspaceId: input.workspaceId,
         userId: input.userId,
         warning,
+        image: photoImage,
       });
       if ("error" in produced) return { error: produced.error, complete: false };
       warning = produced.warning;
@@ -714,6 +737,7 @@ export async function redoCaptionPiece(input: {
   userId: string;
   variant: number;
   handleId: string;
+  photo?: GenerateImageInput | null;
   generateImpl?: GenerateFn;
   onCaption: (caption: MadeCaption) => Promise<void>;
 }): Promise<MakeResult> {
@@ -721,6 +745,8 @@ export async function redoCaptionPiece(input: {
   const handle = input.brief.handles[handleIndex];
   if (!handle) return { error: REDO_MISSING_MESSAGE, complete: false };
   const call = input.generateImpl ?? ((request: GenerateRequest) => generate(request));
+  const photo = input.photo ?? null;
+  if (input.brief.pictureSource === "user_photo" && !photo) return { error: PHOTO_READ_MESSAGE, complete: false };
   const produced = await produceCaption({
     call,
     brief: input.brief,
@@ -728,6 +754,7 @@ export async function redoCaptionPiece(input: {
     workspaceId: input.workspaceId,
     userId: input.userId,
     warning: "",
+    image: photo,
   });
   if ("error" in produced) return { error: produced.error, complete: false };
   try {
@@ -837,6 +864,7 @@ export async function redoCaptionAndImage(input: {
   pictureTakes?: PictureTakes;
   referenceImages?: readonly ReferenceImage[];
   logoCorners?: readonly LogoCorner[];
+  photo?: GenerateImageInput | null;
   generateImpl?: GenerateFn;
   fetchImpl?: typeof fetch;
   onCaption: (caption: MadeCaption) => Promise<void>;
@@ -845,6 +873,19 @@ export async function redoCaptionAndImage(input: {
   const handleIndex = input.brief.handles.findIndex((handle) => handle.id === input.handleId);
   const handle = input.brief.handles[handleIndex];
   if (!handle) return { error: REDO_MISSING_MESSAGE, captionSaved: false, imageSaved: false };
+  if (input.brief.pictureSource === "user_photo") {
+    const caption = await redoCaptionPiece({
+      brief: input.brief,
+      workspaceId: input.workspaceId,
+      userId: input.userId,
+      variant: input.variant,
+      handleId: input.handleId,
+      photo: input.photo,
+      generateImpl: input.generateImpl,
+      onCaption: input.onCaption,
+    });
+    return { error: caption.error, captionSaved: caption.complete, imageSaved: false };
+  }
   const photoProblem = postPhotoProblem(input.referenceImages ?? []);
   if (photoProblem) return { error: photoProblem, captionSaved: false, imageSaved: false };
   const call = input.generateImpl ?? ((request: GenerateRequest) => generate(request));

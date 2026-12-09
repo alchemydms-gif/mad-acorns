@@ -260,7 +260,9 @@ Approved plan for the picture source. The default stays **Make an AI picture**, 
 - Text and logo positions carry over to new versions.
 - Crop, rotate (quarter turns only), and brightness are done in code.
 - An AI edit gets a copy without text or logo, and those are drawn back on top. "Back to my original photo" stays available.
-- A photo post does not call the picture model and does not reserve or charge a picture cost. The caption still does, including its cost and the monthly cap. The photo is version 1 (`source = user_photo`). Redo picture, Change with my notes, and Precise edit stay off for that version until a later update edits the photo itself. Redo both rewrites the caption only, so it does not replace the photo with an AI picture.
+- A photo post does not call the picture model and does not reserve or charge a picture cost. The photo is version 1 (`source = user_photo`). Redo picture, Change with my notes, and Precise edit stay off for that version until a later update edits the photo itself. Redo both rewrites the caption only, so it does not replace the photo with an AI picture.
+- The caption and its hashtags are written by the standard text model, which looks at the shrunk JPEG together with the brief. The model id stays in the model config table. The 25 MB original is not sent. Alt text is one short sentence written from that same photo, the same way alt text is rewritten when an AI picture changes.
+- Those are paid text calls. Each is reserved before it runs, settled to the real cost after, and released when nothing was charged. The cost is recorded, counted toward the monthly cap, and shown the same way a caption cost is shown. If the vision call fails, the draft is left as it was and the page says to try again. An AI picture does not make this call.
 
 **Open questions for Dave**
 

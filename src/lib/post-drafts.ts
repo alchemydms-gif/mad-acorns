@@ -31,7 +31,8 @@ import {
   type ReferenceImage,
   type ReferencePhoto,
 } from "@/lib/reference-photos";
-import { loadUserPhotoBytes } from "@/lib/user-photo-store";
+import { photoCaptionCeilingUsd } from "@/lib/photo-caption";
+import { loadUserPhotoBytes, loadVersionOnePhoto } from "@/lib/user-photo-store";
 import { PHOTO_EDIT_LATER, pictureSourceOf, redoBothPiece, type PictureSource } from "@/lib/user-photo";
 import {
   callsWithPictureMatch,
@@ -783,6 +784,7 @@ async function viewFrom(
   const takes = await takeRows(supabase, located, draftIds);
   const pictures = await pictureRows(supabase, located, draftIds);
   const ceilings = await loadRedoCeilings(supabase);
+  const captionUsd = located.brief.pictureSource === "user_photo" ? ceilings.photoCaptionUsd : ceilings.captionUsd;
   const editPrices = await loadPictureEditPrices(supabase);
   const variants: DraftVariantView[] = [];
   let pictureNote = "";
@@ -861,7 +863,7 @@ async function viewFrom(
     notice,
     canFinish: pinnedDraftId ? false : progress !== "ready",
     pictureNote,
-    captionRedoLabel: redoControlLabel("caption", ceilings.captionUsd),
+    captionRedoLabel: redoControlLabel("caption", captionUsd),
     imageRedoLabel: redoControlLabel("image", pictureRedoUsd(ceilings.imageUsd, ceilings.rewriteUsd)),
     notesEditLabel: notesEditLabel(editPrices.notesUsd),
     preciseEditLabel: preciseEditLabel(editPrices.preciseUsd),
@@ -1374,11 +1376,12 @@ export async function editCurrentPicture(
 
 export async function loadRedoCeilings(
   supabase: SupabaseClient,
-): Promise<{ captionUsd: number | null; imageUsd: number | null; rewriteUsd: number | null }> {
+): Promise<{ captionUsd: number | null; imageUsd: number | null; rewriteUsd: number | null; photoCaptionUsd: number | null }> {
   const pictureTier = await readPictureTier(supabase);
   let captionUsd: number | null = null;
   let imageUsd: number | null = null;
   let rewriteUsd: number | null = null;
+  let photoCaptionUsd: number | null = null;
   try {
     captionUsd = (await getModel(supabase, CAPTION_COST_ROW.assetType, CAPTION_COST_ROW.qualityTier)).maxCostUsd;
   } catch {
@@ -1394,7 +1397,13 @@ export async function loadRedoCeilings(
   } catch {
     rewriteUsd = null;
   }
-  return { captionUsd, imageUsd, rewriteUsd };
+  try {
+    const vision = await getModel(supabase, "text", "standard");
+    photoCaptionUsd = photoCaptionCeilingUsd(vision.maxCostUsd, rewriteUsd ?? 0);
+  } catch {
+    photoCaptionUsd = null;
+  }
+  return { captionUsd, imageUsd, rewriteUsd, photoCaptionUsd };
 }
 
 function shownReferencePhotos(
@@ -1586,6 +1595,7 @@ export async function applyDraftRedo(
     previousAlt?: string;
     pictureTakes?: PictureTakes;
     referenceImages?: readonly ReferenceImage[];
+    photo?: GenerateImageInput | null;
     noticeDraftId?: string;
     userId: string;
     pictureTier: PictureTier;
@@ -1624,6 +1634,7 @@ export async function applyDraftRedo(
       pictureTakes: input.pictureTakes,
       referenceImages: input.referenceImages,
       logoCorners,
+      photo: input.photo,
       generateImpl: input.generateImpl,
       onCaption: async (caption) => {
         await saveCaptionTake(supabase, located, input.draftId, caption);
@@ -1645,6 +1656,7 @@ export async function applyDraftRedo(
       userId: input.userId,
       variant: input.variant,
       handleId: input.handleId,
+      photo: input.photo,
       generateImpl: input.generateImpl,
       onCaption: async (caption) => {
         await saveCaptionTake(supabase, located, input.draftId, caption);
@@ -1704,6 +1716,8 @@ export async function redoDraftById(
   const pictureSource = shownPictureSource(pinned.row, pictures);
   if (pictureSource === "user_photo" && input.piece === "image") return { error: PHOTO_EDIT_LATER, saved: false };
   const piece = redoBothPiece(pictureSource, input.piece);
+  const photo = await loadVersionOnePhoto(supabase, input.workspaceId, pictureSource, pinned.row.image_path);
+  if (photo && "error" in photo) return { error: photo.error, saved: false };
   const references =
     piece === "caption"
       ? { images: [] as ReferenceImage[] }
@@ -1725,6 +1739,7 @@ export async function redoDraftById(
     previousAlt: altForChoice(pictures, pinned.row.choice, firstCaptionAlt(pinned.located.brief, captions, takes, pinned.row.id)),
     pictureTakes: takesForDraft(pinned.row.calls, pictures, pinned.row.id),
     referenceImages: references.images,
+    photo: photo && "image" in photo ? photo.image : null,
     noticeDraftId: pinned.row.id,
     userId: input.userId,
     pictureTier: await readPictureTier(supabase),
@@ -1757,6 +1772,8 @@ export async function redoCurrentPiece(
   const pictureSource = shownPictureSource(row, pictures);
   if (pictureSource === "user_photo" && input.piece === "image") return { error: PHOTO_EDIT_LATER, saved: false };
   const piece = redoBothPiece(pictureSource, input.piece);
+  const photo = await loadVersionOnePhoto(supabase, input.workspaceId, pictureSource, row.image_path);
+  if (photo && "error" in photo) return { error: photo.error, saved: false };
   const references =
     piece === "caption"
       ? { images: [] as ReferenceImage[] }
@@ -1774,6 +1791,7 @@ export async function redoCurrentPiece(
     previousAlt: altForChoice(pictures, row.choice, firstCaptionAlt(located.brief, captions, takes, row.id)),
     pictureTakes: takesForDraft(row.calls, pictures, row.id),
     referenceImages: references.images,
+    photo: photo && "image" in photo ? photo.image : null,
     userId: input.userId,
     pictureTier: await readPictureTier(supabase),
     generateImpl: input.generateImpl,
