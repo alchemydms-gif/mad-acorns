@@ -2232,6 +2232,7 @@ test("another workspace cannot read or use a photo original or a reference photo
   const memberA = sessions.memberA;
   const ownerB = sessions.ownerB;
   if (!admin || !memberA || !ownerB) throw new Error("photo setup missing");
+  const db = admin;
 
   const bucket = "post-photo-originals";
   const png = Buffer.from(
@@ -2239,14 +2240,14 @@ test("another workspace cannot read or use a photo original or a reference photo
     "base64",
   );
   async function openInput(workspaceId: string, note: string) {
-    const existing = await admin
+    const existing = await db
       .from("post_inputs")
       .select("id")
       .eq("workspace_id", workspaceId)
       .eq("status", "open")
       .maybeSingle();
     if (existing.data?.id) return { id: String(existing.data.id), created: false };
-    const created = await admin.from("post_inputs").insert({ workspace_id: workspaceId, note, status: "open" }).select("id").single();
+    const created = await db.from("post_inputs").insert({ workspace_id: workspaceId, note, status: "open" }).select("id").single();
     if (created.error || !created.data) throw new Error(created.error?.message ?? "post input");
     return { id: String(created.data.id), created: true };
   }
