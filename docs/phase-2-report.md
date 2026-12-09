@@ -215,6 +215,8 @@ Still open from the requirements list, and not settled in these pull requests: w
 
 **New-post photos are shrunk on the device** with `src/lib/client-image-shrink.ts` before upload (What's on your mind, and Use your own photo). The 4 MB check stays. No database change.
 
+**Two clicks can no longer both pass the monthly cap.** Done. Before a paid call, the database locks that workspace, adds up this month's settled spend and any open holds, and writes the hold in that same step. A second click that would go over the cap gets the usual monthly-cap message. When the call charges, the hold is settled to the real cost. When it does not charge, the hold is released. A hold still open after 15 minutes stops counting, so a crash cannot block the cap forever. The next reservation for that workspace also marks those old holds released. Run `supabase/migrations/20261209000000_cap_reserve_lock.sql` in the Supabase SQL editor before merging. The current app does not call the new function, so running the file first does not change what people see today. The live site is [www.madacorns.com](https://www.madacorns.com).
+
 ## Open items
 
 **Custom SMTP before anyone else is invited.** Supabase's built-in email sender is for trying sign-in out. It is rate limited, about 2 messages an hour, and it is not meant for real family use (`docs/family-invites.md`, section 6). The live sender is Resend. Dave turns custom SMTP on himself in the Supabase dashboard (Authentication, then Emails, then SMTP Settings). The password stays in that form. It does not go in the repo, in chat, or in Vercel.
@@ -223,7 +225,6 @@ Still open from the requirements list, and not settled in these pull requests: w
 
 - **The typical price mixes every recent text call.** Until real captions exist, "Typically about" averages ideas, briefs, and picture-prompt rewrites, then multiplies by the number of handles.
 - **A signed thumbnail link lasts 15 minutes.** Reload the page if a photo goes blank. Anyone who is handed that link can open that one file until it expires. People outside the workspace cannot create a link.
-- **Two clicks at the same moment can both pass the monthly cap.** The app reads this month's spend, then calls the model. It does not hold a lock between those two steps. Pull request #19 already records a paid call when the cost log fails to save. The overlap itself was not part of Phase 2. At a $5 cap the extra is small.
 - **The questions screen's "$0.05" line is the mock's sentence**, not the live ceiling. The live ceiling is on Check the brief.
 
 ## Tests and the checks that must pass

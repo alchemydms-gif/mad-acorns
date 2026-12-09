@@ -94,6 +94,7 @@ function setup(options: {
   const inserted: Record<string, unknown>[] = [];
   const requests: { url: string; init?: RequestInit }[] = [];
   const spendReads: ({ monthly_spend_cap_usd: string; spend_usd: string } | null)[] = [];
+  const rpcCalls: { name: string; args: Record<string, unknown> }[] = [];
   let responseIndex = 0;
   const fetchImpl = (async (url: string, init?: RequestInit) => {
     requests.push({ url: String(url), init });
@@ -146,28 +147,7 @@ function setup(options: {
         return { select: () => filter };
       }
       if (table === "workspace_monthly_spend") {
-        return {
-          select: () => {
-            const filter = {
-              eq() {
-                return filter;
-              },
-              maybeSingle() {
-                const row = spendRows[Math.min(spendIndex, spendRows.length - 1)] ?? null;
-                spendIndex += 1;
-                spendReads.push(row);
-                return Promise.resolve({
-                  data: row,
-                  error: options.spendError ? { message: options.spendError } : null,
-                });
-              },
-              single() {
-                return this.maybeSingle();
-              },
-            };
-            return filter;
-          },
-        };
+        throw new Error("cap check must use reserve_spend");
       }
       if (table === "generations") {
         return {
@@ -195,6 +175,50 @@ function setup(options: {
       }
       throw new Error(`unexpected table ${table}`);
     },
+    rpc(name: string, args: Record<string, unknown> = {}) {
+      rpcCalls.push({ name, args });
+      if (name === "settle_spend" || name === "release_spend") {
+        return Promise.resolve({ data: { ok: true, code: name === "settle_spend" ? "settled" : "released" }, error: null });
+      }
+      if (name !== "reserve_spend") {
+        return Promise.resolve({ data: null, error: { message: `unexpected rpc ${name}` } });
+      }
+      const row = spendRows[Math.min(spendIndex, spendRows.length - 1)] ?? null;
+      spendIndex += 1;
+      spendReads.push(row);
+      if (options.spendError) {
+        return Promise.resolve({ data: null, error: { message: options.spendError } });
+      }
+      if (!row) return Promise.resolve({ data: { ok: false, code: "missing" }, error: null });
+      const cap = moneyMicros(row.monthly_spend_cap_usd);
+      const spent = moneyMicros(row.spend_usd);
+      const ceiling = moneyMicros(args.p_ceiling_usd);
+      if (cap === 0 || spent + ceiling > cap) {
+        return Promise.resolve({
+          data: {
+            ok: false,
+            code: "cap",
+            cap_usd: row.monthly_spend_cap_usd,
+            spent_usd: row.spend_usd,
+            held_usd: "0.000000",
+            ceiling_usd: args.p_ceiling_usd,
+          },
+          error: null,
+        });
+      }
+      return Promise.resolve({
+        data: {
+          ok: true,
+          hold_id: `hold-${spendIndex}`,
+          code: "reserved",
+          cap_usd: row.monthly_spend_cap_usd,
+          spent_usd: row.spend_usd,
+          held_usd: "0.000000",
+          ceiling_usd: args.p_ceiling_usd,
+        },
+        error: null,
+      });
+    },
   } as unknown as SupabaseClient;
 
   return {
@@ -202,7 +226,17 @@ function setup(options: {
     inserted,
     requests,
     spendReads,
+    rpcCalls,
   };
+}
+
+function moneyMicros(value: unknown): number {
+  const text = String(value ?? "").trim();
+  if (!text) return 0;
+  const negative = text.startsWith("-");
+  const [whole, fraction = ""] = text.replace("-", "").split(".");
+  const digits = (fraction + "000000").slice(0, 6);
+  return (negative ? -1 : 1) * (Number(whole) * 1_000_000 + Number(digits));
 }
 
 function consoleSpies() {
@@ -212,23 +246,31 @@ function consoleSpies() {
 }
 
 test("refuses when spend plus the worst case would exceed the cap", async () => {
-  const { deps, requests, inserted } = setup({
+  const { deps, requests, inserted, rpcCalls } = setup({
     spend: { monthly_spend_cap_usd: "0.100000", spend_usd: "0.100000" },
   });
   await expect(generate(request, deps)).rejects.toBeInstanceOf(SpendCapError);
   await expect(generate(request, deps)).rejects.toThrow(/\$0\.000109/);
   expect(requests).toHaveLength(0);
   expect(inserted).toHaveLength(0);
+  expect(rpcCalls.map((call) => call.name)).toEqual(["reserve_spend", "reserve_spend"]);
+  expect(rpcCalls[0]?.args).toMatchObject({
+    p_workspace_id: workspaceId,
+    p_user_id: userId,
+    p_ceiling_usd: "0.000109",
+    p_kind: "text",
+  });
 });
 
 test("refuses when the worst case is over the model ceiling, with no OpenRouter call", async () => {
-  const { deps, requests, inserted } = setup({
+  const { deps, requests, inserted, rpcCalls } = setup({
     model: { ...draft, max_cost_usd: "0.000050" },
     spend: { monthly_spend_cap_usd: "10", spend_usd: "0" },
   });
   await expect(generate(request, deps)).rejects.toBeInstanceOf(CostCeilingError);
   expect(requests).toHaveLength(0);
   expect(inserted).toHaveLength(0);
+  expect(rpcCalls).toHaveLength(0);
 });
 
 test("refuses video and audio because OpenRouter has no price ceiling for them", async () => {
@@ -255,7 +297,7 @@ test("refuses when the monthly cap is 0, even for a free model", async () => {
 test("allows a call that lands on the cap, logs the row, and records provider cost", async () => {
   process.env.OPENROUTER_MODEL = "vendor/should-not-run";
   try {
-    const { deps, requests, inserted } = setup({
+    const { deps, requests, inserted, rpcCalls } = setup({
       spend: { monthly_spend_cap_usd: "0.100109", spend_usd: "0.100000" },
     });
     const result = await generate(request, deps);
@@ -293,6 +335,8 @@ test("allows a call that lands on the cap, logs the row, and records provider co
     expect(body.modalities).toBeUndefined();
     expect(result.warning).toBeUndefined();
     expect(requests[0]?.url).toBe("https://openrouter.ai/api/v1/chat/completions");
+    expect(rpcCalls.map((call) => call.name)).toEqual(["reserve_spend", "settle_spend"]);
+    expect(rpcCalls[1]?.args.p_cost_usd).toBe("0.012345");
   } finally {
     delete process.env.OPENROUTER_MODEL;
   }
@@ -1035,7 +1079,7 @@ test("a failed OpenRouter call logs nothing billable", async () => {
     { body: { choices: [{ message: { content: "  " } }], usage: { cost: 0.01, prompt_tokens: 3 } } },
   ];
   for (const options of cases) {
-    const { deps, inserted, requests } = setup(options);
+    const { deps, inserted, requests, rpcCalls } = setup(options);
     const error = await generate(request, deps).then(
       () => null,
       (caught: unknown) => caught,
@@ -1044,16 +1088,18 @@ test("a failed OpenRouter call logs nothing billable", async () => {
     expect(error).not.toBeInstanceOf(SpendCapError);
     expect(inserted).toHaveLength(0);
     expect(requests.length).toBeLessThanOrEqual(1);
+    expect(rpcCalls.map((call) => call.name)).toEqual(["reserve_spend", "release_spend"]);
   }
 });
 
 test("the log insert failure does not call OpenRouter again", async () => {
   const spies = consoleSpies();
   try {
-    const { deps, requests, inserted } = setup({ insertError: "disk full" });
+    const { deps, requests, inserted, rpcCalls } = setup({ insertError: "disk full" });
     const result = await generate(request, deps);
     expect(requests).toHaveLength(1);
     expect(inserted).toHaveLength(3);
+    expect(rpcCalls.map((call) => call.name)).toEqual(["reserve_spend", "release_spend"]);
     expect(result.costLogged).toBe(false);
     expect(result.costUsd).toBe(0.012345);
     expect(result.warning).toMatch(/could not be saved to the generation log/);

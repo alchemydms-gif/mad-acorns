@@ -18,6 +18,12 @@
 // Image standard and best store a temporary flat ceiling until a measured
 // call replaces it. The cap check still reserves that estimate. It does not
 // reserve the measured charge, which is only known after the call.
+// The monthly cap check and the hold are one database call, reserve_spend.
+// It locks the workspace, counts this month's settled spend and open holds,
+// and inserts the hold or returns a refusal. settle_spend records the real
+// cost after a charge is saved. release_spend drops the hold when the call
+// does not charge, including a failed log write. An open hold older than
+// 15 minutes does not count.
 // cost_usd is the charge OpenRouter reports in usage.cost. If that field is
 // missing, one lookup of /api/v1/generation by the returned gen- id supplies
 // total_cost. If both are missing, cost_usd is the estimate already reserved
@@ -1305,9 +1311,10 @@ type CallContext = {
 };
 
 type ModelAttempt =
-  | { kind: "ok"; parsed: PricedCall; ceilingMicros: number }
+  | { kind: "ok"; holdId: string; parsed: PricedCall; ceilingMicros: number }
   | {
       kind: "refused";
+      holdId: string | null;
       costMicros: number | null;
       costIsActual: boolean;
       providerGenerationId: string;
@@ -1326,6 +1333,85 @@ type RefusalRecord = {
   ceilingMicros: number;
   calledAt: string;
 };
+
+type SpendRpc = {
+  ok?: boolean;
+  code?: string;
+  hold_id?: unknown;
+  cap_usd?: unknown;
+  spent_usd?: unknown;
+  held_usd?: unknown;
+};
+
+function spendKind(ctx: CallContext): string {
+  if (ctx.assetType === "image" && ctx.imageInput === "edit") return "image_edit";
+  if (ctx.assetType === "image" && ctx.imageInput === "reference") return "image_reference";
+  return ctx.assetType;
+}
+
+function capRefusalMessage(reservedMicros: number, result: SpendRpc): string {
+  const cap = toMicros(result.cap_usd);
+  if (cap === 0) return "This workspace's monthly cap is $0, so generation is turned off.";
+  const spent = toMicros(result.spent_usd) ?? 0;
+  const held = toMicros(result.held_usd) ?? 0;
+  const left = cap === null ? 0 : Math.max(cap - spent - held, 0);
+  return `This call could cost up to ${dollars(reservedMicros)} and ${dollars(left)} is left this month.`;
+}
+
+function logHold(event: string, ctx: CallContext, holdId: string, detail: string): void {
+  console.error(
+    `${event} ${JSON.stringify({ holdId, workspaceId: ctx.workspaceId, detail: scrub(detail, ctx.apiKey).slice(0, 200) })}`,
+  );
+}
+
+// One database step: lock the workspace, count settled spend and open holds,
+// and insert the hold. A refusal is a result, not a second read of the view.
+async function reserveSpend(ctx: CallContext, reservedMicros: number, kind: string): Promise<string> {
+  const response = await ctx.supabase.rpc("reserve_spend", {
+    p_workspace_id: ctx.workspaceId,
+    p_ceiling_usd: (reservedMicros / MICRO).toFixed(6),
+    p_kind: kind,
+    p_user_id: ctx.userId,
+  });
+  if (response.error) {
+    throw new GatewayError(scrub(`Could not read this month's spend: ${response.error.message}`, ctx.apiKey));
+  }
+  const result = asRecord(response.data);
+  if (!result) throw new GatewayError("Could not read this month's spend.");
+  if (result.ok === true && typeof result.hold_id === "string" && result.hold_id.length > 0) {
+    return result.hold_id;
+  }
+  if (result.code === "cap") throw new SpendCapError(capRefusalMessage(reservedMicros, result));
+  if (result.code === "missing") throw new GatewayError("That workspace has no spend record.", 404);
+  throw new GatewayError("Could not reserve this month's spend.", 403);
+}
+
+async function settleSpend(ctx: CallContext, holdId: string, costUsd: number): Promise<void> {
+  try {
+    const response = await ctx.supabase.rpc("settle_spend", {
+      p_hold_id: holdId,
+      p_cost_usd: costUsd.toFixed(6),
+    });
+    const result = asRecord(response.data);
+    if (response.error || !result || result.ok !== true) {
+      logHold("spend_hold_settle_failed", ctx, holdId, response.error?.message ?? String(result?.code ?? "not settled"));
+    }
+  } catch (error) {
+    logHold("spend_hold_settle_failed", ctx, holdId, error instanceof Error ? error.message : "settle failed");
+  }
+}
+
+async function releaseSpend(ctx: CallContext, holdId: string): Promise<void> {
+  try {
+    const response = await ctx.supabase.rpc("release_spend", { p_hold_id: holdId });
+    const result = asRecord(response.data);
+    if (response.error || !result || result.ok !== true) {
+      logHold("spend_hold_release_failed", ctx, holdId, response.error?.message ?? String(result?.code ?? "not released"));
+    }
+  } catch (error) {
+    logHold("spend_hold_release_failed", ctx, holdId, error instanceof Error ? error.message : "release failed");
+  }
+}
 
 function declined(modelId: string, apiKey: string, prior: RefusalRecord | null = null): GatewayError {
   const error = new GatewayError(scrub(`${modelId} declined this prompt. No image was made.`, apiKey), 422);
@@ -1401,25 +1487,8 @@ async function attemptModel(model: ModelChoice, ctx: CallContext, requestedAspec
     );
   }
 
-  const spend = await ctx.supabase
-    .from("workspace_monthly_spend")
-    .select("monthly_spend_cap_usd, spend_usd")
-    .eq("workspace_id", ctx.workspaceId)
-    .maybeSingle();
-  if (spend.error) {
-    throw new GatewayError(scrub(`Could not read this month's spend: ${spend.error.message}`, ctx.apiKey));
-  }
-  if (!spend.data) throw new GatewayError("That workspace has no spend record.", 404);
-  const cap = toMicros(spend.data.monthly_spend_cap_usd);
-  const spent = toMicros(spend.data.spend_usd);
-  if (cap === null || spent === null) throw new GatewayError("Spend figures are not valid numbers.");
-  if (cap === 0 || spent + reserved > cap) {
-    throw new SpendCapError(
-      cap === 0
-        ? "This workspace's monthly cap is $0, so generation is turned off."
-        : `This call could cost up to ${dollars(reserved)} and ${dollars(Math.max(cap - spent, 0))} is left this month.`,
-    );
-  }
+  const holdId = await reserveSpend(ctx, reserved, spendKind(ctx));
+  try {
   if (!ctx.apiKey) throw new GatewayError("OPENROUTER_API_KEY is not set.", 503);
 
   const endpoint = imageApi ? OPENROUTER_IMAGES_URL : OPENROUTER_URL;
@@ -1508,8 +1577,11 @@ async function attemptModel(model: ModelChoice, ctx: CallContext, requestedAspec
           costIsActual = true;
         }
       }
+      const charged = costMicros !== null && costMicros > 0;
+      if (!charged) await releaseSpend(ctx, holdId);
       return {
         kind: "refused",
+        holdId: charged ? holdId : null,
         costMicros,
         costIsActual,
         providerGenerationId,
@@ -1538,7 +1610,11 @@ async function attemptModel(model: ModelChoice, ctx: CallContext, requestedAspec
     throw new GatewayError(message);
   }
 
-  return { kind: "ok", parsed: await priceCall(parsed, reserved, ctx), ceilingMicros: ceiling };
+  return { kind: "ok", holdId, parsed: await priceCall(parsed, reserved, ctx), ceilingMicros: ceiling };
+  } catch (error) {
+    await releaseSpend(ctx, holdId);
+    throw error;
+  }
 }
 
 async function recordRefusal(model: ModelChoice, attempt: Extract<ModelAttempt, { kind: "refused" }>, ctx: CallContext): Promise<RefusalRecord> {
@@ -1602,8 +1678,10 @@ async function recordRefusal(model: ModelChoice, attempt: Extract<ModelAttempt, 
       },
       ctx.apiKey,
     );
+    if (attempt.holdId) await releaseSpend(ctx, attempt.holdId);
     return { ...uncharged, costMicros, costIsActual: attempt.costIsActual, generationId: "", logged: false };
   }
+  if (attempt.holdId) await settleSpend(ctx, attempt.holdId, costMicros / MICRO);
   return {
     ...uncharged,
     costMicros,
@@ -1665,6 +1743,9 @@ async function completeCall(
       },
       ctx.apiKey,
     );
+    await releaseSpend(ctx, attempt.holdId);
+  } else {
+    await settleSpend(ctx, attempt.holdId, parsed.costUsd);
   }
 
   const charged = toMicros(parsed.costUsd);

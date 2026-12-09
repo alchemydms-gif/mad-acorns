@@ -1045,12 +1045,6 @@ async function versionViews(
   return views;
 }
 
-function moneyMicros(value: unknown): number | null {
-  if (typeof value === "string" && value.trim()) value = Number(value.trim());
-  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return null;
-  return Math.round(value * 1_000_000);
-}
-
 export async function loadPictureEditPrices(
   supabase: SupabaseClient,
 ): Promise<{ notesUsd: number | null; preciseUsd: number | null; notesMicros: number; preciseMicros: number }> {
@@ -1062,8 +1056,8 @@ export async function loadPictureEditPrices(
     if (fluxMicros <= 0 || gptMicros <= 0) {
       return { notesUsd: null, preciseUsd: null, notesMicros: 0, preciseMicros: 0 };
     }
-    // The button shows the alt-text read as well. The budget check below stays
-    // the picture call, so a failed read does not block the edit.
+    // The button shows the alt-text read as well. The monthly cap is reserved
+    // inside generate() for the picture call, so a failed read does not block the edit.
     let altMicros = 0;
     try {
       altMicros = Math.round((await getModel(supabase, IMAGE_PROMPT_ROW.assetType, IMAGE_PROMPT_ROW.qualityTier)).maxCostUsd * 1_000_000);
@@ -1078,26 +1072,6 @@ export async function loadPictureEditPrices(
     };
   } catch {
     return { notesUsd: null, preciseUsd: null, notesMicros: 0, preciseMicros: 0 };
-  }
-}
-
-async function assertEditBudget(supabase: SupabaseClient, workspaceId: string, neededMicros: number): Promise<void> {
-  const spend = await supabase
-    .from("workspace_monthly_spend")
-    .select("monthly_spend_cap_usd, spend_usd")
-    .eq("workspace_id", workspaceId)
-    .maybeSingle();
-  if (spend.error || !spend.data) throw new PostDraftError("Couldn't check this month's budget. Try again.");
-  const cap = moneyMicros(spend.data.monthly_spend_cap_usd);
-  const spent = moneyMicros(spend.data.spend_usd);
-  if (cap === null || spent === null) throw new PostDraftError("Couldn't check this month's budget. Try again.");
-  const remaining = cap - spent;
-  if (cap === 0 || remaining < neededMicros) {
-    throw new SpendCapError(
-      cap === 0
-        ? "This workspace's monthly cap is $0, so generation is turned off."
-        : `This call could cost up to $${(neededMicros / 1_000_000).toFixed(3)} and $${(Math.max(remaining, 0) / 1_000_000).toFixed(3)} is left this month.`,
-    );
   }
 }
 
@@ -1216,15 +1190,11 @@ export async function applyPictureEdit(
   },
 ): Promise<{ error: string | null; saved: boolean }> {
   const prices = await loadPictureEditPrices(supabase);
-  // Notes may also retry on GPT Image. That second ceiling is checked inside
-  // the retry, after FLUX returns. The first check is only the call about to run.
+  // Notes may also retry on GPT Image. That retry reserves its own hold after
+  // FLUX returns. A missing price stops the edit before any call. The monthly
+  // cap itself is reserved inside generate(), once per paid call.
   const needed = input.mode === "notes" ? prices.notesMicros - prices.preciseMicros : prices.preciseMicros;
   if (needed <= 0) return { error: COST_UNAVAILABLE_MESSAGE, saved: false };
-  try {
-    await assertEditBudget(supabase, input.located.workspaceId, needed);
-  } catch (error) {
-    return { error: pictureEditFailure(error), saved: false };
-  }
   const run = await runPictureEdit({
     workspaceId: input.located.workspaceId,
     userId: input.userId,
