@@ -76,6 +76,10 @@ test("the draft screen shows each redo with its ceiling before the click", () =>
   expect(html).toContain("This would go over the monthly budget.");
   expect(html).toContain("Finish the post");
   expect(html).toContain("Copy caption");
+  expect(html).toContain("Getting the picture ready.");
+  expect(html).toContain("aria-live=\"polite\"");
+  expect(html).not.toContain("Share @dave.grows");
+  expect(html).not.toContain("Download picture");
   expect(html).toContain("Change the brief");
   expect(html).toContain("Nothing is posted.");
   expect(html).not.toContain("doesn&#x27;t match this idea");

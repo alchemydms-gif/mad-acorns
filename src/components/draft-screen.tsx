@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { addLogoAgainAction, choosePictureAction, editPictureAction, keepPhotoIdeaAction, makePostAction, placeLogosAction, redoPostAction, restoreOriginalPhotoAction, rewriteAltAction, savePhotoAdjustmentsAction, saveTextAction, writeFromPhotoAction } from "@/app/shape/actions";
 import { LogoPlacer } from "@/components/logo-placer";
+import { SharePost } from "@/components/share-post";
 import { PhotoAdjuster } from "@/components/photo-adjuster";
 import { TextPlacer } from "@/components/text-placer";
 import { ADD_LOGO_AGAIN, LOGO_OVERLAY_FAILED, MOVE_LOGO, MOVE_LOGOS } from "@/lib/logo-copy";
@@ -764,7 +765,16 @@ export function DraftScreen({
               {photoDraft ? REDO_BOTH_PHOTO_NOTE : CAPTION_PICTURE_DRIFT}
             </p>
           ) : null}
-          <div className={`flex flex-wrap gap-2 ${variant?.captionAhead ? "mt-3" : "mt-4"}`}>
+          {caption && shownUrl ? (
+            <SharePost
+              imageUrl={shownUrl}
+              handleName={caption.handleName}
+              platform={caption.platform}
+              caption={text}
+              hashtags={caption.hashtags}
+            />
+          ) : null}
+          <div className={`flex flex-wrap gap-2 ${caption && shownUrl ? "mt-2" : variant?.captionAhead ? "mt-3" : "mt-4"}`}>
             {caption && view.captionRedoLabel ? (
               <button type="button" className={button} onClick={() => redo("caption")}>
                 {view.captionRedoLabel}
