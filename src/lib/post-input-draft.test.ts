@@ -14,6 +14,8 @@ const olderId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const linkId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 const ideaSetId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
 const briefId = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+const photoId = "12121212-1212-4121-8121-121212121212";
+const photoOnlyId = "34343434-3434-4343-8343-343434343434";
 
 type Row = Record<string, unknown>;
 
@@ -25,6 +27,22 @@ function input(id: string, status: "open" | "draft", note: string, updatedAt: st
     status,
     created_at: updatedAt,
     updated_at: updatedAt,
+  };
+}
+
+function photo(postInputId: string) {
+  return {
+    id: photoId,
+    workspace_id: workspaceId,
+    post_input_id: postInputId,
+    kind: "image",
+    path: `${workspaceId}/${postInputId}/desk.jpg`,
+    size_bytes: 1200,
+    content_type: "image/jpeg",
+    file_name: "desk.jpg",
+    link_url: null,
+    link_readable: null,
+    created_at: "2026-12-05T12:00:01.000Z",
   };
 }
 
@@ -203,6 +221,77 @@ test("New post with nothing saved inserts nothing and offers no draft", async ()
   expect(store.inserts).toEqual([]);
   expect(tables.post_inputs ?? []).toHaveLength(0);
   expect((await loadNewPostScreen(supabase, workspaceId)).continueDraft).toBe(false);
+});
+
+test("a photo start does not park an empty open capture", async () => {
+  const tables = { post_inputs: [input(openId, "open", "", "2026-12-05T12:00:01.000Z")] };
+  const { store, supabase } = db(tables);
+  const fresh = await beginPhotoStartInput(supabase, workspaceId);
+  expect(fresh.id).toBe(openId);
+  expect(fresh.status).toBe("open");
+  expect(store.inserts).toEqual([]);
+  expect(notes(tables)).toEqual(["open:"]);
+  expect((await loadNewPostScreen(supabase, workspaceId)).continueDraft).toBe(false);
+});
+
+test("a photo start reuses a photo-only capture and leaves the real draft in place", async () => {
+  const tables = {
+    post_inputs: [
+      input(olderId, "draft", "Tailgating with my daughter", "2026-12-05T12:00:01.000Z"),
+      input(photoOnlyId, "open", "", "2026-12-05T12:00:04.000Z"),
+    ],
+    post_inspirations: [photo(photoOnlyId)],
+    post_photo_originals: [{ id: photoId, post_input_id: photoOnlyId, path: `${workspaceId}/${photoOnlyId}/original.png` }],
+  };
+  const { store, supabase } = db(tables);
+  const fresh = await beginPhotoStartInput(supabase, workspaceId);
+  expect(fresh.id).toBe(photoOnlyId);
+  expect(fresh.status).toBe("open");
+  expect(store.inserts).toEqual([]);
+  expect(notes(tables)).toContain("draft:Tailgating with my daughter");
+  expect(notes(tables)).toContain("open:");
+  expect(tables.post_inspirations).toHaveLength(1);
+  expect(tables.post_photo_originals).toHaveLength(1);
+  const screen = await loadNewPostScreen(supabase, workspaceId);
+  expect(screen.continueDraft).toBe(true);
+  expect(screen.items).toHaveLength(1);
+});
+
+test("New post leaves a photo-only capture open so the real draft stays available", async () => {
+  const tables = {
+    post_inputs: [
+      input(olderId, "draft", "Tailgating with my daughter", "2026-12-05T12:00:01.000Z"),
+      input(photoOnlyId, "open", "", "2026-12-05T12:00:04.000Z"),
+    ],
+    post_inspirations: [photo(photoOnlyId)],
+  };
+  const { store, supabase } = db(tables);
+  await startBlankPost(supabase, workspaceId);
+  expect(store.inserts).toEqual([]);
+  expect(tables.post_inputs.find((row) => row.id === photoOnlyId)?.status).toBe("open");
+  expect(notes(tables)).toContain("draft:Tailgating with my daughter");
+  expect(tables.post_inspirations).toHaveLength(1);
+  expect((await loadNewPostScreen(supabase, workspaceId)).continueDraft).toBe(true);
+});
+
+test("continue skips a newer photo-only leftover and restores the real draft", async () => {
+  const tables = {
+    post_inputs: [
+      input(olderId, "draft", "Tailgating with my daughter", "2026-12-05T12:00:01.000Z"),
+      input(photoOnlyId, "draft", "", "2026-12-05T12:00:06.000Z"),
+      input(openId, "open", "", "2026-12-05T12:00:07.000Z"),
+    ],
+    post_inspirations: [photo(photoOnlyId)],
+  };
+  const { supabase } = db(tables);
+  expect((await loadNewPostScreen(supabase, workspaceId)).continueDraft).toBe(true);
+  await continueLastDraft(supabase, workspaceId);
+  expect(notes(tables)).toContain("open:Tailgating with my daughter");
+  expect(notes(tables)).toContain("draft:");
+  expect(tables.post_inspirations).toHaveLength(1);
+  expect(tables.post_inputs.find((row) => row.id === photoOnlyId)?.status).toBe("draft");
+  const restored = await loadPostDraft(supabase, workspaceId);
+  expect(restored.note).toBe("Tailgating with my daughter");
 });
 
 test("a photo start parks an open post that already has an idea and opens a blank one", async () => {
