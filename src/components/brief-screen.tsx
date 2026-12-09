@@ -4,13 +4,17 @@ import { useRef, useState, useTransition, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { briefEditAction, makePostAction, shapeAction } from "@/app/shape/actions";
+import { PictureSourceField, type ReferencePhotoChoice } from "@/components/picture-source-field";
 import {
+  captionOnlyCostSentence,
   ceilingHeading,
   costSentence,
+  estimateCaptionOnlyCost,
   overMonthlyBudget,
   typicalLine,
   type PostEstimate,
 } from "@/lib/brief-edit";
+import { NO_PICTURE_COST_NOTE, pictureSourceOf, type PictureSource } from "@/lib/user-photo";
 import { compileCaptionPrompt, type KeptPostExamples } from "@/lib/prompt-compiler";
 import { composeImagePrompt, pictureAspectRatio } from "@/lib/platform-norms";
 import {
@@ -160,6 +164,9 @@ export function BriefScreen({
   typicalPerVersionUsd,
   draftState,
   logoLibrary = [],
+  postInputId = "",
+  referencePhotos = [],
+  captionUsd = null,
 }: {
   workspaceId: string;
   workspaceName: string;
@@ -174,6 +181,9 @@ export function BriefScreen({
   typicalPerVersionUsd: number | null;
   draftState: DraftProgress;
   logoLibrary?: readonly LogoOption[];
+  postInputId?: string;
+  referencePhotos?: readonly ReferencePhotoChoice[];
+  captionUsd?: number | null;
 }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -210,6 +220,9 @@ export function BriefScreen({
         typicalPerVersionUsd={typicalPerVersionUsd}
         draftState={draftState}
         logoLibrary={logoLibrary}
+        postInputId={postInputId}
+        referencePhotos={referencePhotos}
+        captionUsd={captionUsd}
         onDone={onDone}
       />
     </main>
@@ -228,6 +241,9 @@ function Editor({
   typicalPerVersionUsd,
   draftState,
   logoLibrary,
+  postInputId,
+  referencePhotos,
+  captionUsd,
   onDone,
 }: {
   workspaceId: string;
@@ -241,11 +257,17 @@ function Editor({
   typicalPerVersionUsd: number | null;
   draftState: DraftProgress;
   logoLibrary: readonly LogoOption[];
+  postInputId: string;
+  referencePhotos: readonly ReferencePhotoChoice[];
+  captionUsd: number | null;
   onDone: (result: ShapeActionResult) => void;
 }) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const [making, setMaking] = useState(false);
+  const [pictureBusy, setPictureBusy] = useState(false);
+  const [pictureMode, setPictureMode] = useState<PictureSource>(pictureSourceOf(brief.pictureSource));
+  const [photoName, setPhotoName] = useState(brief.userPhoto?.fileName ?? "");
   const tail = useRef(Promise.resolve());
   const [hook, setHook] = useState(brief.idea.hook);
   const [tones, setTones] = useState(brief.tones);
@@ -270,7 +292,6 @@ function Editor({
   const defaults = new Set(handles.filter((handle) => handleIds.includes(handle.id)).flatMap((handle) => handle.defaultTones));
   const customTones = tones.filter((tone) => !(DEFAULT_TONES as readonly string[]).includes(tone));
   const leftUsd = Math.max(capUsd - spendUsd, 0);
-  const over = estimate ? overMonthlyBudget(estimate.totalUsd, capUsd, spendUsd) : false;
   const captionPrompts = brief.handles.map((handle) => ({
     id: handle.id,
     label: `${handle.name} on ${handle.platform}`,
@@ -536,11 +557,33 @@ function Editor({
     );
   }
 
-  const blocked = draftState !== "partial" && (handleIds.length === 0 || over || !imagePrompt);
+  const savedSource = pictureSourceOf(brief.pictureSource);
+  const photoEstimate =
+    pictureMode === "user_photo" && captionUsd !== null
+      ? estimateCaptionOnlyCost(captionUsd, brief.variations, brief.handles.length)
+      : null;
+  const shownEstimate = pictureMode === "user_photo" ? photoEstimate : estimate;
+  const shownOver = shownEstimate ? overMonthlyBudget(shownEstimate.totalUsd, capUsd, spendUsd) : false;
+  const picturePending = pictureBusy || pictureMode !== savedSource || (pictureMode === "user_photo" && !photoName);
+  const blocked =
+    draftState !== "partial" &&
+    (handleIds.length === 0 || shownOver || picturePending || (pictureMode === "ai" && !imagePrompt));
 
   return (
     <div className="mt-6 grid items-start gap-6 min-[860px]:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
       <div className="rounded-[14px] border border-line bg-bg p-5">
+        <PictureSourceField
+          workspaceId={workspaceId}
+          postInputId={postInputId}
+          source={pictureMode}
+          fileName={photoName}
+          photos={referencePhotos}
+          onBusy={setPictureBusy}
+          onMode={(next, name) => {
+            setPictureMode(next);
+            setPhotoName(name);
+          }}
+        />
         <Field label="Idea" htmlFor="b-hook">
           <input
             id="b-hook"
@@ -1058,14 +1101,22 @@ function Editor({
       </div>
       <aside className="rounded-[14px] bg-panel p-5">
         <p className="text-sm text-muted">Maximum cost</p>
-        {estimate ? (
-          <p className="mt-2 font-display text-[32px] leading-none font-semibold text-acorn">{ceilingHeading(estimate)}</p>
+        {shownEstimate ? (
+          <p className="mt-2 font-display text-[32px] leading-none font-semibold text-acorn">{ceilingHeading(shownEstimate)}</p>
         ) : (
           <p className="mt-2 text-sm">{COST_UNAVAILABLE_MESSAGE}</p>
         )}
-        {typicalPerVersionUsd !== null ? <p className="mt-2 text-sm">{typicalLine(typicalPerVersionUsd)}</p> : null}
-        <p className="mt-2 text-sm">{costSentence(brief.variations, brief.handles.length)}</p>
-        <p className="mt-2 mb-4 text-sm text-muted">{IMAGE_REWRITE_NOTE}</p>
+        {pictureMode === "ai" && typicalPerVersionUsd !== null ? <p className="mt-2 text-sm">{typicalLine(typicalPerVersionUsd)}</p> : null}
+        <p className="mt-2 text-sm">
+          {pictureMode === "user_photo"
+            ? captionOnlyCostSentence(brief.variations, brief.handles.length)
+            : costSentence(brief.variations, brief.handles.length)}
+        </p>
+        {pictureMode === "user_photo" ? (
+          <p className="mt-2 mb-4 text-sm text-muted">{NO_PICTURE_COST_NOTE}</p>
+        ) : (
+          <p className="mt-2 mb-4 text-sm text-muted">{IMAGE_REWRITE_NOTE}</p>
+        )}
         <p className="mb-2 text-sm">
           Paid by: <b>Dave&apos;s key</b>
         </p>
@@ -1086,7 +1137,7 @@ function Editor({
           <button
             type="button"
             className={`${button} w-full border-oak bg-oak text-on-oak`}
-            disabled={blocked || pending}
+            disabled={blocked || pending || pictureBusy}
             onClick={make}
           >
             {draftState === "partial" ? FINISH_POST : brief.variations > 1 ? MAKE_MANY : MAKE_ONE}
@@ -1098,10 +1149,15 @@ function Editor({
           </Link>
         ) : null}
         {handleIds.length === 0 ? <p className="mt-2 text-sm text-danger">{PICK_HANDLE_MESSAGE}</p> : null}
-        {handleIds.length > 0 && over && draftState !== "partial" ? (
+        {handleIds.length > 0 && shownOver && draftState !== "partial" ? (
           <p className="mt-2 text-sm text-danger">{POST_CAP_MESSAGE}</p>
         ) : null}
-        {handleIds.length > 0 && !imagePrompt ? <p className="mt-2 text-sm text-danger">{NO_IMAGE_PROMPT_MESSAGE}</p> : null}
+        {handleIds.length > 0 && pictureMode === "ai" && !imagePrompt ? (
+          <p className="mt-2 text-sm text-danger">{NO_IMAGE_PROMPT_MESSAGE}</p>
+        ) : null}
+        {pictureMode === "user_photo" && !photoName ? (
+          <p className="mt-2 text-sm text-danger">Choose a photo, or switch back to Make an AI picture.</p>
+        ) : null}
         <button type="button" className={`${ghost} mt-2 w-full`} disabled={pending} onClick={() => leave("revise")}>
           Back to the questions
         </button>

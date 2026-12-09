@@ -136,6 +136,8 @@ export type PictureVersionView = {
   // is the one under the logos. The finished picture is imageUrl.
   logos?: PlacedLogoView[];
   cleanImageUrl?: string | null;
+  // ai is the default, including pictures made before this field existed.
+  source?: "ai" | "user_photo";
 };
 
 export type DraftCaptionView = {

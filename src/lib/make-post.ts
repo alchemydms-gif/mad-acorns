@@ -59,6 +59,7 @@ import {
   type ReferenceImage,
   type ReferencePhoto,
 } from "@/lib/reference-photos";
+import { CHOOSE_PHOTO_MESSAGE, type OriginalBucket } from "@/lib/user-photo";
 
 const NO_KEPT_POSTS: KeptPostExamples = [];
 const PROMPT_MAX = 16_000;
@@ -125,6 +126,18 @@ export type MadeImage = {
   extension: ImageExtension;
   calls: HistoryCall[];
   referencePhotos?: readonly ReferencePhoto[];
+  // Missing means an AI picture, including every picture made before user photos.
+  source?: "ai" | "user_photo";
+  originalBucket?: OriginalBucket | null;
+  originalPath?: string | null;
+};
+
+export type UserPhotoPicture = {
+  bytes: Uint8Array;
+  contentType: "image/jpeg";
+  extension: "jpg";
+  originalBucket: OriginalBucket;
+  originalPath: string;
 };
 
 export type StoredPiece = {
@@ -584,6 +597,7 @@ export async function makePost(input: {
   pictureTier?: PictureTier;
   referenceImages?: readonly ReferenceImage[];
   logoCorners?: readonly LogoCorner[];
+  userPhoto?: UserPhotoPicture | null;
   generateImpl?: GenerateFn;
   fetchImpl?: typeof fetch;
   onCaption: (caption: MadeCaption) => Promise<void>;
@@ -593,8 +607,13 @@ export async function makePost(input: {
   const existing = input.existing ?? [];
   const call = input.generateImpl ?? ((request: GenerateRequest) => generate(request));
   const fetchImpl = input.fetchImpl ?? fetch;
-  const photoProblem = postPhotoProblem(referencePhotosFromBrief(brief.inspiration.items));
-  if (photoProblem) return { error: photoProblem, complete: false };
+  const usePhoto = brief.pictureSource === "user_photo";
+  const userPhoto = usePhoto ? input.userPhoto ?? null : null;
+  if (usePhoto && !userPhoto) return { error: CHOOSE_PHOTO_MESSAGE, complete: false };
+  if (!usePhoto) {
+    const photoProblem = postPhotoProblem(referencePhotosFromBrief(brief.inspiration.items));
+    if (photoProblem) return { error: photoProblem, complete: false };
+  }
   if (brief.handles.length === 0) return { error: PICK_HANDLE_MESSAGE, complete: false };
   const pictureRequest = {
     brief,
@@ -604,7 +623,7 @@ export async function makePost(input: {
     referenceImages: input.referenceImages,
     logoCorners: input.logoCorners,
   };
-  const picture = buildImageRequest(pictureRequest).prompt;
+  const picture = usePhoto ? "photo" : buildImageRequest(pictureRequest).prompt;
   if (!picture) return { error: NO_IMAGE_PROMPT_MESSAGE, complete: false };
 
   const versions = versionsOf(brief.variations);
@@ -649,6 +668,23 @@ export async function makePost(input: {
 
     if (stored?.hasImage) continue;
     if (!wroteDriving) match = stored?.drivingMatch ?? null;
+    if (userPhoto) {
+      try {
+        await input.onImage({
+          variant,
+          bytes: userPhoto.bytes,
+          contentType: userPhoto.contentType,
+          extension: userPhoto.extension,
+          calls: [],
+          source: "user_photo",
+          originalBucket: userPhoto.originalBucket,
+          originalPath: userPhoto.originalPath,
+        });
+      } catch (error) {
+        return { error: modelProblem(error, "image"), complete: false };
+      }
+      continue;
+    }
     const image = await produceImage({
       call,
       request: buildImageRequest({ ...pictureRequest, match }),

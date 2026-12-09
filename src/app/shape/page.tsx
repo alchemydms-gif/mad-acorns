@@ -9,6 +9,7 @@ import { BriefScreen } from "@/components/brief-screen";
 import { ShapeScreen } from "@/components/shape-screen";
 import { briefErrorMessage, loadPostEstimate, loadShapeScreen, loadTypicalPerVersion } from "@/lib/brief-shape";
 import { listWorkspaceLogos } from "@/lib/logos";
+import { listReferencePhotoOptions } from "@/lib/user-photo-store";
 import { loadDraftProgress, makeErrorMessage } from "@/lib/post-drafts";
 import type { DraftProgress } from "@/lib/post-view";
 import { LOAD_MESSAGE, NO_IDEA_MESSAGE } from "@/lib/brief-view";
@@ -108,10 +109,16 @@ async function ShapeGate() {
         </>
       );
     }
+    let referencePhotos: { id: string; fileName: string }[] = [];
     try {
       logoLibrary = (await listWorkspaceLogos(supabase, current.id)).map((logo) => ({ id: logo.id, name: logo.name }));
     } catch {
       logoLibrary = [];
+    }
+    try {
+      referencePhotos = await listReferencePhotoOptions(supabase, current.id);
+    } catch {
+      referencePhotos = [];
     }
     return (
       <>
@@ -130,6 +137,9 @@ async function ShapeGate() {
           typicalPerVersionUsd={typicalPerVersionUsd}
           draftState={draftState}
           logoLibrary={logoLibrary}
+          postInputId={screen.postInputId}
+          referencePhotos={referencePhotos}
+          captionUsd={estimate?.captionUsd ?? null}
         />
       </>
     );

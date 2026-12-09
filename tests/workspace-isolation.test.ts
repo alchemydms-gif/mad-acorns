@@ -2,6 +2,8 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import ws from "ws";
 import { createWorkspaceLogo, deleteWorkspaceLogo, LOGO_BUCKET } from "../src/lib/logos";
+import { PHOTO_NOT_IN_WORKSPACE } from "../src/lib/user-photo";
+import { referenceChoiceForWorkspace } from "../src/lib/user-photo-store";
 
 // supabase-js always builds a realtime client. Keep a fallback for runtimes without a global WebSocket.
 if (typeof globalThis.WebSocket === "undefined") {
@@ -2222,5 +2224,133 @@ test("a logo stays in its workspace, and deleting it clears the handle and the f
         logo_margin_percent: 3,
       })
       .eq("id", sessions.handleA);
+  }
+});
+
+test("another workspace cannot read or use a photo original or a reference photo", async () => {
+  const admin = sessions.admin;
+  const memberA = sessions.memberA;
+  const ownerB = sessions.ownerB;
+  if (!admin || !memberA || !ownerB) throw new Error("photo setup missing");
+  const db = admin;
+
+  const bucket = "post-photo-originals";
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  async function openInput(workspaceId: string, note: string) {
+    const existing = await db
+      .from("post_inputs")
+      .select("id")
+      .eq("workspace_id", workspaceId)
+      .eq("status", "open")
+      .maybeSingle();
+    if (existing.data?.id) return { id: String(existing.data.id), created: false };
+    const created = await db.from("post_inputs").insert({ workspace_id: workspaceId, note, status: "open" }).select("id").single();
+    if (created.error || !created.data) throw new Error(created.error?.message ?? "post input");
+    return { id: String(created.data.id), created: true };
+  }
+  const inputA = await openInput(sessions.workspaceA, "photo a");
+  const inputB = await openInput(sessions.workspaceB, "photo b");
+  const inputAId = inputA.id;
+  const inputBId = inputB.id;
+  const originalPath = `${sessions.workspaceA}/${inputAId}/kept.png`;
+  const foreignInspiration = `${sessions.workspaceB}/${inputBId}/theirs.jpg`;
+  const ownInspiration = `${sessions.workspaceA}/${inputAId}/mine.jpg`;
+  let inspirationB = "";
+  let inspirationA = "";
+
+  try {
+    const info = await admin.storage.getBucket(bucket);
+    expect(info.data?.public).toBe(false);
+    expect(Number(info.data?.file_size_limit)).toBe(25 * 1024 * 1024);
+
+    const uploaded = await memberA.client.storage.from(bucket).upload(originalPath, png, {
+      contentType: "image/png",
+      upsert: false,
+    });
+    expect(uploaded.error).toBeNull();
+    const row = await memberA.client
+      .from("post_photo_originals")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        post_input_id: inputAId,
+        path: originalPath,
+        content_type: "image/png",
+        size_bytes: png.byteLength,
+        file_name: "kept.png",
+      })
+      .select("id")
+      .single();
+    expect(row.error).toBeNull();
+
+    const hiddenRows = await ownerB.client.from("post_photo_originals").select("path, file_name");
+    expect(hiddenRows.data ?? []).toEqual([]);
+    const hiddenFile = await ownerB.client.storage.from(bucket).download(originalPath);
+    expect(hiddenFile.data).toBeNull();
+    const sneaky = await ownerB.client.storage.from(bucket).upload(`${sessions.workspaceA}/${inputAId}/sneak.png`, png, {
+      contentType: "image/png",
+      upsert: false,
+    });
+    expect(sneaky.error).not.toBeNull();
+    const crossed = await ownerB.client.from("post_photo_originals").insert({
+      workspace_id: sessions.workspaceA,
+      post_input_id: inputAId,
+      path: originalPath,
+      content_type: "image/png",
+      size_bytes: png.byteLength,
+      file_name: "kept.png",
+    });
+    expect(crossed.error).not.toBeNull();
+    const tooBig = await memberA.client.storage.from(bucket).upload(`${sessions.workspaceA}/${inputAId}/big.png`, Buffer.alloc(25 * 1024 * 1024 + 1), {
+      contentType: "image/png",
+      upsert: false,
+    });
+    expect(tooBig.error).not.toBeNull();
+
+    const photoB = await admin
+      .from("post_inspirations")
+      .insert({
+        workspace_id: sessions.workspaceB,
+        post_input_id: inputBId,
+        kind: "image",
+        path: foreignInspiration,
+        size_bytes: png.byteLength,
+        content_type: "image/jpeg",
+        file_name: "theirs.jpg",
+      })
+      .select("id")
+      .single();
+    const photoA = await admin
+      .from("post_inspirations")
+      .insert({
+        workspace_id: sessions.workspaceA,
+        post_input_id: inputAId,
+        kind: "image",
+        path: ownInspiration,
+        size_bytes: png.byteLength,
+        content_type: "image/jpeg",
+        file_name: "mine.jpg",
+      })
+      .select("id")
+      .single();
+    expect(photoB.error).toBeNull();
+    expect(photoA.error).toBeNull();
+    inspirationB = String(photoB.data?.id ?? "");
+    inspirationA = String(photoA.data?.id ?? "");
+    const refused = await referenceChoiceForWorkspace(memberA.client, sessions.workspaceA, inspirationB);
+    expect("error" in refused && refused.error).toBe(PHOTO_NOT_IN_WORKSPACE);
+    const allowed = await referenceChoiceForWorkspace(memberA.client, sessions.workspaceA, inspirationA);
+    expect("photo" in allowed && allowed.photo.shrunkPath).toBe(ownInspiration);
+    const hiddenInspiration = await ownerB.client.from("post_inspirations").select("file_name").eq("id", inspirationA);
+    expect(hiddenInspiration.data ?? []).toEqual([]);
+  } finally {
+    await admin.storage.from(bucket).remove([originalPath, `${sessions.workspaceA}/${inputAId}/big.png`, `${sessions.workspaceA}/${inputAId}/sneak.png`]);
+    if (inspirationA) await admin.from("post_inspirations").delete().eq("id", inspirationA);
+    if (inspirationB) await admin.from("post_inspirations").delete().eq("id", inspirationB);
+    await admin.from("post_photo_originals").delete().eq("path", originalPath);
+    const createdInputs = [inputA.created ? inputAId : "", inputB.created ? inputBId : ""].filter(Boolean);
+    if (createdInputs.length > 0) await admin.from("post_inputs").delete().in("id", createdInputs);
   }
 });

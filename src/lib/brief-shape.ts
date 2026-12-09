@@ -24,6 +24,7 @@ import {
   type LoggedCall,
   type PostEstimate,
 } from "@/lib/brief-edit";
+import { pictureSourceOf, type UserPhotoChoice } from "@/lib/user-photo";
 import {
   BriefSchemaError,
   PICTURE_DIRECTION_MAX,
@@ -118,6 +119,7 @@ export type ShapeScreenData = {
   idea: { id: string; title: string; hook: string };
   handles: ShapeHandleChoice[];
   brief: CreativeBrief | null;
+  postInputId: string;
 };
 
 type GenerateFn = (request: GenerateRequest) => Promise<GenerateResult>;
@@ -408,6 +410,7 @@ export async function loadShapeScreen(supabase: SupabaseClient, workspaceId: str
     idea: { id: idea.id, title: idea.title, hook: idea.hook },
     handles: handles.map(choice),
     brief,
+    postInputId: working.postInputId,
   };
 }
 
@@ -473,12 +476,18 @@ async function compileStored(
   // Photo choices are carried by photo id so a rewrite does not reset them.
   const previous = await latestBrief(supabase, working);
   const facts = await factsFor(supabase, workspaceId, userId, working, working.answers, previous?.inspiration.items ?? []);
-  const brief = await fillBrief({
+  const filled = await fillBrief({
     facts,
     answers: working.answers,
     pictureDirection: previous?.pictureDirection ?? "",
     generateImpl,
   });
+  const carried = previous?.pictureSource === "user_photo" ? previous.userPhoto ?? null : null;
+  const brief: CreativeBrief = {
+    ...filled,
+    pictureSource: carried ? "user_photo" : "ai",
+    userPhoto: carried,
+  };
   const { data: latest, error: latestError } = await supabase
     .from("post_brief_versions")
     .select("version")
@@ -545,15 +554,36 @@ export async function loadPostEstimate(
   supabase: SupabaseClient,
   variations: number,
   handleCount: number,
-): Promise<PostEstimate | null> {
+): Promise<(PostEstimate & { captionUsd: number }) | null> {
   try {
     const caption = await getModel(supabase, CAPTION_COST_ROW.assetType, CAPTION_COST_ROW.qualityTier);
     const pictureTier = await readPictureTier(supabase);
     const image = await getModel(supabase, IMAGE_COST_ROW.assetType, pictureTier);
-    return estimatePostCost({ captionUsd: caption.maxCostUsd, imageUsd: image.maxCostUsd }, variations, handleCount);
+    const estimate = estimatePostCost({ captionUsd: caption.maxCostUsd, imageUsd: image.maxCostUsd }, variations, handleCount);
+    if (!estimate) return null;
+    return { ...estimate, captionUsd: caption.maxCostUsd };
   } catch {
     return null;
   }
+}
+
+export async function savePictureChoice(
+  supabase: SupabaseClient,
+  workspaceId: string,
+  choice: { pictureSource: "ai" | "user_photo"; userPhoto: UserPhotoChoice | null },
+): Promise<void> {
+  const { working } = await currentWorking(supabase, workspaceId);
+  if (working.step !== "saved") throw new BriefFlowError(SAVE_MESSAGE);
+  const current = await latestBrief(supabase, working);
+  if (!current) throw new BriefFlowError(LOAD_MESSAGE);
+  const next = parseCreativeBrief({
+    ...current,
+    pictureSource: pictureSourceOf(choice.pictureSource),
+    userPhoto: choice.pictureSource === "user_photo" ? choice.userPhoto : null,
+  });
+  if (!next) throw new BriefFlowError(SAVE_MESSAGE);
+  if (sameBrief(current, next)) return;
+  await persistEditedBrief(supabase, { working, previousHook: current.idea.hook, next });
 }
 
 // Reads this workspace's own generation log through the caller's session, so

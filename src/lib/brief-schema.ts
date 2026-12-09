@@ -15,6 +15,7 @@ import {
   type LogoCorner,
 } from "@/lib/logo-copy";
 import { SUMMARY_MAX, trimAtBoundary } from "@/lib/style-source";
+import { parseUserPhotoChoice, pictureSourceOf, type PictureSource, type UserPhotoChoice } from "@/lib/user-photo";
 
 export const SHAPE_STEPS = ["handles", "tone", "type", "look", "details"] as const;
 export type ShapeStep = (typeof SHAPE_STEPS)[number];
@@ -184,6 +185,9 @@ export type CreativeBrief = {
   variations: number;
   // Missing on briefs saved before logos were drawn onto pictures.
   logos?: BriefLogoSlot[] | null;
+  // Missing means Make an AI picture, which is the picture every older brief makes.
+  pictureSource?: PictureSource;
+  userPhoto?: UserPhotoChoice | null;
 };
 
 export type ModelBrief = {
@@ -529,6 +533,8 @@ export function mergeBrief(input: {
     imageAspectRatio: "",
     ownPhoto: answers.ownPhoto ? { fileName: answers.ownPhoto.fileName, path: answers.ownPhoto.path } : null,
     variations: answers.variations,
+    pictureSource: "ai",
+    userPhoto: null,
   };
 }
 
@@ -681,6 +687,8 @@ export function parseCreativeBrief(value: unknown): CreativeBrief | null {
     imageAspectRatio: storedImageAspect(row.imageAspectRatio),
     ownPhoto: briefPhoto(row.ownPhoto),
     logos: "logos" in row ? parseBriefLogos(row.logos) : null,
+    pictureSource: pictureSourceOf(row.pictureSource),
+    userPhoto: pictureSourceOf(row.pictureSource) === "user_photo" ? parseUserPhotoChoice(row.userPhoto) : null,
     variations:
       Number.isInteger(variations) && variations >= VARIATIONS_MIN && variations <= VARIATIONS_MAX
         ? variations
