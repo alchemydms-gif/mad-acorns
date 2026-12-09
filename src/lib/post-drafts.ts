@@ -31,6 +31,8 @@ import {
   type ReferenceImage,
   type ReferencePhoto,
 } from "@/lib/reference-photos";
+import { loadUserPhotoBytes } from "@/lib/user-photo-store";
+import { PHOTO_EDIT_LATER, pictureSourceOf, redoBothPiece, type PictureSource } from "@/lib/user-photo";
 import {
   callsWithPictureMatch,
   makePost,
@@ -139,6 +141,7 @@ type DraftRow = {
   calls: HistoryCall[];
   referencePhotos: ReferencePhoto[];
   choice: PictureChoice;
+  picture_source: PictureSource;
 };
 
 type CaptionRow = {
@@ -171,6 +174,7 @@ type PictureRow = {
   referencePhotos: ReferencePhoto[];
   alt_text: string;
   alt_stale: boolean;
+  picture_source: PictureSource;
 };
 
 type ShownCaption = {
@@ -198,7 +202,7 @@ function errorText(error: unknown): string {
 
 function missingDraftStore(error: unknown): boolean {
   const text = errorText(error);
-  if (/could not find the '(calls|alt_text|alt_stale|finished_image_path|logo_placements|logo_overlay_failed|chosen_picture_id|chosen_picture_kind)' column/i.test(text)) return true;
+  if (/could not find the '(calls|alt_text|alt_stale|finished_image_path|logo_placements|logo_overlay_failed|chosen_picture_id|chosen_picture_kind|picture_source|original_bucket|original_image_path)' column/i.test(text)) return true;
   return /post_drafts|post_draft_captions|post_draft_caption_takes|post_draft_pictures|post-draft-images/i.test(text);
 }
 
@@ -375,7 +379,7 @@ async function draftRows(supabase: SupabaseClient, located: Located): Promise<Dr
   const listed = await supabase
     .from("post_drafts")
     .select(
-      "id, variant, status, notice, image_path, finished_image_path, logo_placements, logo_overlay_failed, calls, chosen_picture_kind, chosen_picture_id",
+      "id, variant, status, notice, image_path, finished_image_path, logo_placements, logo_overlay_failed, calls, chosen_picture_kind, chosen_picture_id, picture_source, original_bucket, original_image_path",
     )
     .eq("workspace_id", located.workspaceId)
     .eq("post_brief_id", located.briefId)
@@ -398,6 +402,7 @@ async function draftRows(supabase: SupabaseClient, located: Located): Promise<Dr
       calls: parseCalls(item.calls),
       referencePhotos: referencePhotosFromCalls(item.calls),
       choice: pictureChoiceFromRow(item.chosen_picture_kind, item.chosen_picture_id),
+      picture_source: pictureSourceOf(item.picture_source),
     });
   }
   return rows;
@@ -469,7 +474,9 @@ async function pictureRows(supabase: SupabaseClient, located: Located, draftIds:
   if (draftIds.length === 0) return [];
   const listed = await supabase
     .from("post_draft_pictures")
-    .select("id, post_draft_id, image_path, finished_image_path, logo_placements, logo_overlay_failed, created_at, calls, alt_text, alt_stale")
+    .select(
+      "id, post_draft_id, image_path, finished_image_path, logo_placements, logo_overlay_failed, created_at, calls, alt_text, alt_stale, picture_source",
+    )
     .eq("workspace_id", located.workspaceId)
     .in("post_draft_id", draftIds);
   if (listed.error) throw saveError(listed.error);
@@ -489,9 +496,21 @@ async function pictureRows(supabase: SupabaseClient, located: Located, draftIds:
         referencePhotos: referencePhotosFromCalls(item.calls),
         alt_text: typeof item.alt_text === "string" ? item.alt_text : "",
         alt_stale: item.alt_stale === true,
+        picture_source: pictureSourceOf(item.picture_source),
       },
     ];
   });
+}
+
+function shownPictureSource(row: DraftRow, pictures: readonly PictureRow[]): PictureSource {
+  if (row.choice.kind === "original") return row.picture_source;
+  if (row.choice.kind === "picture") {
+    return pictures.find((picture) => picture.id === row.choice.pictureId)?.picture_source ?? "ai";
+  }
+  const newest = [...pictures].sort(
+    (left, right) => left.created_at.localeCompare(right.created_at) || left.id.localeCompare(right.id),
+  );
+  return newest.at(-1)?.picture_source ?? row.picture_source;
 }
 
 function piecesFrom(rows: DraftRow[], captions: CaptionRow[], firstHandleId: string): StoredPiece[] {
@@ -668,6 +687,9 @@ async function persistImage(supabase: SupabaseClient, located: Located, image: M
       .update({
         image_path: path,
         image_content_type: image.contentType,
+        picture_source: image.source === "user_photo" ? "user_photo" : "ai",
+        original_bucket: image.source === "user_photo" ? image.originalBucket ?? null : null,
+        original_image_path: image.source === "user_photo" ? image.originalPath ?? null : null,
         calls: callsWithReferencePhotos(callsPayload(image.calls), image.referencePhotos ?? []),
         ...(drawn
           ? {
@@ -870,7 +892,7 @@ async function readPinnedDraft(supabase: SupabaseClient, workspaceId: string, dr
   const found = await supabase
     .from("post_drafts")
     .select(
-      "id, workspace_id, post_brief_id, post_input_id, brief_version, variant, status, notice, image_path, finished_image_path, logo_placements, logo_overlay_failed, calls, chosen_picture_kind, chosen_picture_id",
+      "id, workspace_id, post_brief_id, post_input_id, brief_version, variant, status, notice, image_path, finished_image_path, logo_placements, logo_overlay_failed, calls, chosen_picture_kind, chosen_picture_id, picture_source",
     )
     .eq("workspace_id", workspaceId)
     .eq("id", draftId)
@@ -891,6 +913,7 @@ async function readPinnedDraft(supabase: SupabaseClient, workspaceId: string, dr
     calls: parseCalls(data.calls),
     referencePhotos: referencePhotosFromCalls(data.calls),
     choice: pictureChoiceFromRow(data.chosen_picture_kind, data.chosen_picture_id),
+    picture_source: pictureSourceOf(data.picture_source),
   } satisfies DraftRow;
   if (!briefId || !postInputId || !Number.isInteger(row.variant) || !Number.isInteger(version) || version < 1) return null;
   const versionRow = await supabase
@@ -1004,6 +1027,7 @@ async function versionViews(
             altStale: false,
             logoNote: logoNoteFor(row.logo_placements, row.logo_overlay_failed),
             logoOverlayFailed: row.logo_overlay_failed,
+            source: row.picture_source,
           },
         ]
       : []),
@@ -1018,6 +1042,7 @@ async function versionViews(
       altStale: picture.alt_stale,
       logoNote: logoNoteFor(picture.logo_placements, picture.logo_overlay_failed),
       logoOverlayFailed: picture.logo_overlay_failed,
+      source: picture.picture_source,
     })),
   ];
   const views: DraftVariantView["pictures"] = [];
@@ -1040,6 +1065,7 @@ async function versionViews(
       altStale: source.altStale,
       logoNote: source.logoNote,
       logoOverlayFailed: source.logoOverlayFailed,
+      source: source.source,
     });
   }
   return views;
@@ -1247,11 +1273,18 @@ async function editOnDraft(
     note: string;
     mode: PictureEditMode;
     userId: string;
+    pictureSource: PictureSource;
     noticeDraftId?: string;
     generateImpl?: GenerateFn;
   },
 ): Promise<{ error: string | null; saved: boolean }> {
   if (!input.originalPath && input.pictureId === ORIGINAL_PICTURE_ID) return { error: REDO_MISSING_MESSAGE, saved: false };
+  const picturesForSource = await pictureRows(supabase, input.located, [input.draftId]);
+  const editedSource =
+    input.pictureId === ORIGINAL_PICTURE_ID
+      ? input.pictureSource
+      : picturesForSource.find((picture) => picture.id === input.pictureId)?.picture_source ?? "ai";
+  if (editedSource === "user_photo") return { error: PHOTO_EDIT_LATER, saved: false };
   let loaded: { image: GenerateImageInput } | { error: string };
   try {
     loaded = await loadEditImage(supabase, input.located.workspaceId, input.draftId, input.originalPath, input.pictureId);
@@ -1300,6 +1333,7 @@ export async function editDraftById(
     note: input.note,
     mode: input.mode,
     userId: input.userId,
+    pictureSource: pinned.row.picture_source,
     noticeDraftId: pinned.row.id,
     generateImpl: input.generateImpl,
   });
@@ -1333,6 +1367,7 @@ export async function editCurrentPicture(
     note: input.note,
     mode: input.mode,
     userId: input.userId,
+    pictureSource: row.picture_source,
     generateImpl: input.generateImpl,
   });
 }
@@ -1412,11 +1447,18 @@ export async function makeCurrentPost(
   );
   const existing = piecesFrom(rows, captions, located.brief.handles[0]?.id ?? "");
   let saved = existing.some((piece) => piece.handleIds.length > 0 || piece.hasImage);
-  const chosenPhotos = referencePhotosFromBrief(located.brief.inspiration.items);
-  const photoProblem = postPhotoProblem(chosenPhotos);
+  const usePhoto = located.brief.pictureSource === "user_photo";
+  const chosenPhotos = usePhoto ? [] : referencePhotosFromBrief(located.brief.inspiration.items);
+  const photoProblem = usePhoto ? null : postPhotoProblem(chosenPhotos);
   if (photoProblem) return { error: photoProblem, hasDraft: saved };
-  const prepared = await referenceImagesFor(supabase, input.workspaceId, photosForModel(chosenPhotos));
+  const prepared = usePhoto
+    ? { images: [] as ReferenceImage[] }
+    : await referenceImagesFor(supabase, input.workspaceId, photosForModel(chosenPhotos));
   if ("error" in prepared) return { error: prepared.error, hasDraft: saved };
+  const loadedPhoto = usePhoto
+    ? await loadUserPhotoBytes(supabase, input.workspaceId, "user_photo", located.brief.userPhoto)
+    : null;
+  if (loadedPhoto && "error" in loadedPhoto) return { error: loadedPhoto.error, hasDraft: saved };
   let result;
   try {
     result = await makePost({
@@ -1427,6 +1469,7 @@ export async function makeCurrentPost(
       pictureTier: await readPictureTier(supabase),
       referenceImages: prepared.images,
       logoCorners: cornersOf(await slotsForBrief(supabase, located)),
+      userPhoto: loadedPhoto && "photo" in loadedPhoto ? loadedPhoto.photo : null,
       generateImpl: input.generateImpl,
       onCaption: async (caption) => {
         await persistCaption(supabase, located, caption);
@@ -1502,6 +1545,7 @@ async function saveRedoImage(
       post_draft_id: draftId,
       image_path: path,
       image_content_type: image.contentType,
+      picture_source: "ai",
       calls: callsWithReferencePhotos(callsPayload(image.calls), image.referencePhotos ?? []),
       alt_text: clipField(alt.text, 500),
       alt_stale: alt.stale,
@@ -1657,8 +1701,11 @@ export async function redoDraftById(
   const captions = await captionRows(supabase, pinned.located, [pinned.row.id]);
   const takes = await takeRows(supabase, pinned.located, [pinned.row.id]);
   const pictures = await pictureRows(supabase, pinned.located, [pinned.row.id]);
+  const pictureSource = shownPictureSource(pinned.row, pictures);
+  if (pictureSource === "user_photo" && input.piece === "image") return { error: PHOTO_EDIT_LATER, saved: false };
+  const piece = redoBothPiece(pictureSource, input.piece);
   const references =
-    input.piece === "caption"
+    piece === "caption"
       ? { images: [] as ReferenceImage[] }
       : await referenceImagesFor(
           supabase,
@@ -1670,7 +1717,7 @@ export async function redoDraftById(
     located: pinned.located,
     draftId: pinned.row.id,
     variant: pinned.row.variant,
-    piece: input.piece,
+    piece,
     handleId: input.handleId,
     storedHandles: captions.map((caption) => caption.handle_id),
     hasImage: Boolean(pinned.row.image_path),
@@ -1707,8 +1754,11 @@ export async function redoCurrentPiece(
   const captions = await captionRows(supabase, located, [row.id]);
   const takes = await takeRows(supabase, located, [row.id]);
   const pictures = await pictureRows(supabase, located, [row.id]);
+  const pictureSource = shownPictureSource(row, pictures);
+  if (pictureSource === "user_photo" && input.piece === "image") return { error: PHOTO_EDIT_LATER, saved: false };
+  const piece = redoBothPiece(pictureSource, input.piece);
   const references =
-    input.piece === "caption"
+    piece === "caption"
       ? { images: [] as ReferenceImage[] }
       : await referenceImagesFor(supabase, input.workspaceId, shownReferencePhotos(row.referencePhotos, pictures, row.choice));
   if ("error" in references) return { error: references.error, saved: false };
@@ -1716,7 +1766,7 @@ export async function redoCurrentPiece(
     located,
     draftId: row.id,
     variant: row.variant,
-    piece: input.piece,
+    piece,
     handleId: input.handleId,
     storedHandles: captions.map((caption) => caption.handle_id),
     hasImage: Boolean(row.image_path),

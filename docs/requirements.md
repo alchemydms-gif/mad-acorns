@@ -251,6 +251,17 @@ Sources: [Buffer, best social media APIs, May 2026](https://buffer.com/resources
 - **Middle option:** build on a no-code automation tool (for example n8n or Make) chaining the LLM, an aggregator and a posting API.
 - **Full build:** what this doc describes. Worth it only if Phase 0 shows the brief clearly improves output and Dave posts often enough to justify it.
 
+## Use my photo as the picture
+
+Approved plan for the picture source. The default stays **Make an AI picture**, which is today's post. **Use my photo** uses a new upload or an existing reference photo as the picture itself.
+
+- The photo is shrunk and converted on the device (long side at most 1600 pixels, JPEG). The untouched original is kept, up to 25 MB. A file over that limit is refused with a plain message. For a reference photo that is already stored, that stored file is the original.
+- Text on the picture is drawn by the app, never by the AI, with about 5 built-in fonts. When a post has app-drawn text, picture prompts for photos and for AI pictures must say "no words or lettering on the image".
+- Text and logo positions carry over to new versions.
+- Crop, rotate (quarter turns only), and brightness are done in code.
+- An AI edit gets a copy without text or logo, and those are drawn back on top. "Back to my original photo" stays available.
+- A photo post does not call the picture model and does not reserve or charge a picture cost. The caption still does, including its cost and the monthly cap. The photo is version 1 (`source = user_photo`). Redo picture, Change with my notes, and Precise edit stay off for that version until a later update edits the photo itself. Redo both rewrites the caption only, so it does not replace the photo with an AI picture.
+
 **Open questions for Dave**
 
 - [ ] Answered: personal use plus family workspaces; not for sale.

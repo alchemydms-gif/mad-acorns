@@ -162,6 +162,7 @@ function EntryDetail({ entry }: { entry: HistoryEntry }) {
               {entry.pictureNote || "This post has no picture yet."}
             </div>
           )}
+          {entry.yourPhotoLabel ? <p className="mt-2 text-sm font-semibold">{entry.yourPhotoLabel}</p> : null}
           {pictureSrc(entry.pictureUrl) ? (
             <a href={pictureSrc(entry.pictureUrl) ?? ""} target="_blank" rel="noreferrer" className="mt-3 inline-flex min-h-11 items-center font-semibold text-oak">
               Open picture

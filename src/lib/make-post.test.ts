@@ -20,6 +20,7 @@ import {
   type MadeCaption,
 } from "@/lib/make-post";
 import { POST_CAP_MESSAGE } from "@/lib/brief-view";
+import { CHOOSE_PHOTO_MESSAGE } from "@/lib/user-photo";
 import {
   CAPTION_BAD_MESSAGE,
   IMAGE_PROVIDER_MESSAGE,
@@ -1275,4 +1276,53 @@ test("redo reuses the saved photos, and a refusal says so in plain words", async
   });
   expect(refused.error).toBe(PHOTO_REFUSED_MESSAGE);
   expect(modelProblem(new CostCeilingError(PHOTO_OVER_CEILING_MESSAGE), "image", true)).toBe(PHOTO_OVER_CEILING_MESSAGE);
+});
+
+test("a photo post writes the caption and does not reserve or call a picture", async () => {
+  const photoBrief = parseCreativeBrief({ ...brief(), pictureSource: "user_photo" });
+  if (!photoBrief) throw new Error("fixture brief");
+  const kinds: string[] = [];
+  const jpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0xd9]);
+  let pictureCalls = 0;
+  const made = await makePost({
+    brief: photoBrief,
+    workspaceId,
+    userId,
+    userPhoto: {
+      bytes: jpeg,
+      contentType: "image/jpeg",
+      extension: "jpg",
+      originalBucket: "post-photo-originals",
+      originalPath: `${workspaceId}/${userId}/original.jpg`,
+    },
+    generateImpl: async (request) => {
+      kinds.push(request.assetType);
+      if (request.assetType === "image") pictureCalls += 1;
+      return reply(captionJson);
+    },
+    onCaption: async (caption) => {
+      expect(caption.caption).toContain("gloves");
+    },
+    onImage: async (image) => {
+      expect(image.source).toBe("user_photo");
+      expect(image.bytes).toBe(jpeg);
+      expect(image.calls).toEqual([]);
+      expect(image.originalBucket).toBe("post-photo-originals");
+    },
+  });
+  expect(made.complete).toBe(true);
+  expect(kinds).toEqual(["text"]);
+  expect(pictureCalls).toBe(0);
+  const missing = await makePost({
+    brief: photoBrief,
+    workspaceId,
+    userId,
+    generateImpl: async () => {
+      throw new Error("a picture call was reserved");
+    },
+    onCaption: async () => undefined,
+    onImage: async () => undefined,
+  });
+  expect(missing.error).toBe(CHOOSE_PHOTO_MESSAGE);
+  expect(missing.complete).toBe(false);
 });

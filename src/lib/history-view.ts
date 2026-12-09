@@ -8,6 +8,7 @@ import { isDraftImageUrl } from "@/lib/draft-image";
 import { REMOVED_MEMBER } from "@/lib/member-label";
 import { loggedMicros, type HistoryCall } from "@/lib/piece-calls";
 import { PICTURE_LINK_MESSAGE, versionLabel } from "@/lib/post-view";
+import { PHOTO_HISTORY_LABEL, YOUR_PHOTO } from "@/lib/user-photo";
 import { formatUsd } from "@/lib/workspace-choice";
 
 export const HISTORY_LOAD_MESSAGE = "We couldn't load history. Try again.";
@@ -68,6 +69,7 @@ export type HistoryPictureInput = {
   url: string | null;
   calls: HistoryCall[];
   altText?: string;
+  source?: "ai" | "user_photo";
 };
 
 export type HistoryDraftInput = {
@@ -86,6 +88,7 @@ export type HistoryDraftInput = {
   pictures: HistoryPictureInput[];
   // "original", a picture id, or null when nothing has been chosen.
   chosenPictureId?: string | null;
+  pictureSource?: "ai" | "user_photo";
 };
 
 export type HistoryPrompt = {
@@ -153,6 +156,7 @@ export type HistoryEntry = {
   pictureUrl: string | null;
   pictureAlt: string;
   pictureNote: string;
+  yourPhotoLabel: string;
   captions: HistoryCaption[];
   prompts: HistoryPrompt[];
   earlier: HistoryEarlier[];
@@ -363,6 +367,7 @@ function entryOf(draft: HistoryDraftInput, removedGenerationIds: ReadonlySet<str
         url: draft.imageUrl,
         calls: draft.calls,
         altText: "",
+        source: draft.pictureSource ?? "ai",
       }
     : null;
   const shownPicture = resolveChosenPicture(originalPicture, draft.pictures, pictureChoiceFromId(draft.chosenPictureId));
@@ -472,6 +477,8 @@ function entryOf(draft: HistoryDraftInput, removedGenerationIds: ReadonlySet<str
       captions.find((caption) => caption.altText)?.altText ||
       "Generated picture",
     pictureNote: shownPath && !shownUrl ? PICTURE_LINK_MESSAGE : "",
+    yourPhotoLabel:
+      shownPicture?.source === "user_photo" ? (draft.pictures.length === 0 ? PHOTO_HISTORY_LABEL : YOUR_PHOTO) : "",
     captions,
     prompts,
     earlier,

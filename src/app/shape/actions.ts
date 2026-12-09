@@ -8,7 +8,7 @@ import { GatewayError, SpendCapError } from "@/lib/ai/gateway";
 import { choosePictureVersion } from "@/lib/chosen-picture";
 import { IMAGE_PROMPT_MAX } from "@/lib/brief-schema";
 import type { GenerateRequest, GenerateResult } from "@/lib/ai/gateway";
-import { applyShapeIntent, briefErrorMessage, saveBriefEdit } from "@/lib/brief-shape";
+import { applyShapeIntent, briefErrorMessage, saveBriefEdit, savePictureChoice } from "@/lib/brief-shape";
 import { SAVE_MESSAGE, type ShapeActionResult } from "@/lib/brief-view";
 import {
   editCurrentPicture,
@@ -23,7 +23,10 @@ import {
 } from "@/lib/post-drafts";
 import type { PictureEditMode } from "@/lib/picture-edit";
 import { ALT_RETRY_FAILED, DRAFT_NOT_FOUND_MESSAGE, REDO_MISSING_MESSAGE } from "@/lib/post-view";
+import { openPostInput } from "@/lib/post-inputs";
 import { createClient } from "@/lib/supabase/server";
+import { CHOOSE_PHOTO_MESSAGE, PHOTO_SAVE_MESSAGE } from "@/lib/user-photo";
+import { referenceChoiceForWorkspace, storeUploadedUserPhoto } from "@/lib/user-photo-store";
 import { parseWorkspaceId } from "@/lib/workspace-choice";
 import { listMyWorkspaces } from "@/lib/workspaces";
 
@@ -612,4 +615,61 @@ export async function placeLogosAction(
     redirect(`/draft/${target}`);
   }
   return { error: outcome.error ?? REDO_MISSING_MESSAGE };
+}
+
+function refreshPictureChoice() {
+  revalidatePath("/shape");
+  revalidatePath("/draft");
+}
+
+export async function chooseAiPictureAction(workspaceId: string): Promise<ShapeActionResult> {
+  const access = await memberClient(workspaceId);
+  if (!access) return { error: "Unknown workspace." };
+  try {
+    await savePictureChoice(access.supabase, access.workspaceId, { pictureSource: "ai", userPhoto: null });
+  } catch (error) {
+    return { error: briefErrorMessage(error, PHOTO_SAVE_MESSAGE) };
+  }
+  refreshPictureChoice();
+  return { notice: "" };
+}
+
+export async function chooseReferencePhotoAction(workspaceId: string, inspirationId: string): Promise<ShapeActionResult> {
+  const access = await memberClient(workspaceId);
+  if (!access) return { error: "Unknown workspace." };
+  try {
+    const chosen = await referenceChoiceForWorkspace(access.supabase, access.workspaceId, inspirationId);
+    if ("error" in chosen) return { error: chosen.error };
+    await savePictureChoice(access.supabase, access.workspaceId, { pictureSource: "user_photo", userPhoto: chosen.photo });
+  } catch (error) {
+    return { error: briefErrorMessage(error, PHOTO_SAVE_MESSAGE) };
+  }
+  refreshPictureChoice();
+  return { notice: "" };
+}
+
+export async function uploadUserPhotoAction(formData: FormData): Promise<ShapeActionResult> {
+  const access = await memberClient(String(formData.get("workspaceId") ?? ""));
+  if (!access) return { error: "Unknown workspace." };
+  const file = formData.get("shrunk");
+  const originalPath = String(formData.get("originalPath") ?? "");
+  const fileName = String(formData.get("fileName") ?? "");
+  if (!(file instanceof File)) return { error: CHOOSE_PHOTO_MESSAGE };
+  try {
+    const open = await openPostInput(access.supabase, access.workspaceId);
+    if (!open) return { error: PHOTO_SAVE_MESSAGE };
+    const stored = await storeUploadedUserPhoto(access.supabase, {
+      workspaceId: access.workspaceId,
+      postInputId: open.id,
+      shrunk: new Uint8Array(await file.arrayBuffer()),
+      originalPath,
+      fileName,
+    });
+    if ("error" in stored) return { error: stored.error };
+    await savePictureChoice(access.supabase, access.workspaceId, { pictureSource: "user_photo", userPhoto: stored.photo });
+  } catch (error) {
+    return { error: briefErrorMessage(error, PHOTO_SAVE_MESSAGE) };
+  }
+  refreshPictureChoice();
+  return { notice: "" };
 }

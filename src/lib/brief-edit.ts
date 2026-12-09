@@ -30,6 +30,7 @@ import {
   type ShapeAnswers,
 } from "@/lib/brief-schema";
 import { applyPhotoUses } from "@/lib/reference-photos";
+import { parseUserPhotoChoice, pictureSourceOf, type UserPhotoChoice } from "@/lib/user-photo";
 import { formatUsd } from "@/lib/workspace-choice";
 import {
   ANGLE_LONG_MESSAGE,
@@ -96,6 +97,9 @@ export type BriefEdit = {
   photoUses?: readonly { id: string; use: "inspiration" | "likeness" | "exact"; consent: boolean }[];
   // Absent when the logo picker was not changed. Null is not sent.
   logos?: BriefLogoSlot[] | null;
+  // Absent keeps the picture choice already saved on the brief.
+  pictureSource?: "ai" | "user_photo";
+  userPhoto?: UserPhotoChoice | null;
 };
 
 export function estimatePostCost(ceilings: CostCeilings, variations: number, handleCount: number): PostEstimate | null {
@@ -119,6 +123,17 @@ export function costSentence(variations: number, handleCount: number): string {
   const versions = `${variations} version${variations === 1 ? "" : "s"}`;
   const handles = `${handleCount} handle${handleCount === 1 ? "" : "s"}`;
   return `${versions} × (${handles} × caption + 1 image).`;
+}
+
+export function captionOnlyCostSentence(variations: number, handleCount: number): string {
+  const versions = `${variations} version${variations === 1 ? "" : "s"}`;
+  const handles = `${handleCount} handle${handleCount === 1 ? "" : "s"}`;
+  return `${versions} × (${handles} × caption). No picture cost.`;
+}
+
+/** Caption ceilings only. A photo post does not reserve or charge a picture cost. */
+export function estimateCaptionOnlyCost(captionUsd: number, variations: number, handleCount: number): PostEstimate | null {
+  return estimatePostCost({ captionUsd, imageUsd: 0 }, variations, handleCount);
 }
 
 // The big number is a ceiling: the most one caption plus one image can cost,
@@ -302,6 +317,15 @@ export function editBrief(
     ownPhoto: current.ownPhoto ? { fileName: current.ownPhoto.fileName, path: current.ownPhoto.path } : null,
     variations: current.variations,
     logos: edit.logos === undefined ? (current.logos ?? null) : edit.logos,
+    pictureSource: edit.pictureSource ?? pictureSourceOf(current.pictureSource),
+    userPhoto:
+      edit.pictureSource === "ai"
+        ? null
+        : edit.userPhoto !== undefined
+          ? edit.userPhoto
+          : pictureSourceOf(current.pictureSource) === "user_photo"
+            ? parseUserPhotoChoice(current.userPhoto)
+            : null,
   };
   const parsed = parseCreativeBrief(brief);
   if (!parsed || !kept(parsed, brief)) return { error: SAVE_MESSAGE };
@@ -363,7 +387,9 @@ function kept(parsed: CreativeBrief, expected: CreativeBrief): boolean {
     inspirationKey(parsed) === inspirationKey(expected) &&
     photo(parsed) === photo(expected) &&
     handles(parsed) === handles(expected) &&
-    JSON.stringify(parsed.logos ?? null) === JSON.stringify(expected.logos ?? null)
+    JSON.stringify(parsed.logos ?? null) === JSON.stringify(expected.logos ?? null) &&
+    pictureSourceOf(parsed.pictureSource) === pictureSourceOf(expected.pictureSource) &&
+    JSON.stringify(parsed.userPhoto ?? null) === JSON.stringify(expected.userPhoto ?? null)
   );
 }
 

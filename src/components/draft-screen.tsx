@@ -43,6 +43,7 @@ import {
   type PictureVersionView,
   type PiecePrompt,
 } from "@/lib/post-view";
+import { PHOTO_BUTTONS_NOTE, PHOTO_VERSION_LABEL, REDO_BOTH_PHOTO_NOTE, YOUR_PHOTO, photoRedoBothLabel } from "@/lib/user-photo";
 
 const button =
   "inline-flex min-h-11 cursor-pointer items-center justify-center rounded-[10px] border border-line bg-bg px-[18px] py-2.5 font-semibold text-ink no-underline disabled:cursor-not-allowed disabled:opacity-50";
@@ -126,6 +127,7 @@ export function DraftScreen({
       ? 0
       : Math.min(pictureIndex ?? (savedPictureIndex >= 0 ? savedPictureIndex : versions.length - 1), versions.length - 1);
   const selected = versions[selectedIndex] ?? null;
+  const photoPicture = selected?.source === "user_photo";
   const versionKey = `${variant?.draftId ?? variantIndex}:${selected?.id ?? "none"}:${selected?.altText ? "picture" : captionIndex}`;
   const alt = typedAlt?.key === versionKey ? typedAlt.value : altForPicture(selected, captionAlt);
   const shownUrl = selected?.imageUrl ?? variant?.imageUrl ?? null;
@@ -386,6 +388,11 @@ export function DraftScreen({
               </button>
             </div>
           ) : null}
+          {photoPicture ? (
+            <p className="mt-3 text-sm font-semibold">
+              {versions.length === 1 ? PHOTO_VERSION_LABEL : pictureVersionLabel(selectedIndex, versions.length)} · {YOUR_PHOTO}
+            </p>
+          ) : null}
           {versions.length > 1 ? (
             <div className="mt-3">
               <p className="text-sm font-semibold">{pictureVersionLabel(selectedIndex, versions.length)}</p>
@@ -442,8 +449,13 @@ export function DraftScreen({
           ) : null}
           {selected?.photoNote ? <p className="mt-2 text-sm text-ink">{selected.photoNote}</p> : null}
           {variant ? <p className="mt-2 text-sm text-muted">Picture shape {variant.ratio}</p> : null}
-          {variant ? <SavedPrompt title={PICTURE_PROMPT_SENT} prompts={shownPrompts} missing={variant.hasImage} /> : null}
-          {variant?.hasImage ? (
+          {photoPicture ? (
+            <p className="mt-2 text-sm text-muted">No picture prompt was sent. This picture is your photo.</p>
+          ) : variant ? (
+            <SavedPrompt title={PICTURE_PROMPT_SENT} prompts={shownPrompts} missing={variant.hasImage} />
+          ) : null}
+          {photoPicture ? <p className="mt-3 text-sm text-muted">{PHOTO_BUTTONS_NOTE}</p> : null}
+          {variant?.hasImage && !photoPicture ? (
             <div className="mt-4">
               <label className="text-sm font-semibold" htmlFor="picture-note">
                 Change with my notes
@@ -477,12 +489,12 @@ export function DraftScreen({
               ) : null}
             </div>
           ) : null}
-          {variant?.hasImage && view.imageRedoLabel ? (
+          {variant?.hasImage && !photoPicture && view.imageRedoLabel ? (
             <button type="button" className={`${button} mt-3`} onClick={() => redo("image")}>
               {view.imageRedoLabel}
             </button>
           ) : null}
-          {variant?.hasImage && !view.imageRedoLabel ? (
+          {variant?.hasImage && !photoPicture && !view.imageRedoLabel ? (
             <p className="mt-3 text-sm text-muted">{COST_UNAVAILABLE_MESSAGE}</p>
           ) : null}
           {shownUrl ? (
@@ -547,7 +559,7 @@ export function DraftScreen({
           ) : null}
           {variant?.captionAhead ? (
             <p role="status" className="mt-4 text-sm text-danger">
-              {CAPTION_PICTURE_DRIFT}
+              {photoPicture ? REDO_BOTH_PHOTO_NOTE : CAPTION_PICTURE_DRIFT}
             </p>
           ) : null}
           <div className={`flex flex-wrap gap-2 ${variant?.captionAhead ? "mt-3" : "mt-4"}`}>
@@ -558,7 +570,7 @@ export function DraftScreen({
             ) : null}
             {caption && variant?.captionAhead && captionIndex === 0 ? (
               <button type="button" className={button} onClick={() => redo("both")}>
-                {view.redoBothLabel}
+                {photoPicture ? photoRedoBothLabel(view.captionRedoLabel) : view.redoBothLabel}
               </button>
             ) : null}
             <button type="button" className={button} onClick={() => void copy()} disabled={!text.trim()}>

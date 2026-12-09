@@ -16,6 +16,7 @@ import {
 } from "@/lib/history-view";
 import { parseCalls } from "@/lib/piece-calls";
 import { POST_MIGRATION_MESSAGE } from "@/lib/post-view";
+import { pictureSourceOf } from "@/lib/user-photo";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -34,7 +35,7 @@ function errorText(error: unknown): string {
 function missingStore(error: unknown): boolean {
   const text = errorText(error);
   return (
-    /could not find the '(calls|alt_text|alt_stale|finished_image_path|logo_placements|logo_overlay_failed|chosen_picture_id|chosen_picture_kind)' column/i.test(text) ||
+    /could not find the '(calls|alt_text|alt_stale|finished_image_path|logo_placements|logo_overlay_failed|chosen_picture_id|chosen_picture_kind|picture_source)' column/i.test(text) ||
     (/does not exist|schema cache/i.test(text) && /post_draft/i.test(text))
   );
 }
@@ -84,7 +85,7 @@ export async function loadHistory(supabase: SupabaseClient, workspaceId: string)
   const listed = await supabase
     .from("post_drafts")
     .select(
-      "id, workspace_id, created_at, status, variant, brief_version, post_brief_id, image_path, finished_image_path, calls, chosen_picture_kind, chosen_picture_id",
+      "id, workspace_id, created_at, status, variant, brief_version, post_brief_id, image_path, finished_image_path, calls, chosen_picture_kind, chosen_picture_id, picture_source",
     )
     .eq("workspace_id", workspaceId)
     .order("created_at", { ascending: false });
@@ -107,7 +108,7 @@ export async function loadHistory(supabase: SupabaseClient, workspaceId: string)
       .in("post_draft_id", draftIds),
     supabase
       .from("post_draft_pictures")
-      .select("id, post_draft_id, workspace_id, image_path, finished_image_path, created_at, calls, alt_text")
+      .select("id, post_draft_id, workspace_id, image_path, finished_image_path, created_at, calls, alt_text, picture_source")
       .eq("workspace_id", workspaceId)
       .in("post_draft_id", draftIds),
     supabase
@@ -155,6 +156,7 @@ export async function loadHistory(supabase: SupabaseClient, workspaceId: string)
         url: await signedUrl(supabase, path),
         calls: parseCalls(picture.calls),
         altText: typeof picture.alt_text === "string" ? picture.alt_text : "",
+        source: pictureSourceOf(picture.picture_source),
       });
     }
     const ownCaptions: HistoryPieceInput[] = [];
@@ -184,6 +186,7 @@ export async function loadHistory(supabase: SupabaseClient, workspaceId: string)
       takes: ownTakes,
       pictures: pictureInputs,
       chosenPictureId: chosenPictureIdFromRow(row.chosen_picture_kind, row.chosen_picture_id),
+      pictureSource: pictureSourceOf(row.picture_source),
     });
   }
 
