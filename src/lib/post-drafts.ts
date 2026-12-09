@@ -43,7 +43,15 @@ import {
 } from "@/lib/photo-fit";
 import { loadUserPhotoBytes, loadVersionOnePhoto } from "@/lib/user-photo-store";
 import { PHOTO_NOTE_LONG, parsePhotoNote } from "@/lib/photo-start";
-import { CHOOSE_PHOTO_MESSAGE, PHOTO_EDIT_LATER, PHOTO_READ_MESSAGE, pictureSourceOf, redoBothPiece, type PictureSource } from "@/lib/user-photo";
+import {
+  CHOOSE_PHOTO_MESSAGE,
+  DRAFT_PHOTO_MISSING,
+  PHOTO_EDIT_LATER,
+  PHOTO_SAVE_MESSAGE,
+  pictureSourceOf,
+  redoBothPiece,
+  type PictureSource,
+} from "@/lib/user-photo";
 import {
   callsWithPictureMatch,
   makePost,
@@ -51,6 +59,7 @@ import {
   redoCaptionAndImage,
   redoCaptionPiece,
   redoImagePiece,
+  type StagedDraftPhoto,
   type MadeCaption,
   type MadeImage,
   type PictureMatch,
@@ -751,6 +760,46 @@ async function ensureDraft(supabase: SupabaseClient, located: Located, variant: 
   throw saveError(inserted.error);
 }
 
+/**
+ * The picture the vision call will see. It is this draft's stored file.
+ * A new photo is written to that path and read back before any model call.
+ * An existing photo is read from the draft row. No other photo is substituted.
+ * Nothing is reserved on the monthly cap here. A missing photo returns before generate().
+ */
+async function draftPhotoForVision(
+  supabase: SupabaseClient,
+  located: Located,
+  variant: number,
+  photo: { bytes: Uint8Array; fileName: string } | null,
+): Promise<StagedDraftPhoto> {
+  const draftId = await ensureDraft(supabase, located, variant);
+  const current = await supabase
+    .from("post_drafts")
+    .select("image_path, picture_source")
+    .eq("workspace_id", located.workspaceId)
+    .eq("id", draftId)
+    .maybeSingle();
+  if (current.error) throw saveError(current.error);
+  const imagePath = typeof current.data?.image_path === "string" ? current.data.image_path : "";
+  const source = pictureSourceOf(current.data?.picture_source);
+  if (imagePath) {
+    if (source !== "user_photo") return { error: DRAFT_PHOTO_MISSING };
+    const loaded = await loadVersionOnePhoto(supabase, located.workspaceId, "user_photo", imagePath);
+    if (!loaded || "error" in loaded) return { error: DRAFT_PHOTO_MISSING };
+    return { image: loaded.image, path: imagePath, fileName: photo?.fileName || "Photo" };
+  }
+  if (!photo) return { error: DRAFT_PHOTO_MISSING };
+  const path = draftImagePath(located.workspaceId, draftId, "jpg");
+  const uploaded = await supabase.storage.from(DRAFT_IMAGE_BUCKET).upload(path, photo.bytes, {
+    contentType: "image/jpeg",
+    upsert: true,
+  });
+  if (uploaded.error) return { error: PHOTO_SAVE_MESSAGE };
+  const loaded = await loadVersionOnePhoto(supabase, located.workspaceId, "user_photo", path);
+  if (!loaded || "error" in loaded) return { error: DRAFT_PHOTO_MISSING };
+  return { image: loaded.image, path, fileName: photo.fileName || "Photo" };
+}
+
 async function markStatus(supabase: SupabaseClient, located: Located, draftId: string): Promise<void> {
   const captions = await supabase
     .from("post_draft_captions")
@@ -1172,8 +1221,11 @@ export async function writeCaptionFromPhoto(
   if ("error" in parsed) return { error: PHOTO_NOTE_LONG, saved: false };
   const photoBrief = briefForPhotoNote(pinned.located.brief, parsed.note);
   if (!photoBrief || photoBrief.handles.length === 0) return { error: CHOOSE_PHOTO_MESSAGE, saved: false };
-  const loaded = await loadVersionOnePhoto(supabase, input.workspaceId, pinned.row.picture_source, pinned.row.image_path);
-  if (!loaded || "error" in loaded) return { error: loaded && "error" in loaded ? loaded.error : PHOTO_READ_MESSAGE, saved: false };
+  if (pinned.row.picture_source !== "user_photo" || !pinned.row.image_path) {
+    return { error: DRAFT_PHOTO_MISSING, saved: false };
+  }
+  const loaded = await loadVersionOnePhoto(supabase, input.workspaceId, "user_photo", pinned.row.image_path);
+  if (!loaded || "error" in loaded) return { error: DRAFT_PHOTO_MISSING, saved: false };
   const written: MadeCaption[] = [];
   let warning = "";
   for (const handle of photoBrief.handles) {
@@ -1185,6 +1237,8 @@ export async function writeCaptionFromPhoto(
       variant: pinned.row.variant,
       handleId: handle.id,
       photo: loaded.image,
+      photoFileName: photoBrief.userPhoto?.fileName ?? "",
+      photoPath: pinned.row.image_path,
       generateImpl: input.generateImpl,
       onCaption: async (caption) => {
         made = caption;
@@ -1750,7 +1804,10 @@ export async function makeCurrentPost(
   const loadedPhoto = usePhoto
     ? await loadUserPhotoBytes(supabase, input.workspaceId, "user_photo", located.brief.userPhoto)
     : null;
-  if (loadedPhoto && "error" in loadedPhoto) return { error: loadedPhoto.error, hasDraft: saved };
+  const hasStoredPhoto = existing.some((piece) => piece.hasImage);
+  if (loadedPhoto && "error" in loadedPhoto && !hasStoredPhoto) return { error: loadedPhoto.error, hasDraft: saved };
+  const stagedSource = loadedPhoto && "photo" in loadedPhoto ? loadedPhoto.photo : null;
+  const stagedName = located.brief.userPhoto?.fileName || stagedSource?.fileName || "Photo";
   let result;
   try {
     result = await makePost({
@@ -1761,7 +1818,16 @@ export async function makeCurrentPost(
       pictureTier: await readPictureTier(supabase),
       referenceImages: prepared.images,
       logoCorners: cornersOf(await slotsForBrief(supabase, located)),
-      userPhoto: loadedPhoto && "photo" in loadedPhoto ? loadedPhoto.photo : null,
+      userPhoto: stagedSource ? { ...stagedSource, fileName: stagedName } : null,
+      readStagedPhoto: usePhoto
+        ? (variant) =>
+            draftPhotoForVision(
+              supabase,
+              located,
+              variant,
+              stagedSource ? { bytes: stagedSource.bytes, fileName: stagedName } : null,
+            )
+        : undefined,
       generateImpl: input.generateImpl,
       onCaption: async (caption) => {
         await persistCaption(supabase, located, caption);
@@ -1876,6 +1942,8 @@ export async function applyDraftRedo(
     pictureTakes?: PictureTakes;
     referenceImages?: readonly ReferenceImage[];
     photo?: GenerateImageInput | null;
+    photoFileName?: string;
+    photoPath?: string;
     noticeDraftId?: string;
     userId: string;
     pictureTier: PictureTier;
@@ -1919,6 +1987,8 @@ export async function applyDraftRedo(
       logoCorners,
       hasAppText,
       photo: input.photo,
+      photoFileName: input.photoFileName,
+      photoPath: input.photoPath,
       generateImpl: input.generateImpl,
       onCaption: async (caption) => {
         await saveCaptionTake(supabase, located, input.draftId, caption);
@@ -1941,6 +2011,8 @@ export async function applyDraftRedo(
       variant: input.variant,
       handleId: input.handleId,
       photo: input.photo,
+      photoFileName: input.photoFileName,
+      photoPath: input.photoPath,
       generateImpl: input.generateImpl,
       onCaption: async (caption) => {
         await saveCaptionTake(supabase, located, input.draftId, caption);
@@ -2002,7 +2074,14 @@ export async function redoDraftById(
   const pictureSource = shownPictureSource(pinned.row, pictures);
   if (pictureSource === "user_photo" && input.piece === "image") return { error: PHOTO_EDIT_LATER, saved: false };
   const piece = redoBothPiece(pictureSource, input.piece);
-  const photo = await loadVersionOnePhoto(supabase, input.workspaceId, pictureSource, pinned.row.image_path);
+  const requireDraftPhoto = pinned.row.picture_source === "user_photo" && piece !== "image";
+  const photo = await loadVersionOnePhoto(
+    supabase,
+    input.workspaceId,
+    requireDraftPhoto ? "user_photo" : pictureSource,
+    pinned.row.image_path,
+  );
+  if (requireDraftPhoto && (!photo || "error" in photo)) return { error: DRAFT_PHOTO_MISSING, saved: false };
   if (photo && "error" in photo) return { error: photo.error, saved: false };
   const references =
     piece === "caption"
@@ -2028,6 +2107,8 @@ export async function redoDraftById(
     pictureTakes: takesForDraft(pinned.row.calls, pictures, pinned.row.id),
     referenceImages: references.images,
     photo: photo && "image" in photo ? photo.image : null,
+    photoFileName: pinned.located.brief.userPhoto?.fileName ?? "",
+    photoPath: requireDraftPhoto ? pinned.row.image_path ?? "" : "",
     noticeDraftId: pinned.row.id,
     userId: input.userId,
     pictureTier: await readPictureTier(supabase),
@@ -2067,7 +2148,14 @@ export async function redoCurrentPiece(
   const pictureSource = shownPictureSource(row, pictures);
   if (pictureSource === "user_photo" && input.piece === "image") return { error: PHOTO_EDIT_LATER, saved: false };
   const piece = redoBothPiece(pictureSource, input.piece);
-  const photo = await loadVersionOnePhoto(supabase, input.workspaceId, pictureSource, row.image_path);
+  const requireDraftPhoto = row.picture_source === "user_photo" && piece !== "image";
+  const photo = await loadVersionOnePhoto(
+    supabase,
+    input.workspaceId,
+    requireDraftPhoto ? "user_photo" : pictureSource,
+    row.image_path,
+  );
+  if (requireDraftPhoto && (!photo || "error" in photo)) return { error: DRAFT_PHOTO_MISSING, saved: false };
   if (photo && "error" in photo) return { error: photo.error, saved: false };
   const references =
     piece === "caption"
@@ -2089,6 +2177,8 @@ export async function redoCurrentPiece(
     pictureTakes: takesForDraft(row.calls, pictures, row.id),
     referenceImages: references.images,
     photo: photo && "image" in photo ? photo.image : null,
+    photoFileName: located.brief.userPhoto?.fileName ?? "",
+    photoPath: requireDraftPhoto ? row.image_path ?? "" : "",
     userId: input.userId,
     pictureTier: await readPictureTier(supabase),
     carried,

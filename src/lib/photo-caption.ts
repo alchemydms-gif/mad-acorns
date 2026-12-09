@@ -9,6 +9,7 @@ import type { GenerateImageInput, GenerateRequest } from "@/lib/ai/gateway";
 import type { CreativeBrief } from "@/lib/brief-schema";
 import { IMAGE_PROMPT_ROW } from "@/lib/image-prompt";
 import { PHOTO_FIT_INSTRUCTION, asksPhotoFit } from "@/lib/photo-fit";
+import { PHOTO_NOTE_PLACEHOLDER, PHOTO_START_SOURCE } from "@/lib/photo-start";
 import { compileCaptionPrompt, type KeptPostExamples } from "@/lib/prompt-compiler";
 import { isJpeg } from "@/lib/user-photo";
 
@@ -24,6 +25,24 @@ const NO_KEPT_POSTS: KeptPostExamples = [];
 
 const PHOTO_LINE =
   "Look at the attached photo. Write the caption so it fits what is actually visible in that photo, and follow the brief.";
+
+/** The note that belongs to this photo post. The placeholder example is never a note. */
+export function attachedPhotoNote(brief: CreativeBrief): string {
+  const raw =
+    brief.idea.source === PHOTO_START_SOURCE
+      ? brief.inspiration.note
+      : brief.keyMessage || brief.mustInclude || brief.inspiration.note;
+  const note = raw.replace(/\s+/g, " ").trim();
+  if (!note || note === PHOTO_NOTE_PLACEHOLDER) return "";
+  return note;
+}
+
+export function photoIdentityLines(fileName: string, path: string): string[] {
+  const name = fileName.replace(/\s+/g, " ").trim();
+  const stored = path.trim();
+  if (!name || !stored || stored.includes("..")) return [];
+  return [`Photo file: ${name}`, `Photo path: ${stored}`];
+}
 
 const INSTRUCTION = [
   "Return JSON only, no markdown.",
@@ -71,6 +90,8 @@ export function buildPhotoCaptionRequest(input: {
   userId: string;
   image: GenerateImageInput;
   retry: boolean;
+  photoFileName?: string;
+  photoPath?: string;
 }): GenerateRequest {
   const handle = input.brief.handles[input.handleIndex];
   const compiled = handle ? compileCaptionPrompt(input.brief, handle, NO_KEPT_POSTS) : "";
@@ -84,7 +105,12 @@ export function buildPhotoCaptionRequest(input: {
       ? DRIVING_INSTRUCTION
       : INSTRUCTION;
   const prefix = input.retry ? "Your previous reply was not valid JSON. Return only the JSON object.\n" : "";
-  const prompt = clip(`${prefix}${PHOTO_LINE}\n${instruction}\n${compiled}`, PHOTO_CAPTION_TEXT_BUDGET);
+  const note = attachedPhotoNote(input.brief);
+  const identity = photoIdentityLines(input.photoFileName ?? "", input.photoPath ?? "");
+  const prompt = clip(
+    `${prefix}${PHOTO_LINE}\nNote: ${note || "none"}\n${identity.length > 0 ? `${identity.join("\n")}\n` : ""}${instruction}\n${compiled}`,
+    PHOTO_CAPTION_TEXT_BUDGET,
+  );
   return {
     workspaceId: input.workspaceId,
     userId: input.userId,

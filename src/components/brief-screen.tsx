@@ -578,6 +578,7 @@ function Editor({
           source={pictureMode}
           fileName={photoName}
           photos={referencePhotos}
+          selectedInspirationId={brief.userPhoto?.inspirationId ?? ""}
           onBusy={setPictureBusy}
           onMode={(next, name) => {
             setPictureMode(next);

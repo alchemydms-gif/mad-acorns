@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { ensurePhotoStartInputAction, startFromPhotoAction, storePhotoStartAction } from "@/app/shape/actions";
 import { captionOnlyCostSentence, ceilingHeading, estimateCaptionOnlyCost } from "@/lib/brief-edit";
@@ -60,6 +60,7 @@ export function PhotoStartPanel({
   const [error, setError] = useState("");
   const [preparing, setPreparing] = useState(false);
   const [pending, start] = useTransition();
+  const uploadSeq = useRef(0);
   const busy = preparing || pending;
   const priced =
     captionUsd === null ? null : estimateCaptionOnlyCost(captionUsd, 1, Math.max(selected.length, 1));
@@ -78,7 +79,12 @@ export function PhotoStartPanel({
 
   async function onFile(file: File | undefined) {
     if (!file || busy) return;
+    const seq = uploadSeq.current + 1;
+    uploadSeq.current = seq;
     setError("");
+    setInspirationId("");
+    setPhoto(null);
+    setFileName("");
     if (file.size > ORIGINAL_MAX_BYTES) {
       setError(ORIGINAL_TOO_BIG_MESSAGE);
       return;
@@ -116,6 +122,7 @@ export function PhotoStartPanel({
     start(async () => {
       setPreparing(false);
       const result = await storePhotoStartAction(body);
+      if (seq !== uploadSeq.current) return;
       if (result.postInputId) setInputId(result.postInputId);
       if (result.error || !result.photo) {
         setError(result.error || "Couldn't save that photo. Try again.");
@@ -156,7 +163,7 @@ export function PhotoStartPanel({
     body.set("workspaceId", workspaceId);
     body.set("note", problem.note);
     body.set("handleIds", selected.join("\n"));
-    body.set("inspirationId", inspirationId);
+    body.set("inspirationId", photo ? "" : inspirationId);
     body.set("photo", photo ? JSON.stringify(photo) : "");
     start(async () => {
       const result = await startFromPhotoAction(body);

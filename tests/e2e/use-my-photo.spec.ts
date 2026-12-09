@@ -273,7 +273,7 @@ test("a mismatched photo warns, then Write from the photo rewrites the caption",
   await expect(warning.getByText("Up to $0.05 per version")).toBeVisible();
   const note = page.getByLabel("One-line note");
   await expect(note).toBeVisible();
-  await note.fill("Giants tailgate with my daughter");
+  await note.fill("Cute little puppy I saw this morning.");
   await page.screenshot({ path: `${artifacts}/photo-fit-warning.png`, fullPage: true });
 
   await page.getByRole("button", { name: "Write from the photo" }).click();

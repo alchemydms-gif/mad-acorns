@@ -22,6 +22,7 @@ export function PictureSourceField({
   source,
   fileName,
   photos,
+  selectedInspirationId = "",
   onBusy,
   onMode,
 }: {
@@ -30,6 +31,7 @@ export function PictureSourceField({
   source: PictureSource;
   fileName: string;
   photos: readonly ReferencePhotoChoice[];
+  selectedInspirationId?: string;
   onBusy: (busy: boolean) => void;
   onMode: (source: PictureSource, fileName: string) => void;
 }) {
@@ -37,10 +39,17 @@ export function PictureSourceField({
   const [pending, start] = useTransition();
   const [error, setError] = useState("");
   const [preparing, setPreparing] = useState(false);
+  const [selectedId, setSelectedId] = useState(selectedInspirationId);
+  const [seenSelected, setSeenSelected] = useState(selectedInspirationId);
+  if (selectedInspirationId !== seenSelected) {
+    setSeenSelected(selectedInspirationId);
+    setSelectedId(selectedInspirationId);
+  }
 
   function finish(result: ShapeActionResult, next: PictureSource, name: string) {
     onBusy(false);
     if (result.error) {
+      setSelectedId(selectedInspirationId);
       setError(result.error);
       return;
     }
@@ -52,6 +61,7 @@ export function PictureSourceField({
   function chooseAi() {
     if (source === "ai" || pending) return;
     setError("");
+    setSelectedId("");
     onBusy(true);
     onMode("ai", "");
     start(async () => {
@@ -63,6 +73,7 @@ export function PictureSourceField({
   function chooseReference(id: string, name: string) {
     if (pending) return;
     setError("");
+    setSelectedId(id);
     onBusy(true);
     onMode("user_photo", name);
     start(async () => {
@@ -83,6 +94,7 @@ export function PictureSourceField({
       return;
     }
     setPreparing(true);
+    setSelectedId("");
     onBusy(true);
     const prepared = await preparePhotoUpload(file);
     if ("error" in prepared) {
@@ -167,7 +179,7 @@ export function PictureSourceField({
                     type="radio"
                     name="reference-photo"
                     value={photo.id}
-                    checked={fileName === photo.fileName && source === "user_photo"}
+                    checked={source === "user_photo" && selectedId === photo.id}
                     disabled={pending || preparing}
                     onChange={() => chooseReference(photo.id, photo.fileName)}
                   />

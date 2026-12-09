@@ -35,7 +35,7 @@ test("Start from my photo writes captions from the photo and skips ideas", async
   await expect(page.getByRole("region", { name: "Start from my photo" })).toBeVisible();
   await expect(page.getByPlaceholder("Giants tailgate with my daughter")).toBeVisible();
   await expect(page.getByText("Up to $0.05 per version")).toBeVisible();
-  await page.getByLabel("Note (optional)").fill("Giants tailgate with my daughter");
+  await page.getByLabel("Note (optional)").fill("Cute little puppy I saw this morning.");
   await page.getByRole("button", { name: "@dave.grows Instagram" }).click();
   await setPostFixture(page, "ok");
   await page.getByLabel("Upload a photo").setInputFiles({
@@ -80,7 +80,8 @@ test("Start from my photo writes captions from the photo and skips ideas", async
   const prompt = query(
     `select prompt from public.generations where workspace_id = '${workspaceId}' and model_id = 'anthropic/claude-sonnet-5.5' limit 1`,
   );
-  expect(prompt).toContain("Giants tailgate with my daughter");
+  expect(prompt).toContain("Cute little puppy I saw this morning.");
+  expect(prompt).not.toContain("Giants tailgate with my daughter");
   const source = query(
     `select 'PHOTO_SOURCE=' || picture_source from public.post_drafts where workspace_id = '${workspaceId}' order by created_at desc limit 1`,
   );

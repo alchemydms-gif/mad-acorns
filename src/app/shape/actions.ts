@@ -855,17 +855,22 @@ export async function startFromPhotoAction(formData: FormData): Promise<ShapeAct
     .map((id) => id.trim())
     .filter(Boolean);
   const inspirationId = String(formData.get("inspirationId") ?? "").trim();
-  let photo: UserPhotoChoice | null = null;
-  if (inspirationId) {
+  let uploaded: UserPhotoChoice | null = null;
+  const rawPhoto = String(formData.get("photo") ?? "");
+  if (rawPhoto) {
+    try {
+      uploaded = parseUserPhotoChoice(JSON.parse(rawPhoto), access.workspaceId);
+    } catch {
+      uploaded = null;
+    }
+  }
+  // A photo uploaded for this post wins. A previous-photo id is used only when
+  // there is no upload, so a stale picker cannot replace this picture.
+  let photo: UserPhotoChoice | null = uploaded;
+  if (!photo && inspirationId) {
     const chosen = await referenceChoiceForWorkspace(access.supabase, access.workspaceId, inspirationId);
     if ("error" in chosen) return { error: chosen.error };
     photo = chosen.photo;
-  } else {
-    try {
-      photo = parseUserPhotoChoice(JSON.parse(String(formData.get("photo") ?? "")), access.workspaceId);
-    } catch {
-      photo = null;
-    }
   }
   if (!photo) return { error: CHOOSE_PHOTO_MESSAGE };
   try {

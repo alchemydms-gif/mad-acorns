@@ -36,7 +36,7 @@ import {
   type PictureTakes,
 } from "@/lib/picture-take";
 import { describePicture } from "@/lib/alt-text";
-import { buildPhotoCaptionRequest, jpegInput } from "@/lib/photo-caption";
+import { attachedPhotoNote, buildPhotoCaptionRequest, jpegInput } from "@/lib/photo-caption";
 import { asksPhotoFit, parsePhotoFitsIdea } from "@/lib/photo-fit";
 import { compileCaptionPrompt, type KeptPostExamples } from "@/lib/prompt-compiler";
 import {
@@ -65,7 +65,7 @@ import {
   type ReferenceImage,
   type ReferencePhoto,
 } from "@/lib/reference-photos";
-import { CHOOSE_PHOTO_MESSAGE, PHOTO_READ_MESSAGE, type OriginalBucket } from "@/lib/user-photo";
+import { CHOOSE_PHOTO_MESSAGE, DRAFT_PHOTO_MISSING, PHOTO_READ_MESSAGE, type OriginalBucket } from "@/lib/user-photo";
 
 const NO_KEPT_POSTS: KeptPostExamples = [];
 const PROMPT_MAX = 16_000;
@@ -147,7 +147,13 @@ export type UserPhotoPicture = {
   extension: "jpg";
   originalBucket: OriginalBucket;
   originalPath: string;
+  fileName?: string;
+  storedPath?: string;
 };
+
+export type StagedDraftPhoto =
+  | { image: GenerateImageInput; path: string; fileName: string }
+  | { error: string };
 
 export type StoredPiece = {
   variant: number;
@@ -548,6 +554,8 @@ function captionRequest(input: {
   userId: string;
   retry: boolean;
   image: GenerateImageInput | null;
+  photoFileName?: string;
+  photoPath?: string;
 }): GenerateRequest {
   if (!input.image) {
     return buildCaptionRequest(input);
@@ -563,6 +571,8 @@ async function produceCaption(input: {
   userId: string;
   warning: string;
   image?: GenerateImageInput | null;
+  photoFileName?: string;
+  photoPath?: string;
 }): Promise<ProducedCaption> {
   let warning = input.warning;
   let parts: CaptionParts | null = null;
@@ -600,12 +610,16 @@ async function produceCaption(input: {
   }
   if (!parts) return { error: CAPTION_BAD_MESSAGE };
   if (image) {
+    // The alt text describes this photo. The caption is not passed in, so a
+    // caption about some other scene cannot become the alt text.
     const described = await describePicture({
       workspaceId: input.workspaceId,
       userId: input.userId,
       image,
       previousAlt: parts.altText,
-      hint: parts.caption,
+      hint: attachedPhotoNote(input.brief),
+      photoFileName: input.photoFileName,
+      photoPath: input.photoPath,
       generateImpl: input.call,
     });
     if (!described.stale && described.altText) parts = { ...parts, altText: described.altText };
@@ -651,6 +665,9 @@ export async function makePost(input: {
   logoCorners?: readonly LogoCorner[];
   hasAppText?: boolean;
   userPhoto?: UserPhotoPicture | null;
+  // When set, the caption and alt text use this draft's stored picture.
+  // A missing picture is an error and does not call the model.
+  readStagedPhoto?: (variant: number) => Promise<StagedDraftPhoto>;
   generateImpl?: GenerateFn;
   fetchImpl?: typeof fetch;
   onCaption: (caption: MadeCaption) => Promise<void>;
@@ -662,9 +679,9 @@ export async function makePost(input: {
   const fetchImpl = input.fetchImpl ?? fetch;
   const usePhoto = brief.pictureSource === "user_photo";
   const userPhoto = usePhoto ? input.userPhoto ?? null : null;
-  if (usePhoto && !userPhoto) return { error: CHOOSE_PHOTO_MESSAGE, complete: false };
+  if (usePhoto && !userPhoto && !input.readStagedPhoto) return { error: CHOOSE_PHOTO_MESSAGE, complete: false };
   const photoImage = userPhoto ? jpegInput(userPhoto.bytes) : null;
-  if (usePhoto && !photoImage) return { error: PHOTO_READ_MESSAGE, complete: false };
+  if (usePhoto && userPhoto && !photoImage) return { error: PHOTO_READ_MESSAGE, complete: false };
   if (!usePhoto) {
     const photoProblem = postPhotoProblem(referencePhotosFromBrief(brief.inspiration.items));
     if (photoProblem) return { error: photoProblem, complete: false };
@@ -689,6 +706,19 @@ export async function makePost(input: {
     const stored = pieceFor(existing, variant);
     let match: PictureMatch | null = null;
     let wroteDriving = false;
+    let visionImage = photoImage;
+    let photoPath = userPhoto?.storedPath ?? "";
+    let photoFileName = userPhoto?.fileName ?? "";
+    if (usePhoto) {
+      if (input.readStagedPhoto) {
+        const staged = await input.readStagedPhoto(variant);
+        if ("error" in staged) return { error: staged.error, complete: false };
+        visionImage = staged.image;
+        photoPath = staged.path;
+        photoFileName = staged.fileName;
+      }
+      if (!visionImage) return { error: DRAFT_PHOTO_MISSING, complete: false };
+    }
     for (let handleIndex = 0; handleIndex < brief.handles.length; handleIndex += 1) {
       const handle = brief.handles[handleIndex];
       if (!handle) continue;
@@ -700,7 +730,9 @@ export async function makePost(input: {
         workspaceId: input.workspaceId,
         userId: input.userId,
         warning,
-        image: photoImage,
+        image: visionImage,
+        photoFileName,
+        photoPath,
       });
       if ("error" in produced) return { error: produced.error, complete: false };
       warning = produced.warning;
@@ -727,10 +759,12 @@ export async function makePost(input: {
     if (stored?.hasImage) continue;
     if (!wroteDriving) match = stored?.drivingMatch ?? null;
     if (userPhoto) {
+      const storedBytes =
+        input.readStagedPhoto && visionImage ? new Uint8Array(Buffer.from(visionImage.base64, "base64")) : userPhoto.bytes;
       try {
         await input.onImage({
           variant,
-          bytes: userPhoto.bytes,
+          bytes: storedBytes,
           contentType: userPhoto.contentType,
           extension: userPhoto.extension,
           calls: [],
@@ -773,6 +807,8 @@ export async function redoCaptionPiece(input: {
   variant: number;
   handleId: string;
   photo?: GenerateImageInput | null;
+  photoFileName?: string;
+  photoPath?: string;
   generateImpl?: GenerateFn;
   onCaption: (caption: MadeCaption) => Promise<void>;
 }): Promise<MakeResult> {
@@ -781,7 +817,7 @@ export async function redoCaptionPiece(input: {
   if (!handle) return { error: REDO_MISSING_MESSAGE, complete: false };
   const call = input.generateImpl ?? ((request: GenerateRequest) => generate(request));
   const photo = input.photo ?? null;
-  if (input.brief.pictureSource === "user_photo" && !photo) return { error: PHOTO_READ_MESSAGE, complete: false };
+  if (input.brief.pictureSource === "user_photo" && !photo) return { error: DRAFT_PHOTO_MISSING, complete: false };
   const produced = await produceCaption({
     call,
     brief: input.brief,
@@ -790,6 +826,8 @@ export async function redoCaptionPiece(input: {
     userId: input.userId,
     warning: "",
     image: photo,
+    photoFileName: input.photoFileName,
+    photoPath: input.photoPath,
   });
   if ("error" in produced) return { error: produced.error, complete: false };
   try {
@@ -904,6 +942,8 @@ export async function redoCaptionAndImage(input: {
   logoCorners?: readonly LogoCorner[];
   hasAppText?: boolean;
   photo?: GenerateImageInput | null;
+  photoFileName?: string;
+  photoPath?: string;
   generateImpl?: GenerateFn;
   fetchImpl?: typeof fetch;
   onCaption: (caption: MadeCaption) => Promise<void>;
@@ -920,6 +960,8 @@ export async function redoCaptionAndImage(input: {
       variant: input.variant,
       handleId: input.handleId,
       photo: input.photo,
+      photoFileName: input.photoFileName,
+      photoPath: input.photoPath,
       generateImpl: input.generateImpl,
       onCaption: input.onCaption,
     });
