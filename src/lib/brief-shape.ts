@@ -760,6 +760,21 @@ export async function applyShapeIntent(
   let answers = keepKnownHandles(answersForSave(input.rawAnswers, working.answers, scopeOf(working)), choices);
   const step = working.step;
 
+  if (input.intent === "clear-photo") {
+    const cleared = { ...answers, ownPhoto: null };
+    if (step === "saved") {
+      const current = await latestBrief(supabase, working);
+      if (current?.ownPhoto) {
+        const next = parseCreativeBrief({ ...current, ownPhoto: null });
+        if (!next) throw new BriefFlowError(SAVE_MESSAGE);
+        if (!sameBrief(current, next)) {
+          await persistEditedBrief(supabase, { working, previousHook: current.idea.hook, next });
+        }
+      }
+    }
+    await writeWorking(supabase, working, cleared, step);
+    return { notice: "" };
+  }
   if (input.intent === "photo") {
     if (!input.photo) throw new BriefFlowError("Choose an image first.");
     const previous = answers.ownPhoto?.path ?? "";

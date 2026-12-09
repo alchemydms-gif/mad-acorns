@@ -44,7 +44,11 @@ test("Start from my photo writes captions from the photo and skips ideas", async
     mimeType: "image/png",
     buffer: large,
   });
-  await expect(page.getByText("Using tailgate.png")).toBeVisible({ timeout: 60_000 });
+  const uploaded = page.locator('img[alt="Selected photo"][title="tailgate.png"]');
+  await expect(uploaded).toBeVisible({ timeout: 60_000 });
+  await expect(uploaded).toHaveAttribute("src", /\/object\/sign\//);
+  await expect(page.getByText("Using tailgate.png")).toHaveCount(0);
+  await expect(page.getByText("tailgate.png")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Make the post" })).toBeEnabled();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: `${artifacts}/start-from-photo-phone.png`, fullPage: true });
@@ -177,6 +181,119 @@ test("two Start from my photo posts in a row each send their own picture and not
   expect(kept).toContain(oldIdea);
 });
 
+test("removing a photo keeps the library copy and the next upload is the one sent", async ({ page }) => {
+  test.setTimeout(180_000);
+  mkdirSync(artifacts, { recursive: true });
+  const stamp = Date.now();
+  const email = `playwright-photo-thumb-${stamp}@example.com`;
+  const workspace = `Playwright photo thumb ${stamp}`;
+  invite(email, ["--workspace", workspace]);
+  const workspaceId = raiseCap(workspace);
+  const stored = await sharp({
+    create: { width: 640, height: 480, channels: 3, background: { r: 20, g: 140, b: 80 } },
+  })
+    .png()
+    .toBuffer();
+  const blue = await sharp({
+    create: { width: 720, height: 540, channels: 3, background: { r: 20, g: 70, b: 180 } },
+  })
+    .png()
+    .toBuffer();
+  const red = await sharp({
+    create: { width: 800, height: 600, channels: 3, background: { r: 190, g: 30, b: 40 } },
+  })
+    .png()
+    .toBuffer();
+
+  await signIn(page, email);
+  await page.getByRole("link", { name: "Handles" }).click();
+  const add = page.getByRole("form", { name: "Add a handle" });
+  await add.getByLabel("Platform").selectOption("Instagram");
+  await add.getByLabel("Handle or page name").fill("@dave.grows");
+  await add.getByRole("button", { name: "Add handle" }).click();
+  await expect(page.getByRole("heading", { level: 2, name: "@dave.grows" })).toBeVisible();
+
+  await page.getByRole("button", { name: "New post", exact: true }).click();
+  await page.getByLabel("Add photos or screenshots").setInputFiles({
+    name: "library-leaf.png",
+    mimeType: "image/png",
+    buffer: stored,
+  });
+  await expect(page.locator('img[title="library-leaf.jpg"]')).toBeVisible({ timeout: 60_000 });
+  const libraryCount = query(
+    `select 'INS=' || count(*) from public.post_inspirations where workspace_id = '${workspaceId}'`,
+  );
+
+  await page.getByRole("button", { name: "Start from my photo" }).click();
+  const panel = page.getByRole("region", { name: "Start from my photo" });
+  const library = panel.getByRole("radiogroup", { name: "Previous photos" });
+  const libraryThumb = library.locator("img");
+  await expect(libraryThumb).toBeVisible();
+  await expect(libraryThumb).toHaveAttribute("src", /\/object\/sign\//);
+  await expect(libraryThumb).not.toHaveAttribute("src", /\/object\/public\//);
+  await panel.getByRole("radio", { name: "library-leaf.jpg" }).click();
+  const picked = panel.locator('img[alt="Selected photo"][title="library-leaf.jpg"]');
+  await expect(picked).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: `${artifacts}/photo-thumbnails-phone.png`, fullPage: true });
+  await panel.getByRole("button", { name: "Remove photo" }).click();
+  await expect(picked).toHaveCount(0);
+  await expect(libraryThumb).toBeVisible();
+  expect(
+    query(`select 'INS=' || count(*) from public.post_inspirations where workspace_id = '${workspaceId}'`),
+  ).toContain("INS=1");
+  expect(libraryCount).toContain("INS=1");
+  await page.setViewportSize({ width: 1280, height: 900 });
+
+  await panel.getByLabel("Upload a photo").setInputFiles({
+    name: "blue-puppy.png",
+    mimeType: "image/png",
+    buffer: blue,
+  });
+  const firstPhoto = panel.locator('img[alt="Selected photo"][title="blue-puppy.png"]');
+  await expect(firstPhoto).toHaveAttribute("src", /\/object\/sign\//, { timeout: 60_000 });
+  const firstSrc = await firstPhoto.getAttribute("src");
+  const firstDownload = await page.request.get(firstSrc ?? "");
+  expect(firstDownload.ok()).toBeTruthy();
+  const firstDigest = createHash("sha256").update(Buffer.from(await firstDownload.body()).toString("base64")).digest("hex").slice(0, 16);
+  await panel.getByRole("button", { name: "Remove photo" }).click();
+  await expect(firstPhoto).toHaveCount(0);
+  expect(
+    query(`select 'ORIGINALS=' || count(*) from public.post_photo_originals where workspace_id = '${workspaceId}'`),
+  ).toContain("ORIGINALS=1");
+
+  await panel.getByLabel("Note (optional)").fill("A red canoe beside the dock.");
+  await panel.getByRole("button", { name: "@dave.grows Instagram" }).click();
+  await setPostFixture(page, "ok");
+  await panel.getByLabel("Upload a photo").setInputFiles({
+    name: "red-canoe.png",
+    mimeType: "image/png",
+    buffer: red,
+  });
+  const secondPhoto = panel.locator('img[alt="Selected photo"][title="red-canoe.png"]');
+  await expect(secondPhoto).toBeVisible({ timeout: 60_000 });
+  await expect(secondPhoto).toHaveAttribute("src", /\/object\/sign\//);
+  await expect(panel.getByText("red-canoe.png")).toHaveCount(0);
+  await expect(panel.getByText("blue-puppy.png")).toHaveCount(0);
+  await panel.getByRole("button", { name: "Make the post" }).click();
+
+  await expect(page.getByRole("heading", { name: "Review the draft" })).toBeVisible();
+  const alt = await page.getByRole("textbox", { name: "Alt text", exact: true }).inputValue();
+  const picture = page.getByRole("img", { name: alt });
+  await expect(picture).toBeVisible();
+  const pictureSrc = await picture.getAttribute("src");
+  const pictureDownload = await page.request.get(pictureSrc ?? "");
+  expect(pictureDownload.ok()).toBeTruthy();
+  const sent = createHash("sha256").update(Buffer.from(await pictureDownload.body()).toString("base64")).digest("hex").slice(0, 16);
+  expect(sent).not.toBe(firstDigest);
+  const prompt = loggedPrompts(workspaceId, "A red canoe beside the dock.");
+  expect(prompt).toContain(`Attached image: ${sent}`);
+  expect(prompt).not.toContain(`Attached image: ${firstDigest}`);
+  expect(prompt).toContain("Photo file: red-canoe.png");
+  expect(prompt).not.toContain("blue-puppy.png");
+  expect(prompt).not.toContain("library-leaf");
+});
+
 async function photoStart(
   page: Page,
   input: { note: string; fileName: string; buffer: Buffer },
@@ -190,7 +307,9 @@ async function photoStart(
     mimeType: "image/png",
     buffer: input.buffer,
   });
-  await expect(page.getByText(`Using ${input.fileName}`)).toBeVisible({ timeout: 60_000 });
+  const uploaded = page.locator(`img[alt="Selected photo"][title="${input.fileName}"]`);
+  await expect(uploaded).toBeVisible({ timeout: 60_000 });
+  await expect(uploaded).toHaveAttribute("src", /\/object\/sign\//);
   await page.getByRole("button", { name: "Make the post" }).click();
   await expect(page.getByRole("heading", { name: "Review the draft" })).toBeVisible();
   const alt = await page.getByRole("textbox", { name: "Alt text", exact: true }).inputValue();

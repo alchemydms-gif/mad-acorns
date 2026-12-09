@@ -1,8 +1,9 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { chooseAiPictureAction, chooseReferencePhotoAction, uploadUserPhotoAction } from "@/app/shape/actions";
+import { chooseAiPictureAction, chooseReferencePhotoAction, clearUserPhotoAction, uploadUserPhotoAction } from "@/app/shape/actions";
+import { LocalPhotoThumbnail, PhotoThumbnail } from "@/components/photo-thumbnail";
 import { preparePhotoUpload } from "@/lib/client-image-shrink";
 import type { ShapeActionResult } from "@/lib/brief-view";
 import { uploadPhotoOriginal } from "@/lib/user-photo-client";
@@ -14,13 +15,14 @@ import {
   type PictureSource,
 } from "@/lib/user-photo";
 
-export type ReferencePhotoChoice = { id: string; fileName: string };
+export type ReferencePhotoChoice = { id: string; fileName: string; url?: string };
 
 export function PictureSourceField({
   workspaceId,
   postInputId,
   source,
   fileName,
+  previewUrl = "",
   photos,
   selectedInspirationId = "",
   onBusy,
@@ -30,6 +32,7 @@ export function PictureSourceField({
   postInputId: string;
   source: PictureSource;
   fileName: string;
+  previewUrl?: string;
   photos: readonly ReferencePhotoChoice[];
   selectedInspirationId?: string;
   onBusy: (busy: boolean) => void;
@@ -39,17 +42,27 @@ export function PictureSourceField({
   const [pending, start] = useTransition();
   const [error, setError] = useState("");
   const [preparing, setPreparing] = useState(false);
+  const [localFile, setLocalFile] = useState<File | null>(null);
+  const [pickedUrl, setPickedUrl] = useState("");
   const [selectedId, setSelectedId] = useState(selectedInspirationId);
   const [seenSelected, setSeenSelected] = useState(selectedInspirationId);
+  const [seenPreview, setSeenPreview] = useState(previewUrl);
+  const uploadSeq = useRef(0);
   if (selectedInspirationId !== seenSelected) {
     setSeenSelected(selectedInspirationId);
     setSelectedId(selectedInspirationId);
+  }
+  if (previewUrl !== seenPreview) {
+    setSeenPreview(previewUrl);
+    if (previewUrl) setLocalFile(null);
   }
 
   function finish(result: ShapeActionResult, next: PictureSource, name: string) {
     onBusy(false);
     if (result.error) {
       setSelectedId(selectedInspirationId);
+      setLocalFile(null);
+      setPickedUrl("");
       setError(result.error);
       return;
     }
@@ -58,10 +71,27 @@ export function PictureSourceField({
     router.refresh();
   }
 
-  function chooseAi() {
-    if (source === "ai" || pending) return;
+  function clearPhoto() {
+    uploadSeq.current += 1;
     setError("");
     setSelectedId("");
+    setLocalFile(null);
+    setPickedUrl("");
+    onBusy(true);
+    start(async () => {
+      const result = await clearUserPhotoAction(workspaceId);
+      if (!result.error) onMode("user_photo", "");
+      finish(result, "user_photo", result.error ? fileName : "");
+    });
+  }
+
+  function chooseAi() {
+    if (source === "ai" || pending) return;
+    uploadSeq.current += 1;
+    setError("");
+    setSelectedId("");
+    setLocalFile(null);
+    setPickedUrl("");
     onBusy(true);
     onMode("ai", "");
     start(async () => {
@@ -70,10 +100,13 @@ export function PictureSourceField({
     });
   }
 
-  function chooseReference(id: string, name: string) {
+  function chooseReference(id: string, name: string, url: string) {
     if (pending) return;
+    uploadSeq.current += 1;
     setError("");
     setSelectedId(id);
+    setLocalFile(null);
+    setPickedUrl(url);
     onBusy(true);
     onMode("user_photo", name);
     start(async () => {
@@ -84,12 +117,18 @@ export function PictureSourceField({
 
   async function onFile(file: File | undefined) {
     if (!file || pending || preparing) return;
+    const seq = uploadSeq.current + 1;
+    uploadSeq.current = seq;
     setError("");
+    setLocalFile(file);
+    setPickedUrl("");
     if (file.size > ORIGINAL_MAX_BYTES) {
+      setLocalFile(null);
       setError(ORIGINAL_TOO_BIG_MESSAGE);
       return;
     }
     if (!originalExtension(file.name)) {
+      setLocalFile(null);
       setError("Use a PNG, JPEG, or WebP image.");
       return;
     }
@@ -99,6 +138,7 @@ export function PictureSourceField({
     const prepared = await preparePhotoUpload(file);
     if ("error" in prepared) {
       setPreparing(false);
+      setLocalFile(null);
       onBusy(false);
       setError(prepared.error);
       return;
@@ -109,6 +149,7 @@ export function PictureSourceField({
     const uploaded = path ? await uploadPhotoOriginal(file, path) : "Couldn't save that photo. Try again.";
     setPreparing(false);
     if (uploaded) {
+      setLocalFile(null);
       onBusy(false);
       setError(uploaded);
       return;
@@ -120,9 +161,14 @@ export function PictureSourceField({
     body.set("fileName", file.name);
     start(async () => {
       const result = await uploadUserPhotoAction(body);
+      if (seq !== uploadSeq.current) return;
       finish(result, "user_photo", result.error ? fileName : file.name);
     });
   }
+
+  const chosen = photos.find((item) => item.id === selectedId);
+  const shownUrl = pickedUrl || (fileName ? previewUrl : "") || chosen?.url || "";
+  const shownName = fileName || localFile?.name || chosen?.fileName || "";
 
   return (
     <fieldset className="grid gap-2 border-b border-line py-3">
@@ -170,20 +216,35 @@ export function PictureSourceField({
             />
           </label>
           {preparing ? <p className="text-sm text-muted">Preparing photo…</p> : null}
-          {fileName ? <p className="text-sm">Using {fileName}</p> : null}
+          {localFile ? (
+            <LocalPhotoThumbnail file={localFile} disabled={pending || preparing} onRemove={clearPhoto} />
+          ) : shownUrl ? (
+            <PhotoThumbnail src={shownUrl} name={shownName} disabled={pending || preparing} onRemove={clearPhoto} />
+          ) : null}
           {photos.length > 0 ? (
-            <div className="flex flex-col gap-2" role="radiogroup" aria-label="Reference photos">
+            <div className="flex flex-wrap gap-3" role="radiogroup" aria-label="Reference photos">
               {photos.map((photo) => (
-                <label key={photo.id} className="flex items-center gap-2 text-sm">
+                <label key={photo.id} title={photo.fileName} className="relative size-20">
                   <input
                     type="radio"
                     name="reference-photo"
                     value={photo.id}
+                    aria-label={photo.fileName}
                     checked={source === "user_photo" && selectedId === photo.id}
                     disabled={pending || preparing}
-                    onChange={() => chooseReference(photo.id, photo.fileName)}
+                    onChange={() => chooseReference(photo.id, photo.fileName, photo.url ?? "")}
+                    className="peer absolute inset-0 z-10 cursor-pointer opacity-0"
                   />
-                  {photo.fileName}
+                  {photo.url ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={photo.url}
+                      alt=""
+                      className="size-20 rounded-[10px] border border-line object-cover peer-checked:ring-2 peer-checked:ring-oak"
+                    />
+                  ) : (
+                    <span className="sr-only">{photo.fileName}</span>
+                  )}
                 </label>
               ))}
             </div>

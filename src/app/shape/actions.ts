@@ -28,7 +28,7 @@ import {
 } from "@/lib/post-drafts";
 import type { PictureEditMode } from "@/lib/picture-edit";
 import { ALT_RETRY_FAILED, DRAFT_NOT_FOUND_MESSAGE, REDO_MISSING_MESSAGE } from "@/lib/post-view";
-import { beginPhotoStartInput, openPostInput } from "@/lib/post-inputs";
+import { beginPhotoStartInput, openPostInput, signedInspirationUrl } from "@/lib/post-inputs";
 import { createClient } from "@/lib/supabase/server";
 import { CHOOSE_PHOTO_MESSAGE, PHOTO_SAVE_MESSAGE, parseUserPhotoChoice, type UserPhotoChoice } from "@/lib/user-photo";
 import { referenceChoiceForWorkspace, storeUploadedUserPhoto } from "@/lib/user-photo-store";
@@ -822,6 +822,19 @@ export async function chooseReferencePhotoAction(workspaceId: string, inspiratio
   return { notice: "" };
 }
 
+// Clears the picture chosen for this brief. The stored file stays in the library.
+export async function clearUserPhotoAction(workspaceId: string): Promise<ShapeActionResult> {
+  const access = await memberClient(workspaceId);
+  if (!access) return { error: "Unknown workspace." };
+  try {
+    await savePictureChoice(access.supabase, access.workspaceId, { pictureSource: "user_photo", userPhoto: null });
+  } catch (error) {
+    return { error: briefErrorMessage(error, PHOTO_SAVE_MESSAGE) };
+  }
+  refreshPictureChoice();
+  return { notice: "" };
+}
+
 export async function uploadUserPhotoAction(formData: FormData): Promise<ShapeActionResult> {
   const access = await memberClient(String(formData.get("workspaceId") ?? ""));
   if (!access) return { error: "Unknown workspace." };
@@ -848,7 +861,12 @@ export async function uploadUserPhotoAction(formData: FormData): Promise<ShapeAc
   return { notice: "" };
 }
 
-export type PhotoStartStoreResult = { error: string; postInputId: string; photo: UserPhotoChoice | null };
+export type PhotoStartStoreResult = {
+  error: string;
+  postInputId: string;
+  photo: UserPhotoChoice | null;
+  previewUrl?: string;
+};
 
 export async function ensurePhotoStartInputAction(workspaceId: string): Promise<PhotoStartStoreResult> {
   const access = await memberClient(workspaceId);
@@ -879,7 +897,8 @@ export async function storePhotoStartAction(formData: FormData): Promise<PhotoSt
       fileName,
     });
     if ("error" in stored) return { error: stored.error, postInputId: open.id, photo: null };
-    return { error: "", postInputId: open.id, photo: stored.photo };
+    const previewUrl = await signedInspirationUrl(access.supabase, stored.photo.shrunkPath);
+    return { error: "", postInputId: open.id, photo: stored.photo, previewUrl };
   } catch (error) {
     return { error: briefErrorMessage(error, PHOTO_SAVE_MESSAGE), postInputId: "", photo: null };
   }

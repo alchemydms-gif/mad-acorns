@@ -1,6 +1,7 @@
 "use client";
 
 import { useActionState, useRef, useState, useTransition, type FormEvent } from "react";
+import { LocalPhotoThumbnail } from "@/components/photo-thumbnail";
 import {
   addLogoAction,
   removeLogoAction,
@@ -62,11 +63,7 @@ function LogoPicture({ url, name }: { url: string | null; name: string }) {
   return (
     // Signed URLs expire. The image optimizer must not rewrite them.
     // eslint-disable-next-line @next/next/no-img-element
-    <img
-      src={url}
-      alt={name}
-      className="h-16 w-16 rounded-[10px] border border-line bg-panel object-contain"
-    />
+    <img src={url} alt={name} title={name} className="size-20 rounded-[10px] border border-line bg-panel object-contain" />
   );
 }
 
@@ -219,12 +216,20 @@ function VersionRow({
 }) {
   const inputId = `logo-${role}-${logoId}`;
   const choose = url ? `Replace ${title.toLowerCase()}` : `Add ${title.toLowerCase()}`;
+  const [localFile, setLocalFile] = useState<File | null>(null);
+  const [seenPending, setSeenPending] = useState(pending);
+  if (pending !== seenPending) {
+    setSeenPending(pending);
+    if (!pending) setLocalFile(null);
+  }
   return (
     <div className="grid gap-2">
       <h4 className="text-sm font-semibold">{title}</h4>
       <p className="text-sm text-muted">{help}</p>
       {showPicture ? (
-        url ? (
+        localFile ? (
+          <LocalPhotoThumbnail file={localFile} />
+        ) : url ? (
           <LogoPicture url={url} name={title} />
         ) : (
           <p className="text-sm text-muted">Not added yet.</p>
@@ -243,7 +248,9 @@ function VersionRow({
           onChange={(event) => {
             const file = event.target.files?.[0];
             event.target.value = "";
-            if (file) onFile(file);
+            if (!file) return;
+            setLocalFile(file);
+            onFile(file);
           }}
         />
         {onRemove ? (
@@ -393,21 +400,29 @@ export function LogosSection({
 }) {
   const [error, setError] = useState("");
   const [pending, start] = useTransition();
+  const [logoFile, setLogoFile] = useState<File | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  function clearLogoFile() {
+    setLogoFile(null);
+    if (fileRef.current) fileRef.current.value = "";
+  }
 
   function onAdd(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
     const body = new FormData(form);
     const name = String(body.get("name") ?? "");
-    const file = body.get("file");
+    const file = logoFile ?? body.get("file");
     if (!name.trim()) {
       setError(LOGO_NAME_EMPTY);
       return;
     }
-    if (!(file instanceof File)) {
+    if (!(file instanceof File) || file.size < 1) {
       setError("Choose a logo file first.");
       return;
     }
+    if (logoFile) body.set("file", logoFile);
     const problem = fileProblem(file);
     if (problem) {
       setError(problem);
@@ -417,7 +432,10 @@ export function LogosSection({
     start(async () => {
       const result = await addLogoAction(body);
       if (result.error) setError(result.error);
-      else form.reset();
+      else {
+        form.reset();
+        clearLogoFile();
+      }
     });
   }
 
@@ -447,7 +465,21 @@ export function LogosSection({
           <label className="text-sm font-semibold" htmlFor="new-logo-file">
             PNG or SVG file
           </label>
-          <input id="new-logo-file" name="file" type="file" accept="image/png,image/svg+xml,.png,.svg" className={control} />
+          <input
+            ref={fileRef}
+            id="new-logo-file"
+            name="file"
+            type="file"
+            accept="image/png,image/svg+xml,.png,.svg"
+            className="sr-only"
+            onChange={(event) => setLogoFile(event.target.files?.[0] ?? null)}
+          />
+          <label htmlFor="new-logo-file" className={`${button} ${small} w-fit`}>
+            Choose a file
+          </label>
+          {logoFile ? (
+            <LocalPhotoThumbnail file={logoFile} onRemove={clearLogoFile} />
+          ) : null}
         </div>
         <div>
           <button type="submit" className={`${primary} ${small}`} disabled={pending}>

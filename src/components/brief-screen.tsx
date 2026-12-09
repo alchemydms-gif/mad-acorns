@@ -4,6 +4,7 @@ import { useRef, useState, useTransition, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { briefEditAction, makePostAction, shapeAction } from "@/app/shape/actions";
+import { PhotoThumbnail } from "@/components/photo-thumbnail";
 import { PictureSourceField, type ReferencePhotoChoice } from "@/components/picture-source-field";
 import {
   captionOnlyCostSentence,
@@ -167,6 +168,9 @@ export function BriefScreen({
   postInputId = "",
   referencePhotos = [],
   photoCaptionUsd = null,
+  ownPhotoUrl = "",
+  userPhotoUrl = "",
+  photoUrls = {},
 }: {
   workspaceId: string;
   workspaceName: string;
@@ -184,6 +188,9 @@ export function BriefScreen({
   postInputId?: string;
   referencePhotos?: readonly ReferencePhotoChoice[];
   photoCaptionUsd?: number | null;
+  ownPhotoUrl?: string;
+  userPhotoUrl?: string;
+  photoUrls?: Readonly<Record<string, string>>;
 }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -223,6 +230,9 @@ export function BriefScreen({
         postInputId={postInputId}
         referencePhotos={referencePhotos}
         photoCaptionUsd={photoCaptionUsd}
+        ownPhotoUrl={ownPhotoUrl}
+        userPhotoUrl={userPhotoUrl}
+        photoUrls={photoUrls}
         onDone={onDone}
       />
     </main>
@@ -244,6 +254,9 @@ function Editor({
   postInputId,
   referencePhotos,
   photoCaptionUsd,
+  ownPhotoUrl,
+  userPhotoUrl,
+  photoUrls,
   onDone,
 }: {
   workspaceId: string;
@@ -260,6 +273,9 @@ function Editor({
   postInputId: string;
   referencePhotos: readonly ReferencePhotoChoice[];
   photoCaptionUsd: number | null;
+  ownPhotoUrl: string;
+  userPhotoUrl: string;
+  photoUrls: Readonly<Record<string, string>>;
   onDone: (result: ShapeActionResult) => void;
 }) {
   const router = useRouter();
@@ -578,6 +594,7 @@ function Editor({
           source={pictureMode}
           fileName={photoName}
           photos={referencePhotos}
+          previewUrl={userPhotoUrl}
           selectedInspirationId={brief.userPhoto?.inspirationId ?? ""}
           onBusy={setPictureBusy}
           onMode={(next, name) => {
@@ -603,9 +620,14 @@ function Editor({
             <div className="space-y-3 text-sm">
               {brief.inspiration.items.map((item) => {
                 const choice = item.kind === "image" ? photoChoices.find((photo) => photo.id === item.id) : undefined;
+                const preview = item.kind === "image" ? photoUrls[item.id ?? item.path ?? ""] : "";
                 return (
                   <div key={item.id ?? `${item.kind}:${item.label}`}>
-                    <p>{item.label}</p>
+                    {preview ? (
+                      <PhotoThumbnail src={preview} name={item.label} />
+                    ) : (
+                      <p>{item.label}</p>
+                    )}
                     {choice ? (
                       <div className="mt-2">
                         <label className="font-semibold" htmlFor={`photo-use-${choice.id}`}>
@@ -1043,7 +1065,30 @@ function Editor({
           />
         </Field>
         <ReadOnly label="Timing" value={brief.timing || "Not set"} />
-        <ReadOnly label="Your photo" value={brief.ownPhoto?.fileName || "None"} />
+        <Field label="Your photo">
+          {brief.ownPhoto && ownPhotoUrl ? (
+            <div className="pt-2">
+              <PhotoThumbnail
+                src={ownPhotoUrl}
+                name={brief.ownPhoto.fileName}
+                disabled={pending}
+                onRemove={() => {
+                  const body = new FormData();
+                  body.set("workspaceId", workspaceId);
+                  body.set("intent", "clear-photo");
+                  body.set("answers", JSON.stringify(answers));
+                  start(async () => {
+                    const result = await shapeAction(body);
+                    if (result.error) onDone(result);
+                    else router.refresh();
+                  });
+                }}
+              />
+            </div>
+          ) : (
+            <p className="pt-2.5 text-sm">{brief.ownPhoto?.fileName || "None"}</p>
+          )}
+        </Field>
         <ReadOnly label="Versions" value={String(brief.variations)} />
         <Field label="From handles">
           {brief.handles.length === 0 ? (

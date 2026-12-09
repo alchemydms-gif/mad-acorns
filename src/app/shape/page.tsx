@@ -9,6 +9,7 @@ import { BriefScreen } from "@/components/brief-screen";
 import { ShapeScreen } from "@/components/shape-screen";
 import { briefErrorMessage, loadPostEstimate, loadShapeScreen, loadTypicalPerVersion } from "@/lib/brief-shape";
 import { listWorkspaceLogos } from "@/lib/logos";
+import { signedInspirationUrl } from "@/lib/post-inputs";
 import { listReferencePhotoOptions } from "@/lib/user-photo-store";
 import { loadDraftProgress, makeErrorMessage } from "@/lib/post-drafts";
 import type { DraftProgress } from "@/lib/post-view";
@@ -120,6 +121,14 @@ async function ShapeGate() {
     } catch {
       referencePhotos = [];
     }
+    const photoUrls: Record<string, string> = {};
+    for (const item of screen.brief.inspiration.items) {
+      if (item.kind !== "image" || !item.path) continue;
+      const url = await signedInspirationUrl(supabase, item.path);
+      if (url) photoUrls[item.id || item.path] = url;
+    }
+    const ownPhotoUrl = await signedInspirationUrl(supabase, screen.brief.ownPhoto?.path || screen.answers.ownPhoto?.path || "");
+    const userPhotoUrl = await signedInspirationUrl(supabase, screen.brief.userPhoto?.shrunkPath || "");
     return (
       <>
         {shell}
@@ -140,6 +149,9 @@ async function ShapeGate() {
           postInputId={screen.postInputId}
           referencePhotos={referencePhotos}
           photoCaptionUsd={estimate?.photoCaptionUsd ?? null}
+          ownPhotoUrl={ownPhotoUrl}
+          userPhotoUrl={userPhotoUrl}
+          photoUrls={photoUrls}
         />
       </>
     );
@@ -165,6 +177,7 @@ async function ShapeGate() {
         idea={screen.idea}
         handles={screen.handles}
         answers={screen.answers}
+        ownPhotoUrl={await signedInspirationUrl(supabase, screen.answers.ownPhoto?.path || "")}
       />
     </>
   );

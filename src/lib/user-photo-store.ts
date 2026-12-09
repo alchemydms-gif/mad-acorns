@@ -4,7 +4,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { GenerateImageInput } from "@/lib/ai/gateway";
 import { DRAFT_IMAGE_BUCKET } from "@/lib/draft-image";
-import { INSPIRATION_BUCKET, PHOTO_MAX_BYTES, PHOTO_SIZE_MESSAGE, PHOTO_TYPE_MESSAGE, parsePhotoBytes, parsePhotoFileName } from "@/lib/post-inputs";
+import { INSPIRATION_BUCKET, PHOTO_MAX_BYTES, PHOTO_SIZE_MESSAGE, PHOTO_TYPE_MESSAGE, parsePhotoBytes, parsePhotoFileName, signedInspirationUrl } from "@/lib/post-inputs";
 import { jpegInput } from "@/lib/photo-caption";
 import {
   ORIGINAL_BUCKET,
@@ -39,6 +39,7 @@ export type LoadedUserPhoto = {
 export type ReferencePhotoOption = {
   id: string;
   fileName: string;
+  url: string;
 };
 
 async function downloadBytes(
@@ -107,21 +108,28 @@ export async function listReferencePhotoOptions(
 ): Promise<ReferencePhotoOption[]> {
   const listed = await supabase
     .from("post_inspirations")
-    .select("id, workspace_id, file_name, kind")
+    .select("id, workspace_id, file_name, kind, path")
     .eq("workspace_id", workspaceId)
     .eq("kind", "image")
     .order("created_at", { ascending: false })
     .limit(40);
   if (listed.error || !Array.isArray(listed.data)) return [];
-  const options: ReferencePhotoOption[] = [];
+  const rows: { id: string; fileName: string; path: string }[] = [];
   for (const row of listed.data) {
     const id = typeof row.id === "string" ? row.id : "";
     const owner = typeof row.workspace_id === "string" ? row.workspace_id : "";
     const fileName = typeof row.file_name === "string" ? row.file_name.trim() : "";
-    if (!id || owner !== workspaceId || !fileName) continue;
-    options.push({ id, fileName });
+    const path = typeof row.path === "string" ? row.path : "";
+    if (!id || owner !== workspaceId || !fileName || !path) continue;
+    rows.push({ id, fileName, path });
   }
-  return options;
+  return Promise.all(
+    rows.map(async (row) => ({
+      id: row.id,
+      fileName: row.fileName,
+      url: await signedInspirationUrl(supabase, row.path),
+    })),
+  );
 }
 
 export async function storeUploadedUserPhoto(

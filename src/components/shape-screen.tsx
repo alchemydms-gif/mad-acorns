@@ -1,8 +1,9 @@
 "use client";
 
-import { useState, useTransition, type ChangeEvent } from "react";
+import { useRef, useState, useTransition, type ChangeEvent } from "react";
 import { useRouter } from "next/navigation";
 import { shapeAction } from "@/app/shape/actions";
+import { LocalPhotoThumbnail, PhotoThumbnail } from "@/components/photo-thumbnail";
 import {
   CALLS_TO_ACTION,
   GOALS,
@@ -52,6 +53,7 @@ export function ShapeScreen({
   idea,
   handles,
   answers,
+  ownPhotoUrl = "",
 }: {
   workspaceId: string;
   updatedAt: string;
@@ -60,6 +62,7 @@ export function ShapeScreen({
   idea: { title: string; hook: string };
   handles: readonly { id: string; name: string; platform: string; defaultTones: readonly string[] }[];
   answers: ShapeAnswers;
+  ownPhotoUrl?: string;
 }) {
   const router = useRouter();
   const [error, setError] = useState("");
@@ -93,6 +96,7 @@ export function ShapeScreen({
         idea={idea}
         handles={handles}
         initialAnswers={answers}
+        ownPhotoUrl={ownPhotoUrl}
         onResult={onResult}
       />
     </main>
@@ -105,6 +109,7 @@ function Wizard({
   idea,
   handles,
   initialAnswers,
+  ownPhotoUrl,
   onResult,
 }: {
   workspaceId: string;
@@ -112,6 +117,7 @@ function Wizard({
   idea: { title: string; hook: string };
   handles: readonly { id: string; name: string; platform: string; defaultTones: readonly string[] }[];
   initialAnswers: ShapeAnswers;
+  ownPhotoUrl: string;
   onResult: (result: ShapeActionResult) => void;
 }) {
   const [answers, setAnswers] = useState(initialAnswers);
@@ -275,7 +281,15 @@ function Wizard({
         </div>
       ) : null}
       {step === "details" ? (
-        <Details answers={answers} setAnswers={setAnswers} pending={pending} run={run} form={form} onResult={onResult} />
+        <Details
+          answers={answers}
+          setAnswers={setAnswers}
+          pending={pending}
+          ownPhotoUrl={ownPhotoUrl}
+          run={run}
+          form={form}
+          onResult={onResult}
+        />
       ) : null}
       <div className="mt-8 flex flex-wrap items-center justify-between gap-3">
         <button type="button" className={button} disabled={pending} onClick={() => run("back", () => shapeAction(form("back")))}>
@@ -300,6 +314,7 @@ function Details({
   answers,
   setAnswers,
   pending,
+  ownPhotoUrl,
   run,
   form,
   onResult,
@@ -307,37 +322,57 @@ function Details({
   answers: ShapeAnswers;
   setAnswers: (answers: ShapeAnswers) => void;
   pending: boolean;
+  ownPhotoUrl: string;
   run: (intent: string, task: () => Promise<ShapeActionResult>) => void;
   form: (intent: string) => FormData;
   onResult: (result: ShapeActionResult) => void;
 }) {
   const [preparingPhoto, setPreparingPhoto] = useState(false);
+  const [localFile, setLocalFile] = useState<File | null>(null);
+  const photoSeq = useRef(0);
 
   function toggle(field: "goal" | "callToAction", value: string) {
     setAnswers({ ...answers, [field]: answers[field] === value ? "" : value });
+  }
+
+  function clearOwnPhoto() {
+    photoSeq.current += 1;
+    setLocalFile(null);
+    const body = form("clear-photo");
+    run("clear-photo", () => shapeAction(body));
   }
 
   async function onOwnPhoto(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
+    const seq = photoSeq.current + 1;
+    photoSeq.current = seq;
+    setLocalFile(file);
     setPreparingPhoto(true);
     let prepared: Awaited<ReturnType<typeof preparePhotoUpload>>;
     try {
       prepared = await preparePhotoUpload(file);
     } catch {
       setPreparingPhoto(false);
+      if (seq === photoSeq.current) setLocalFile(null);
       onResult({ error: "Couldn't prepare this image. Try a PNG or JPEG." });
       return;
     }
     setPreparingPhoto(false);
+    if (seq !== photoSeq.current) return;
     if ("error" in prepared) {
+      setLocalFile(null);
       onResult({ error: prepared.error });
       return;
     }
     const body = form("photo");
     body.set("photo", prepared.file);
-    run("photo", () => shapeAction(body));
+    run("photo", async () => {
+      const result = await shapeAction(body);
+      if (seq !== photoSeq.current) return { notice: "" };
+      return result;
+    });
   }
 
   return (
@@ -417,7 +452,15 @@ function Details({
           onChange={(event) => void onOwnPhoto(event)}
         />
         {preparingPhoto ? <p className="mt-2 text-sm text-muted">Preparing photo…</p> : null}
-        {answers.ownPhoto ? <p className="mt-2 text-sm">Using {answers.ownPhoto.fileName}</p> : null}
+        {localFile ? (
+          <div className="mt-3">
+            <LocalPhotoThumbnail file={localFile} disabled={pending} onRemove={clearOwnPhoto} />
+          </div>
+        ) : answers.ownPhoto && ownPhotoUrl ? (
+          <div className="mt-3">
+            <PhotoThumbnail src={ownPhotoUrl} name={answers.ownPhoto.fileName} disabled={pending} onRemove={clearOwnPhoto} />
+          </div>
+        ) : null}
       </div>
       <div>
         <span className="text-sm font-semibold" id="versions-label">
