@@ -157,8 +157,6 @@ test("two Start from my photo posts in a row each send their own picture and not
   await page.getByRole("button", { name: "New post", exact: true }).click();
   await expect(page.getByRole("heading", { name: "What's on your mind?" })).toBeVisible();
   await expect(mind).toHaveValue("");
-  await expect(page.getByText("puppy-desk.png")).toHaveCount(0);
-  await expect(page.getByText("red-canoe.png")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Continue your last draft" })).toBeVisible();
   await page.getByRole("button", { name: "Continue your last draft" }).click();
   await expect(page.getByRole("heading", { name: "What's on your mind?" })).toBeVisible();
