@@ -229,6 +229,63 @@ test("Use my photo can be an existing reference photo", async ({ page }) => {
   expect(originals).toContain("ORIGINALS=0");
 });
 
+test("a mismatched photo warns, then Write from the photo rewrites the caption", async ({ page }) => {
+  test.setTimeout(180_000);
+  mkdirSync(artifacts, { recursive: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  const stamp = Date.now();
+  const email = `playwright-fit-${stamp}@example.com`;
+  const workspace = `Playwright fit ${stamp}`;
+  invite(email, ["--workspace", workspace]);
+  raiseCap(workspace);
+  const photo = await sharp({
+    create: { width: 900, height: 700, channels: 3, background: { r: 70, g: 110, b: 170 } },
+  })
+    .png()
+    .toBuffer();
+
+  await signIn(page, email);
+  await page.getByRole("link", { name: "Handles" }).click();
+  const add = page.getByRole("form", { name: "Add a handle" });
+  await add.getByLabel("Platform").selectOption("Instagram");
+  await add.getByLabel("Handle or page name").fill("@dave.grows");
+  await add.getByRole("button", { name: "Add handle" }).click();
+  await expect(page.getByRole("heading", { level: 2, name: "@dave.grows" })).toBeVisible();
+
+  await page.getByRole("button", { name: "New post", exact: true }).click();
+  await page.getByRole("button", { name: "I've got nothing, inspire me" }).click();
+  await page.getByRole("button", { name: "Use this" }).first().click();
+  await page.getByRole("button", { name: "@dave.grows" }).click();
+  await page.getByRole("button", { name: "Skip to the brief" }).click();
+  await expect(page.getByRole("heading", { name: "Check the brief" })).toBeVisible();
+  await page.getByRole("radio", { name: "Use my photo" }).click();
+  await setPostFixture(page, "mismatch");
+  await page.getByLabel("Upload a photo").setInputFiles({
+    name: "couch.png",
+    mimeType: "image/png",
+    buffer: photo,
+  });
+  await expect(page.getByText("Using couch.png")).toBeVisible({ timeout: 60_000 });
+  await page.getByRole("button", { name: "Make the post" }).click();
+  await expect(page.getByRole("heading", { name: "Review the draft" })).toBeVisible();
+  const warning = page.getByRole("region", { name: "Your photo doesn't match this idea. Write from the photo instead?" });
+  await expect(warning).toBeVisible();
+  await expect(warning.getByText("Up to $0.05 per version")).toBeVisible();
+  const note = page.getByLabel("One-line note");
+  await expect(note).toBeVisible();
+  await note.fill("Giants tailgate with my daughter");
+  await page.screenshot({ path: `${artifacts}/photo-fit-warning.png`, fullPage: true });
+
+  await page.getByRole("button", { name: "Write from the photo" }).click();
+  await expect(page.getByRole("heading", { name: "Review the draft" })).toBeVisible();
+  await expect(page.getByText("Your photo doesn't match this idea. Write from the photo instead?")).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: "Caption", exact: true })).toHaveValue(
+    "The backyard tomatoes are ready to bottle.",
+  );
+  await expect(page.getByText("#fromthephoto")).toBeVisible();
+  await page.screenshot({ path: `${artifacts}/photo-fit-from-photo.png`, fullPage: true });
+});
+
 function query(sql: string) {
   return execFileSync("npx", ["supabase", "db", "query", "--output-format", "json", sql], {
     encoding: "utf8",

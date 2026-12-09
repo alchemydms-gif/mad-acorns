@@ -78,6 +78,7 @@ test("the draft screen shows each redo with its ceiling before the click", () =>
   expect(html).toContain("Copy caption");
   expect(html).toContain("Change the brief");
   expect(html).toContain("Nothing is posted.");
+  expect(html).not.toContain("doesn&#x27;t match this idea");
   expect(html).toContain("Change with my notes");
   expect(html).toContain("Change with my notes · up to $0.179");
   expect(html).toContain("Precise edit · up to $0.166");
@@ -419,4 +420,29 @@ test("the caption counter counts what gets posted, not the brief, alt text, or p
   const regular = renderToStaticMarkup(<DraftScreen workspaceId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" view={view} />);
   expect(regular).toContain(`${Array.from(withTags).length.toLocaleString()} / 2,200 characters`);
   expect(regular).not.toContain(`${Array.from(plain).length.toLocaleString()} / 2,200 characters`);
+});
+
+test("a photo that does not fit the idea shows the warning and both choices", () => {
+  const html = renderToStaticMarkup(
+    <DraftScreen
+      workspaceId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+      view={{
+        ...view,
+        notice: "",
+        variants: [
+          {
+            ...view.variants[0],
+            photoFit: { note: "Football tailgate", costHeading: "Up to $0.05 per version" },
+          },
+        ],
+      }}
+    />,
+  );
+  expect(html).toContain("Your photo doesn&#x27;t match this idea. Write from the photo instead?");
+  expect(html).toContain("Write from the photo");
+  expect(html).toContain("Keep my idea");
+  expect(html).toContain("Up to $0.05 per version");
+  expect(html).toContain("value=\"Football tailgate\"");
+  expect(html).toContain("flex-col");
+  expect(html).toContain("/ 200 characters");
 });

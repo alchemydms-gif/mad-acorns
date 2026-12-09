@@ -8,6 +8,7 @@ import { Buffer } from "node:buffer";
 import type { GenerateImageInput, GenerateRequest } from "@/lib/ai/gateway";
 import type { CreativeBrief } from "@/lib/brief-schema";
 import { IMAGE_PROMPT_ROW } from "@/lib/image-prompt";
+import { PHOTO_FIT_INSTRUCTION, asksPhotoFit } from "@/lib/photo-fit";
 import { compileCaptionPrompt, type KeptPostExamples } from "@/lib/prompt-compiler";
 import { isJpeg } from "@/lib/user-photo";
 
@@ -45,6 +46,8 @@ const DRIVING_INSTRUCTION = [
   "Follow this brief:",
 ].join("\n");
 
+const DRIVING_FIT_JSON = '{"caption":"","hashtags":[],"altText":"","onImageText":"","subject":"","photo_fits_idea":true}';
+
 function clip(value: string, max: number): string {
   const chars = Array.from(value);
   if (chars.length <= max) return value;
@@ -71,7 +74,15 @@ export function buildPhotoCaptionRequest(input: {
 }): GenerateRequest {
   const handle = input.brief.handles[input.handleIndex];
   const compiled = handle ? compileCaptionPrompt(input.brief, handle, NO_KEPT_POSTS) : "";
-  const instruction = input.handleIndex === 0 ? DRIVING_INSTRUCTION : INSTRUCTION;
+  const askFit = input.handleIndex === 0 && asksPhotoFit(input.brief);
+  const instruction = askFit
+    ? `${DRIVING_INSTRUCTION.replace(
+        '{"caption":"","hashtags":[],"altText":"","onImageText":"","subject":""}',
+        DRIVING_FIT_JSON,
+      )}\n${PHOTO_FIT_INSTRUCTION}`
+    : input.handleIndex === 0
+      ? DRIVING_INSTRUCTION
+      : INSTRUCTION;
   const prefix = input.retry ? "Your previous reply was not valid JSON. Return only the JSON object.\n" : "";
   const prompt = clip(`${prefix}${PHOTO_LINE}\n${instruction}\n${compiled}`, PHOTO_CAPTION_TEXT_BUDGET);
   return {

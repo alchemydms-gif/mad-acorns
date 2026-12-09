@@ -13,10 +13,12 @@ import { SAVE_MESSAGE, type ShapeActionResult } from "@/lib/brief-view";
 import {
   editCurrentPicture,
   editDraftById,
+  keepPhotoIdea,
   makeCurrentPost,
   makeErrorMessage,
   redoCurrentPiece,
   redoDraftById,
+  writeCaptionFromPhoto,
   retryLogoOverlay,
   rewritePictureAlt,
   saveLogoPlacements,
@@ -106,7 +108,7 @@ function fixtureGenerate(mode: FixtureMode) {
   };
 }
 
-type PostFixtureMode = "off" | "ok" | "cap" | "provider" | "bad" | "redo" | "edit-refuse" | "alt-fail";
+type PostFixtureMode = "off" | "ok" | "cap" | "provider" | "bad" | "redo" | "edit-refuse" | "alt-fail" | "mismatch";
 
 function postFixtureMode(cookie: string | undefined): PostFixtureMode {
   if (process.env.MAD_ACORNS_POST_FIXTURE !== "1" || process.env.NODE_ENV === "production") return "off";
@@ -116,7 +118,8 @@ function postFixtureMode(cookie: string | undefined): PostFixtureMode {
     cookie === "bad" ||
     cookie === "redo" ||
     cookie === "edit-refuse" ||
-    cookie === "alt-fail"
+    cookie === "alt-fail" ||
+    cookie === "mismatch"
   ) {
     return cookie;
   }
@@ -195,7 +198,7 @@ function postFixtureGenerate(
     if (request.assetType === "text" && request.images && request.images.length > 0) {
       const altRead = request.prompt.startsWith("Look at the attached picture.");
       if (!altRead && request.qualityTier === "standard") {
-        const seen = postFixtureReply(request, photoCaptionReply(mode));
+        const seen = postFixtureReply(request, photoCaptionReply(mode, request.prompt));
         seen.modelId = "anthropic/claude-sonnet-5.5";
         seen.costUsd = 0.021;
         seen.ceilingUsd = 0.0456;
@@ -288,7 +291,17 @@ function postFixtureGenerate(
   };
 }
 
-function photoCaptionReply(mode: PostFixtureMode): string {
+function photoCaptionReply(mode: PostFixtureMode, prompt: string): string {
+  if (mode === "mismatch" && prompt.includes("photo_fits_idea")) {
+    return JSON.stringify({
+      caption: "The tailgate is packed and the grill is lit.",
+      hashtags: ["#gameday"],
+      altText: "A cat asleep on a couch.",
+      onImageText: "",
+      subject: "a cat on a couch",
+      photo_fits_idea: false,
+    });
+  }
   const redo = mode === "redo";
   return JSON.stringify({
     caption: redo ? "A second look at those backyard tomatoes." : "The backyard tomatoes are ready to bottle.",
@@ -492,6 +505,58 @@ export async function redoPostAction(
     redirect(pinned ? `/draft/${pinned}` : "/draft");
   }
   return { error: outcome.error ?? (pinned ? DRAFT_NOT_FOUND_MESSAGE : REDO_MISSING_MESSAGE) };
+}
+
+function refreshDraft(draftId: string, openedId: string): never {
+  revalidatePath("/draft");
+  revalidatePath(`/draft/${draftId}`);
+  if (openedId) revalidatePath(`/draft/${openedId}`);
+  revalidatePath("/history");
+  redirect(openedId ? `/draft/${openedId}` : "/draft");
+}
+
+export async function keepPhotoIdeaAction(workspaceId: string, draftId: string, openedId = ""): Promise<ShapeActionResult> {
+  const access = await memberClient(workspaceId);
+  if (!access) redirect("/sign-in");
+  const target = typeof draftId === "string" ? draftId : "";
+  if (!DRAFT_ID.test(target)) return { error: DRAFT_NOT_FOUND_MESSAGE };
+  const opened = typeof openedId === "string" && DRAFT_ID.test(openedId) ? openedId : "";
+  let outcome: { error: string | null };
+  try {
+    outcome = await keepPhotoIdea(access.supabase, { workspaceId: access.workspaceId, draftId: target });
+  } catch (error) {
+    return { error: makeErrorMessage(error) };
+  }
+  if (outcome.error) return { error: outcome.error };
+  refreshDraft(target, opened);
+}
+
+export async function writeFromPhotoAction(
+  workspaceId: string,
+  draftId: string,
+  note: string,
+  openedId = "",
+): Promise<ShapeActionResult> {
+  const access = await memberClient(workspaceId);
+  if (!access) redirect("/sign-in");
+  const target = typeof draftId === "string" ? draftId : "";
+  if (!DRAFT_ID.test(target)) return { error: DRAFT_NOT_FOUND_MESSAGE };
+  const opened = typeof openedId === "string" && DRAFT_ID.test(openedId) ? openedId : "";
+  const fixture = postFixtureMode((await cookies()).get(POST_FIXTURE_COOKIE)?.value);
+  let outcome: { error: string | null; saved: boolean };
+  try {
+    outcome = await writeCaptionFromPhoto(access.supabase, {
+      workspaceId: access.workspaceId,
+      userId: access.userId,
+      draftId: target,
+      note: typeof note === "string" ? note : "",
+      generateImpl: postFixtureGenerate(fixture, access.workspaceId, access.userId),
+    });
+  } catch (error) {
+    return { error: makeErrorMessage(error) };
+  }
+  if (!outcome.saved) return outcome.error ? { error: outcome.error } : {};
+  refreshDraft(target, opened);
 }
 
 export async function saveTextAction(
