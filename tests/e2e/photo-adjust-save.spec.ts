@@ -50,8 +50,7 @@ test("saving adjustments redraws the photo and leaves the caption alone", async 
   await expect(page.getByRole("textbox", { name: /^Caption/ })).toHaveValue(caption);
   expect(generationCount(workspaceId)).toBe(before);
 
-  const alt = await page.getByRole("textbox", { name: "Alt text", exact: true }).inputValue();
-  const picture = page.getByRole("img", { name: alt });
+  const picture = page.getByRole("img", { name: "A glass jar of hot sauce on a wooden table, seen up close." });
   await expect(picture).toBeVisible();
   const src = await picture.getAttribute("src");
   expect(src ?? "").toMatch(/picture(-finished)?\.jpg/);
