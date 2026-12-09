@@ -2,6 +2,7 @@
 
 import { POST_CAP_MESSAGE } from "@/lib/brief-view";
 import type { LogoCorner } from "@/lib/logo-copy";
+import type { TextLayer } from "@/lib/picture-text";
 import { formatUsd } from "@/lib/workspace-choice";
 
 export { POST_CAP_MESSAGE };
@@ -135,6 +136,7 @@ export type PictureVersionView = {
   // Present when this version has logos the person can move. The clean picture
   // is the one under the logos. The finished picture is imageUrl.
   logos?: PlacedLogoView[];
+  textLayers?: TextLayer[];
   cleanImageUrl?: string | null;
   // ai is the default, including pictures made before this field existed.
   source?: "ai" | "user_photo";

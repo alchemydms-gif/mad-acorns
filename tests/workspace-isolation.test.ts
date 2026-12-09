@@ -1883,6 +1883,41 @@ test("another workspace cannot read a generated draft or its picture", async () 
     expect(hiddenFinished.data ?? []).toEqual([]);
     const hiddenPlacement = await ownerB.client.from("post_draft_pictures").select("finished_image_path, logo_placements");
     expect(hiddenPlacement.data ?? []).toEqual([]);
+    const textLayers = [
+      {
+        id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        text: "workspace-a private picture text",
+        fontId: "atkinson",
+        color: "#ffffff",
+        outline: true,
+        x: 0.12,
+        y: 0.4,
+        width: 0.7,
+        fontSize: 0.08,
+      },
+    ];
+    const wroteText = await memberA.client.from("post_drafts").update({ text_layers: textLayers }).eq("id", draftId).select("text_layers");
+    expect(wroteText.error).toBeNull();
+    expect(JSON.stringify(wroteText.data ?? [])).toContain("workspace-a private picture text");
+    const wroteLater = await memberA.client
+      .from("post_draft_pictures")
+      .update({ text_layers: textLayers })
+      .eq("id", pictureId)
+      .select("text_layers");
+    expect(wroteLater.error).toBeNull();
+    const hiddenText = await ownerB.client.from("post_drafts").select("text_layers");
+    expect(hiddenText.data ?? []).toEqual([]);
+    expect(JSON.stringify(hiddenText.data ?? [])).not.toContain("workspace-a private picture text");
+    const hiddenLaterText = await ownerB.client.from("post_draft_pictures").select("text_layers");
+    expect(hiddenLaterText.data ?? []).toEqual([]);
+    const stolenText = await ownerB.client.from("post_drafts").update({ text_layers: [] }).eq("id", draftId).select("id");
+    expect(stolenText.data ?? []).toEqual([]);
+    const stolenLater = await ownerB.client.from("post_draft_pictures").update({ text_layers: [] }).eq("id", pictureId).select("id");
+    expect(stolenLater.data ?? []).toEqual([]);
+    const keptText = await memberA.client.from("post_drafts").select("text_layers").eq("id", draftId).single();
+    expect(JSON.stringify(keptText.data?.text_layers ?? [])).toContain("workspace-a private picture text");
+    const keptLater = await memberA.client.from("post_draft_pictures").select("text_layers").eq("id", pictureId).single();
+    expect(JSON.stringify(keptLater.data?.text_layers ?? [])).toContain("workspace-a private picture text");
     finishedPath = finishedOriginal;
     const finishedUpload = await memberA.client.storage.from(bucket).upload(finishedOriginal, png, {
       contentType: "image/png",

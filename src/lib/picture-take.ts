@@ -34,6 +34,7 @@ type TakeInput = {
   pictureDirection: string;
   onImageText: string;
   subject: string;
+  appText?: boolean;
   generateImpl?: GenerateFn;
 };
 
@@ -107,13 +108,17 @@ export function buildPictureTakeRequest(input: TakeInput): GenerateRequest {
   const lines = [
     "Rewrite the picture prompt so the next picture is a clearly different take.",
     "Change the camera angle or framing, the setting details, the lighting, and the layout.",
-    "Keep the same subject, the same words on the picture, and the owner's picture direction.",
+    input.appText
+      ? "Keep the same subject and the owner's picture direction. The picture must have no words or lettering on the image."
+      : "Keep the same subject, the same words on the picture, and the owner's picture direction.",
     "Do not mention aspect ratio. The app adds exactly one aspect-ratio line at the end.",
     "Do not include the lines that start with Text on the picture or Main subject. The app adds those.",
     "Return JSON only, no markdown.",
     '{"imagePrompt":""}',
     `Picture direction to keep: ${oneLine(input.pictureDirection) || "(not set)"}`,
-    `Words on the picture to keep: ${oneLine(input.onImageText) || "(none)"}`,
+    input.appText
+      ? "Words on the picture to keep: (none). The picture must have no words or lettering on the image."
+      : `Words on the picture to keep: ${oneLine(input.onImageText) || "(none)"}`,
     `Subject to keep: ${oneLine(input.subject) || "(the subject already in the prompt)"}`,
     "Last picture prompt:",
     clip(oneLine(input.currentPrompt), CURRENT_CHARS),

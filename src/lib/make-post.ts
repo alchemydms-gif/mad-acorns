@@ -27,6 +27,7 @@ import { PICK_HANDLE_MESSAGE, POST_CAP_MESSAGE } from "@/lib/brief-view";
 import { callsPayload, pieceCall, type HistoryCall } from "@/lib/piece-calls";
 import type { LogoCorner } from "@/lib/logo-copy";
 import { withClearCorners } from "@/lib/logo-overlay";
+import { withNoLettering } from "@/lib/picture-text";
 import { ASPECT_RATIO_MARK, composeImagePrompt, pictureAspectRatio } from "@/lib/platform-norms";
 import {
   freshImageSeed,
@@ -286,6 +287,7 @@ export function buildImageRequest(input: {
   match?: PictureMatch | null;
   referenceImages?: readonly ReferenceImage[];
   logoCorners?: readonly LogoCorner[];
+  hasAppText?: boolean;
 }): GenerateRequest {
   const ratio = pictureAspectRatio(input.brief);
   // The stored picture prompt already includes the owner's picture direction
@@ -295,17 +297,25 @@ export function buildImageRequest(input: {
   // exactly one aspect-ratio line. When a caption match is passed, the
   // caption's on-image text and subject are added in front of that line.
   // This does not write back onto the brief's stored imagePrompt.
+  // App-drawn text is not sent to the model. The no-lettering line is added
+  // only when this post already has that text.
+  const match = input.hasAppText ? blankOnImageText(input.match ?? null) : (input.match ?? null);
   return attachReferenceImages(
     {
       workspaceId: input.workspaceId,
       userId: input.userId,
       assetType: IMAGE_COST_ROW.assetType,
       qualityTier: input.pictureTier === "standard" ? "standard" : IMAGE_COST_ROW.qualityTier,
-      prompt: withClearCorners(alignImagePrompt(input.brief.imagePrompt, ratio, input.match ?? null), input.logoCorners ?? []),
+      prompt: withNoLettering(withClearCorners(alignImagePrompt(input.brief.imagePrompt, ratio, match), input.logoCorners ?? []), input.hasAppText === true),
       imageAspectRatio: ratio,
     },
     input.referenceImages,
   );
+}
+
+function blankOnImageText(match: PictureMatch | null): PictureMatch | null {
+  if (!match) return null;
+  return { ...match, onImageText: "" };
 }
 
 function jsonObject(reply: string): unknown | null {
@@ -617,6 +627,7 @@ export async function makePost(input: {
   pictureTier?: PictureTier;
   referenceImages?: readonly ReferenceImage[];
   logoCorners?: readonly LogoCorner[];
+  hasAppText?: boolean;
   userPhoto?: UserPhotoPicture | null;
   generateImpl?: GenerateFn;
   fetchImpl?: typeof fetch;
@@ -644,6 +655,7 @@ export async function makePost(input: {
     pictureTier: input.pictureTier,
     referenceImages: input.referenceImages,
     logoCorners: input.logoCorners,
+    hasAppText: input.hasAppText,
   };
   const picture = usePhoto ? "photo" : buildImageRequest(pictureRequest).prompt;
   if (!picture) return { error: NO_IMAGE_PROMPT_MESSAGE, complete: false };
@@ -784,6 +796,7 @@ export async function redoImagePiece(input: {
   imageSeed?: number;
   referenceImages?: readonly ReferenceImage[];
   logoCorners?: readonly LogoCorner[];
+  hasAppText?: boolean;
   generateImpl?: GenerateFn;
   fetchImpl?: typeof fetch;
   onImage: (image: MadeImage) => Promise<void>;
@@ -796,7 +809,7 @@ export async function redoImagePiece(input: {
   if (photoProblem) return { error: photoProblem, complete: false };
   const call = input.generateImpl ?? ((request: GenerateRequest) => generate(request));
   const ratio = pictureAspectRatio(input.brief);
-  const match = input.match ?? null;
+  const match = input.hasAppText ? blankOnImageText(input.match ?? null) : (input.match ?? null);
   const aligned = alignImagePrompt(input.brief.imagePrompt, ratio, match);
   if (!aligned) return { error: NO_IMAGE_PROMPT_MESSAGE, complete: false };
   const current = input.pictureTakes?.lastPrompt.trim() || aligned;
@@ -808,10 +821,11 @@ export async function redoImagePiece(input: {
     pictureDirection: input.brief.pictureDirection,
     onImageText: match?.onImageText ?? "",
     subject: match?.subject ?? "",
+    appText: input.hasAppText === true,
     generateImpl: call,
   });
   const written = rewritten ? alignImagePrompt(rewritten, ratio, match) : withDifferentComposition(aligned, current);
-  const prompt = withClearCorners(written, input.logoCorners ?? []);
+  const prompt = withNoLettering(withClearCorners(written, input.logoCorners ?? []), input.hasAppText === true);
   if (!prompt) return { error: NO_IMAGE_PROMPT_MESSAGE, complete: false };
   const request: GenerateRequest = attachReferenceImages(
     {
@@ -864,6 +878,7 @@ export async function redoCaptionAndImage(input: {
   pictureTakes?: PictureTakes;
   referenceImages?: readonly ReferenceImage[];
   logoCorners?: readonly LogoCorner[];
+  hasAppText?: boolean;
   photo?: GenerateImageInput | null;
   generateImpl?: GenerateFn;
   fetchImpl?: typeof fetch;
@@ -923,6 +938,7 @@ export async function redoCaptionAndImage(input: {
     pictureTakes: input.pictureTakes,
     referenceImages: input.referenceImages,
     logoCorners: input.logoCorners,
+    hasAppText: input.hasAppText,
     generateImpl: call,
     fetchImpl: input.fetchImpl,
     onImage: input.onImage,

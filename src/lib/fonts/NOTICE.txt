@@ -1,0 +1,15 @@
+These outlines are taken from the fonts named below so the app can draw the same text on screen and in the saved picture.
+Each font is under the SIL Open Font License, Version 1.1. The license is in OFL.txt next to this file.
+
+Atkinson Hyperlegible. Copyright 2020 Braille Institute of America, Inc.
+https://www.brailleinstitute.org/freefont
+
+Libre Baskerville. Copyright 2012 The Libre Baskerville Project Authors (https://github.com/impallari/Libre-Baskerville)
+
+Oswald. Copyright 2016 The Oswald Project Authors (https://github.com/googlefonts/OswaldFont)
+
+Handlee. Copyright (c) 2011, Admix Designs (http://www.admixdesigns.com/) with Reserved Font Name Handlee.
+https://github.com/googlefonts/handlee
+
+Playfair Display. Copyright 2017 The Playfair Display Project Authors (https://github.com/clauseggers/Playfair-Display), with Reserved Font Name "Playfair Display".
+https://github.com/clauseggers/Playfair-Display

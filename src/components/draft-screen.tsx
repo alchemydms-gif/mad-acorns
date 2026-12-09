@@ -3,9 +3,11 @@
 import { useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { addLogoAgainAction, choosePictureAction, editPictureAction, makePostAction, placeLogosAction, redoPostAction, rewriteAltAction } from "@/app/shape/actions";
+import { addLogoAgainAction, choosePictureAction, editPictureAction, makePostAction, placeLogosAction, redoPostAction, rewriteAltAction, saveTextAction } from "@/app/shape/actions";
 import { LogoPlacer } from "@/components/logo-placer";
+import { TextPlacer } from "@/components/text-placer";
 import { ADD_LOGO_AGAIN, LOGO_OVERLAY_FAILED, MOVE_LOGO, MOVE_LOGOS } from "@/lib/logo-copy";
+import { ADD_TEXT, EDIT_TEXT, hasAppDrawnText, type TextLayer } from "@/lib/picture-text";
 import type { PlacementEdit } from "@/lib/logo-placement";
 import { COST_UNAVAILABLE_MESSAGE } from "@/lib/brief-view";
 import {
@@ -92,9 +94,11 @@ export function DraftScreen({
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
   const [pictureIndex, setPictureIndex] = useState<number | null>(null);
-  const [pendingPiece, setPendingPiece] = useState<"image" | "caption" | "both" | "finish" | "notes" | "precise" | "alt" | "logo" | null>(null);
+  const [pendingPiece, setPendingPiece] = useState<"image" | "caption" | "both" | "finish" | "notes" | "precise" | "alt" | "logo" | "text" | null>(null);
   const [placing, setPlacing] = useState(openPlacement);
+  const [texting, setTexting] = useState(false);
   const [savingPlacement, setSavingPlacement] = useState(false);
+  const [savingText, setSavingText] = useState(false);
   const [typedAlt, setTypedAlt] = useState<{ key: string; value: string } | null>(null);
   const variant = view.variants[Math.min(variantIndex, view.variants.length - 1)] ?? view.variants[0];
   const captionIndex = variant ? Math.min(tabIndex, Math.max(variant.captions.length - 1, 0)) : 0;
@@ -140,6 +144,7 @@ export function DraftScreen({
     setTabIndex(0);
     setPictureIndex(null);
     setPlacing(false);
+    setTexting(false);
     setCopied("");
     setCopyError("");
   }
@@ -147,6 +152,7 @@ export function DraftScreen({
   function choosePicture(index: number) {
     setPictureIndex(index);
     setPlacing(false);
+    setTexting(false);
   }
 
   function saveThisVersion(index: number) {
@@ -154,6 +160,7 @@ export function DraftScreen({
     if (!variant || !id || choosing) return;
     setPictureIndex(index);
     setPlacing(false);
+    setTexting(false);
     setError("");
     startChoose(async () => {
       const result = await choosePictureAction(workspaceId, variant.draftId, id);
@@ -216,6 +223,20 @@ export function DraftScreen({
     });
   }
 
+  function saveText(layers: TextLayer[]) {
+    if (!variant || !selected) return;
+    setError("");
+    setSavingText(true);
+    setPendingPiece("text");
+    start(async () => {
+      const result = await saveTextAction(workspaceId, variant.draftId, selected.id, layers);
+      setSavingText(false);
+      setPendingPiece(null);
+      if (result?.error) setError(result.error);
+      else setTexting(false);
+    });
+  }
+
   function savePlacement(edits: PlacementEdit[]) {
     if (!variant || !selected) return;
     setError("");
@@ -259,7 +280,7 @@ export function DraftScreen({
     setError("");
     setPendingPiece(piece);
     start(async () => {
-      const result = await redoPostAction(workspaceId, piece, variant.variant, caption?.handleId ?? "", view.draftId);
+      const result = await redoPostAction(workspaceId, piece, variant.variant, caption?.handleId ?? "", view.draftId, selected?.id ?? "");
       setPendingPiece(null);
       if (result?.error) setError(result.error);
     });
@@ -269,6 +290,8 @@ export function DraftScreen({
     const title =
       pendingPiece === "logo"
         ? "Adding the logo"
+        : pendingPiece === "text"
+          ? "Adding the text"
         : pendingPiece === "alt"
         ? ALT_RETRY_TITLE
         : pendingPiece === "notes" || pendingPiece === "precise"
@@ -281,7 +304,7 @@ export function DraftScreen({
               ? REDO_BOTH_TITLE
               : GENERATING_TITLE;
     const hint =
-      pendingPiece === "logo"
+      pendingPiece === "logo" || pendingPiece === "text"
         ? "This does not use a model."
         : pendingPiece === "alt"
         ? "The picture stays as it is."
@@ -358,6 +381,15 @@ export function DraftScreen({
               onSave={savePlacement}
               onCancel={() => setPlacing(false)}
             />
+          ) : texting && selected?.cleanImageUrl ? (
+            <TextPlacer
+              pictureUrl={selected.cleanImageUrl}
+              logos={selected.logos ?? []}
+              initialLayers={selected.textLayers ?? []}
+              saving={savingText}
+              onSave={saveText}
+              onCancel={() => setTexting(false)}
+            />
           ) : shownUrl ? (
             <div
               className="overflow-hidden rounded-[14px] bg-panel"
@@ -372,10 +404,17 @@ export function DraftScreen({
               {variant?.hasImage ? view.pictureNote || "The picture is saved. Reload to see it." : "The picture is not ready yet."}
             </div>
           )}
-          {!placing && selected?.logos && selected.logos.length > 0 && selected.cleanImageUrl ? (
-            <button type="button" className={`${button} mt-2`} onClick={() => setPlacing(true)}>
-              {selected.logos.length > 1 ? MOVE_LOGOS : MOVE_LOGO}
-            </button>
+          {!placing && !texting && selected?.cleanImageUrl ? (
+            <div className="mt-2 flex flex-wrap gap-2">
+              <button type="button" className={button} onClick={() => { setTexting(true); setPlacing(false); }}>
+                {hasAppDrawnText(selected.textLayers) ? EDIT_TEXT : ADD_TEXT}
+              </button>
+              {selected.logos && selected.logos.length > 0 ? (
+                <button type="button" className={button} onClick={() => { setPlacing(true); setTexting(false); }}>
+                  {selected.logos.length > 1 ? MOVE_LOGOS : MOVE_LOGO}
+                </button>
+              ) : null}
+            </div>
           ) : null}
           {selected?.logoNote ? <p className="mt-2 text-sm text-muted">{selected.logoNote}</p> : null}
           {selected?.logoOverlayFailed ? (

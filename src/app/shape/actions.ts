@@ -20,6 +20,7 @@ import {
   retryLogoOverlay,
   rewritePictureAlt,
   saveLogoPlacements,
+  saveTextLayers,
 } from "@/lib/post-drafts";
 import type { PictureEditMode } from "@/lib/picture-edit";
 import { ALT_RETRY_FAILED, DRAFT_NOT_FOUND_MESSAGE, REDO_MISSING_MESSAGE } from "@/lib/post-view";
@@ -449,6 +450,7 @@ export async function redoPostAction(
   variant: number,
   handleId: string,
   draftId = "",
+  pictureId = "",
 ): Promise<ShapeActionResult> {
   const access = await memberClient(workspaceId);
   if (!access) redirect("/sign-in");
@@ -467,6 +469,7 @@ export async function redoPostAction(
           draftId: pinned,
           piece: kind,
           handleId: typeof handleId === "string" ? handleId : "",
+          pictureId: typeof pictureId === "string" ? pictureId : "",
           generateImpl,
         })
       : await redoCurrentPiece(access.supabase, {
@@ -475,6 +478,7 @@ export async function redoPostAction(
           piece: kind,
           variant: Number(variant),
           handleId: typeof handleId === "string" ? handleId : "",
+          pictureId: typeof pictureId === "string" ? pictureId : "",
           generateImpl,
         });
   } catch (error) {
@@ -488,6 +492,36 @@ export async function redoPostAction(
     redirect(pinned ? `/draft/${pinned}` : "/draft");
   }
   return { error: outcome.error ?? (pinned ? DRAFT_NOT_FOUND_MESSAGE : REDO_MISSING_MESSAGE) };
+}
+
+export async function saveTextAction(
+  workspaceId: string,
+  draftId: string,
+  pictureId: string,
+  layers: unknown,
+): Promise<ShapeActionResult> {
+  const access = await memberClient(workspaceId);
+  if (!access) redirect("/sign-in");
+  const target = typeof draftId === "string" ? draftId : "";
+  if (!DRAFT_ID.test(target)) return { error: REDO_MISSING_MESSAGE };
+  let outcome: { error: string | null; saved: boolean };
+  try {
+    outcome = await saveTextLayers(access.supabase, {
+      workspaceId: access.workspaceId,
+      draftId: target,
+      pictureId: typeof pictureId === "string" ? pictureId : "",
+      layers,
+    });
+  } catch (error) {
+    return { error: makeErrorMessage(error) };
+  }
+  if (outcome.saved) {
+    revalidatePath("/draft");
+    revalidatePath(`/draft/${target}`);
+    revalidatePath("/history");
+    redirect(`/draft/${target}`);
+  }
+  return { error: outcome.error ?? REDO_MISSING_MESSAGE };
 }
 
 export async function choosePictureAction(
