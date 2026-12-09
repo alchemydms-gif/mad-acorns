@@ -51,6 +51,7 @@ import {
   POST_SAVE_MESSAGE,
   POST_TOO_BIG_MESSAGE,
   REDO_MISSING_MESSAGE,
+  captionBody,
 } from "@/lib/post-view";
 import {
   PHOTO_FALLBACK_DROPPED,
@@ -373,7 +374,7 @@ function stripTrailingTags(caption: string, tags: string[]): string {
 }
 
 function partsFrom(caption: string, hashtags: string[], altText: string): CaptionParts | null {
-  const text = stripTrailingTags(clip(caption.replace(/\r\n/g, "\n").trim(), CAPTION_MAX), hashtags);
+  const text = captionBody(stripTrailingTags(clip(caption.replace(/\r\n/g, "\n").trim(), CAPTION_MAX), hashtags));
   if (!text) return null;
   return {
     caption: text,

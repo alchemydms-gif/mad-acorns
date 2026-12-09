@@ -3,6 +3,7 @@
 import { POST_CAP_MESSAGE } from "@/lib/brief-view";
 import type { LogoCorner } from "@/lib/logo-copy";
 import type { TextLayer } from "@/lib/picture-text";
+import { captionNorm } from "@/lib/platform-norms";
 import { formatUsd } from "@/lib/workspace-choice";
 
 export { POST_CAP_MESSAGE };
@@ -268,6 +269,48 @@ export function makeButtonLabel(variations: number): string {
 // none: nothing stored for this brief version.
 // partial: a caption or a picture is still missing, including a version not started.
 // ready: every version has its captions and its picture.
+const HIDDEN_CAPTION_LINE = /^(altText|alt text|onImageText|on-image text|subject|main subject)\s*:/i;
+
+// YouTube Shorts posts a title and asks for no hashtags. Every other platform
+// posts the hashtags with the caption, and they count toward the limit.
+export function platformPostsHashtags(platform: string): boolean {
+  return !captionNorm(platform).hashtags.startsWith("Do not use hashtags");
+}
+
+// The words that belong in the caption box. A photo reply can echo the brief,
+// alt text, and the hidden picture fields after the post. Those are not posted.
+export function captionBody(caption: string): string {
+  let text = caption.replace(/\r\n/g, "\n").trim();
+  const briefAt = text.indexOf("\nFollow this brief:");
+  if (briefAt >= 0) text = text.slice(0, briefAt).trim();
+  const jsonAt = text.search(/\n\{[\s\S]*"(?:altText|onImageText|hashtags)"[\s\S]*\}\s*$/);
+  if (jsonAt >= 0) text = text.slice(0, jsonAt).trim();
+  const lines = text.split("\n");
+  while (lines.length > 0) {
+    const last = lines[lines.length - 1]?.trim() ?? "";
+    if (last === "" || HIDDEN_CAPTION_LINE.test(last)) {
+      lines.pop();
+      continue;
+    }
+    const words = last.split(/\s+/).filter(Boolean);
+    if (words.length > 0 && words.every((word) => word.startsWith("#"))) {
+      lines.pop();
+      continue;
+    }
+    break;
+  }
+  return lines.join("\n").trim();
+}
+
+// The string Copy caption puts on the clipboard, and the string the counter measures.
+export function postedCaptionText(platform: string, caption: string, hashtags: readonly string[]): string {
+  const body = caption.replace(/\r\n/g, "\n").trim();
+  if (!platformPostsHashtags(platform)) return body;
+  const tags = hashtags.map((tag) => tag.trim()).filter((tag) => tag.startsWith("#"));
+  if (tags.length === 0) return body;
+  return body ? `${body}\n\n${tags.join(" ")}` : tags.join(" ");
+}
+
 export function draftProgress(
   variations: number,
   variants: readonly { status: string }[],

@@ -11,6 +11,8 @@ import {
 } from "@/app/new-post/actions";
 import { preparePhotoUpload } from "@/lib/client-image-shrink";
 import { emptyIdeaAction } from "@/lib/idea-view";
+import { PHOTO_START_LABEL } from "@/lib/photo-start";
+import { PhotoStartPanel, type PhotoStartHandle, type PhotoStartReference } from "@/components/photo-start-panel";
 import {
   emptyPostInputAction,
   linkProblem,
@@ -34,7 +36,17 @@ const ghost =
   "inline-flex min-h-9 cursor-pointer items-center justify-center rounded-[10px] px-3 py-1.5 text-sm font-semibold text-oak disabled:cursor-not-allowed disabled:opacity-50";
 const PREPARING_PHOTO = "Preparing photo…";
 
-function IdeaButtons({ busy, pending }: { busy: boolean; pending: boolean }) {
+function IdeaButtons({
+  busy,
+  pending,
+  photoOpen,
+  onPhoto,
+}: {
+  busy: boolean;
+  pending: boolean;
+  photoOpen: boolean;
+  onPhoto: () => void;
+}) {
   return (
     <div className="flex flex-wrap gap-3">
       <button type="submit" name="mode" value="shared" className={primary} disabled={busy || pending}>
@@ -42,6 +54,9 @@ function IdeaButtons({ busy, pending }: { busy: boolean; pending: boolean }) {
       </button>
       <button type="submit" name="mode" value="inspire" className={button} disabled={busy || pending}>
         {pending ? "Finding ideas…" : "I've got nothing, inspire me"}
+      </button>
+      <button type="button" className={photoOpen ? primary : button} aria-pressed={photoOpen} disabled={busy || pending} onClick={onPhoto}>
+        {PHOTO_START_LABEL}
       </button>
     </div>
   );
@@ -62,12 +77,20 @@ export function NewPostScreen({
   items,
   photoError = "",
   continueDraft = false,
+  postInputId = "",
+  handles = [],
+  referencePhotos = [],
+  photoCaptionUsd = null,
 }: {
   workspaceId: string;
   note: string;
   items: readonly InspirationView[];
   photoError?: string;
   continueDraft?: boolean;
+  postInputId?: string;
+  handles?: readonly PhotoStartHandle[];
+  referencePhotos?: readonly PhotoStartReference[];
+  photoCaptionUsd?: number | null;
 }) {
   const [draft, setDraft] = useState(note);
   const [seenNote, setSeenNote] = useState(note);
@@ -83,6 +106,7 @@ export function NewPostScreen({
   const [savingNote, startNoteSave] = useTransition();
   const [uploading, startUpload] = useTransition();
   const [preparing, setPreparing] = useState(false);
+  const [photoOpen, setPhotoOpen] = useState(false);
 
   if (note !== seenNote) {
     setSeenNote(note);
@@ -394,13 +418,27 @@ export function NewPostScreen({
         <form action={submitIdeas} onSubmit={onIdeas} className="grid gap-3">
           <input type="hidden" name="workspaceId" value={workspaceId} />
           <input type="hidden" name="note" value={noteProblem(draft) ? draft : parseNote(draft)} />
-          <IdeaButtons busy={busy} pending={ideaPending} />
+          <IdeaButtons
+            busy={busy}
+            pending={ideaPending}
+            photoOpen={photoOpen}
+            onPhoto={() => setPhotoOpen((open) => !open)}
+          />
           {ideaState.error ? (
             <p id="ideas-error" role="alert" className="text-sm text-danger">
               {ideaState.error}
             </p>
           ) : null}
         </form>
+        {photoOpen ? (
+          <PhotoStartPanel
+            workspaceId={workspaceId}
+            postInputId={postInputId}
+            handles={handles}
+            photos={referencePhotos}
+            captionUsd={photoCaptionUsd}
+          />
+        ) : null}
       </div>
     </main>
   );

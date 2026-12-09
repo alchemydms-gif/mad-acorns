@@ -46,6 +46,7 @@ test("draws the note, inspiration, and offers both idea buttons", () => {
   expect(html).toContain("seriouseats.com/hot-sauce-guide");
   expect(html).toContain("Show me ideas");
   expect(html).toContain("I&#x27;ve got nothing, inspire me");
+  expect(html).toContain("Start from my photo");
   expect(html).not.toContain("Ideas come in the next update.");
   expect(html).not.toContain("Recent posts");
   expect(html).not.toContain("Which accounts");
