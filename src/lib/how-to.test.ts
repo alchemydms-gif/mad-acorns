@@ -3,6 +3,7 @@ import { join } from "node:path";
 import sharp from "sharp";
 import { expect, test } from "vitest";
 import { HOW_TO_SHOT, HOW_TO_TOPICS, howToImageSrcs, howToPieces } from "./how-to";
+import { CONSENT_LABEL, LIKENESS_OPTION } from "./reference-photos";
 
 const requiredLabels = [
   "Email me a sign-in link",
@@ -78,6 +79,14 @@ test("topics are the family flow, with anchors, steps, and balanced labels", () 
     }
   }
   for (const label of requiredLabels) expect(prose).toContain(label);
+  const started = HOW_TO_TOPICS.find((topic) => topic.id === "getting-started");
+  const picture = HOW_TO_TOPICS.find((topic) => topic.id === "the-picture");
+  const privacy =
+    "Your words and photos are sent to AI services to write captions and make or edit pictures. Only upload photos of people who are OK with that.";
+  expect(started?.steps.join("\n")).toContain(privacy);
+  expect(picture?.steps.join("\n")).toContain("Only upload photos of people who are OK with that.");
+  expect(picture?.steps.join("\n")).toContain(LIKENESS_OPTION);
+  expect(picture?.steps.join("\n")).toContain(CONSENT_LABEL);
 });
 
 test("label markers become bold pieces and plain text stays plain", () => {

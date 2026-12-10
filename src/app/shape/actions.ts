@@ -31,6 +31,7 @@ import type { PictureEditMode } from "@/lib/picture-edit";
 import { ALT_RETRY_FAILED, DRAFT_NOT_FOUND_MESSAGE, REDO_MISSING_MESSAGE } from "@/lib/post-view";
 import { beginPhotoStartInput, openPostInput, signedInspirationUrl } from "@/lib/post-inputs";
 import { createClient } from "@/lib/supabase/server";
+import { howtoPictureDataUrl } from "@/lib/howto-picture";
 import { CHOOSE_PHOTO_MESSAGE, PHOTO_SAVE_MESSAGE, parseUserPhotoChoice, type UserPhotoChoice } from "@/lib/user-photo";
 import { referenceChoiceForWorkspace, storeUploadedUserPhoto } from "@/lib/user-photo-store";
 import { parseWorkspaceId } from "@/lib/workspace-choice";
@@ -253,7 +254,7 @@ function postFixtureGenerate(
     }
     const result =
       request.assetType === "image"
-        ? postFixtureReply(request, "Image ready.", [TINY_PNG])
+        ? postFixtureReply(request, "Image ready.", [howtoPictureDataUrl() ?? TINY_PNG])
         : request.qualityTier === "draft"
           ? postFixtureReply(request, JSON.stringify({ imagePrompt: fixturePictureTake(request.prompt) }))
           : mode === "bad"

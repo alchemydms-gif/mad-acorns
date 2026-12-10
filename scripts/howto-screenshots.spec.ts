@@ -7,7 +7,7 @@
 // Run: npm run howto:screenshots
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readdirSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import sharp from "sharp";
@@ -117,31 +117,16 @@ test("capture practice screens for the how-to", async ({ page }) => {
   await page.getByRole("button", { name: "Start from my photo" }).click();
   const panel = page.getByRole("region", { name: "Start from my photo" });
   await expect(panel).toBeVisible();
-  await panel.getByLabel("Note (optional)").fill("A blue picnic blanket.");
+  await panel.getByLabel("Note (optional)").fill("Empty picnic tables in the sun.");
   await panel.getByRole("button", { name: /@picnic\.pixies/ }).click();
   await panel.scrollIntoViewIfNeeded();
   await shot(page, "photo-start");
 
-  const photo = await sharp({
-    create: { width: 800, height: 600, channels: 3, background: { r: 126, g: 176, b: 214 } },
-  })
-    .composite([
-      {
-        input: await sharp({
-          create: { width: 800, height: 260, channels: 3, background: { r: 72, g: 140, b: 70 } },
-        })
-          .png()
-          .toBuffer(),
-        left: 0,
-        top: 340,
-      },
-    ])
-    .png()
-    .toBuffer();
+  const photo = readFileSync(join(process.cwd(), "tests/fixtures/howto-picnic.jpg"));
   await setPostFixture(page, "ok");
   await panel.getByLabel("Upload a photo").setInputFiles({
-    name: "picnic-blanket.png",
-    mimeType: "image/png",
+    name: "picnic-tables.jpg",
+    mimeType: "image/jpeg",
     buffer: photo,
   });
   await expect(panel.locator('img[alt="Selected photo"]')).toBeVisible({ timeout: 60_000 });

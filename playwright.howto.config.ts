@@ -28,6 +28,8 @@ export default defineConfig({
       MAD_ACORNS_SHAPE_FIXTURE: "1",
       MAD_ACORNS_STYLE_FIXTURE: "1",
       MAD_ACORNS_POST_FIXTURE: "1",
+      // Real practice photo for AI drafts. Off for the other browser tests.
+      MAD_ACORNS_HOWTO_PICTURE: "1",
       MAD_ACORNS_EDIT_FIXTURE: "1",
     },
   },

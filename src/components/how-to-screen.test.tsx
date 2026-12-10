@@ -8,6 +8,14 @@ test("the how-to page lists every topic, anchor, and picture", () => {
   expect(html).toContain("<h1>How-to</h1>");
   expect(html).toContain('aria-label="Topics"');
   expect(html).toContain("https://www.madacorns.com");
+  const started = html.slice(html.indexOf('id="getting-started"'), html.indexOf('id="setting-up-a-handle"'));
+  expect(started).toContain(
+    "Your words and photos are sent to AI services to write captions and make or edit pictures. Only upload photos of people who are OK with that.",
+  );
+  const picture = html.slice(html.indexOf('id="the-picture"'), html.indexOf('id="captions"'));
+  expect(picture).toContain("Only upload photos of people who are OK with that.");
+  expect(picture).toContain("Keep likeness (people)");
+  expect(picture).toContain("I have this person&#x27;s OK to use their photo");
   const headings = [...html.matchAll(/<h([12])\b/g)].map((match) => Number(match[1]));
   expect(headings[0]).toBe(1);
   expect(headings.filter((level) => level === 1)).toHaveLength(1);
