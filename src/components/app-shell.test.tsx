@@ -27,6 +27,8 @@ test("Handles and History open their screens and Settings stays inert", () => {
   expect(html).toContain("disabled");
   expect(html).toContain('href="/history"');
   expect(html).toContain(">History<");
+  expect(html).toContain('href="/how-to"');
+  expect(html).toContain(">How-to<");
   expect(html).toContain(">Settings<");
   expect(html).toContain("Dave only");
   expect(html).not.toContain('href="/settings"');
@@ -57,5 +59,11 @@ test("Admin opens its page for the app admin and is missing for everyone else", 
   expect(member).not.toContain(">Test edits<");
   expect(member).not.toContain("Dave only");
   expect(member).not.toContain(">Admin");
+  expect(member).toContain('href="/how-to"');
   expect(member).toMatch(/<button[^>]*aria-current="page"[^>]*>\s*New post\s*<\/button>/);
+
+  const guide = renderToStaticMarkup(
+    <AppShell workspace={workspace} workspaceCount={1} isAdmin={false} current="how-to" />,
+  );
+  expect(guide).toMatch(/<a[^>]*aria-current="page"[^>]*>\s*How-to\s*<\/a>/);
 });

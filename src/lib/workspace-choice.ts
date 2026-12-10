@@ -63,6 +63,7 @@ export function continueDestination(decision: AfterSignIn, requested: string | n
     requested === "/ideas" ||
     requested === "/shape" ||
     requested === "/history" ||
+    requested === "/how-to" ||
     requested === "/draft" ||
     (requested !== null && DRAFT_REOPEN.test(requested));
   if (decision.destination === "enter" && allowed && requested) return requested;
