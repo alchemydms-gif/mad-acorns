@@ -14,7 +14,8 @@
     "typecheck": "next typegen && tsc --noEmit",
     "test": "vitest run",
     "test:rls": "vitest run --config vitest.rls.config.mjs",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "howto:screenshots": "playwright test --config playwright.howto.config.ts"
   },
   "dependencies": {
     "@supabase/ssr": "0.8.0",

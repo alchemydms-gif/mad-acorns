@@ -70,6 +70,7 @@ test("a blank new post offers the last draft, and a filled one does not", () => 
     <NewPostScreen workspaceId={workspaceId} note="Made hot sauce." items={[]} continueDraft />,
   );
   expect(filled).not.toContain("Continue your last draft");
+  expect(filled).not.toContain('href="/how-to"');
 
   const withPhoto = renderToStaticMarkup(
     <NewPostScreen workspaceId={workspaceId} note="" items={items} continueDraft />,
@@ -80,4 +81,6 @@ test("a blank new post offers the last draft, and a filled one does not", () => 
     <NewPostScreen workspaceId={workspaceId} note="" items={[]} />,
   );
   expect(nothingParked).not.toContain("Continue your last draft");
+  expect(nothingParked).toContain('href="/how-to"');
+  expect(nothingParked).toContain(">How-to<");
 });

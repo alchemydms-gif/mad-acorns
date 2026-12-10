@@ -1,6 +1,7 @@
 "use client";
 
 import { useActionState, useRef, useState, useTransition, type ChangeEvent, type FormEvent } from "react";
+import Link from "next/link";
 import { startIdeasAction } from "@/app/ideas/actions";
 import {
   addLinkAction,
@@ -299,6 +300,14 @@ export function NewPostScreen({
           Half a thought is fine. Add a photo, a screenshot or a link if something inspired you. Or add nothing at
           all.
         </p>
+        {draft.trim() === "" && items.length === 0 ? (
+          <p className="text-sm text-muted">
+            New here?{" "}
+            <Link href="/how-to" className="font-semibold text-oak">
+              How-to
+            </Link>
+          </p>
+        ) : null}
         {showContinue ? (
           <form action={continueDraftAction}>
             <input type="hidden" name="workspaceId" value={workspaceId} />

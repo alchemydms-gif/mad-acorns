@@ -9,6 +9,8 @@ export function proxy(request: NextRequest) {
     path.startsWith("/handles/") ||
     path === "/history" ||
     path.startsWith("/history/") ||
+    path === "/how-to" ||
+    path.startsWith("/how-to/") ||
     path === "/draft" ||
     path.startsWith("/draft/") ||
     path === "/ideas" ||
@@ -28,5 +30,5 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/", "/sign-in", "/workspaces", "/workspaces/:path*", "/handles", "/handles/:path*", "/history", "/history/:path*", "/draft", "/draft/:path*", "/ideas", "/ideas/:path*", "/shape", "/shape/:path*", "/admin", "/admin/:path*"],
+  matcher: ["/", "/sign-in", "/workspaces", "/workspaces/:path*", "/handles", "/handles/:path*", "/history", "/history/:path*", "/how-to", "/how-to/:path*", "/draft", "/draft/:path*", "/ideas", "/ideas/:path*", "/shape", "/shape/:path*", "/admin", "/admin/:path*"],
 };

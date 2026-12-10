@@ -21,7 +21,7 @@ export function AppShell({
   workspace: WorkspaceCard;
   workspaceCount: number;
   isAdmin: boolean;
-  current?: "home" | "history" | "handles" | "admin" | "test-edits";
+  current?: "home" | "history" | "handles" | "how-to" | "admin" | "test-edits";
 }) {
   const meter = spendMeterPercent(workspace.spendUsd, workspace.capUsd);
   const switcher = (
@@ -83,6 +83,13 @@ export function AppShell({
           className={`${navItem} no-underline ${current === "handles" ? "bg-panel text-ink" : "text-muted"}`}
         >
           Handles
+        </Link>
+        <Link
+          href="/how-to"
+          aria-current={current === "how-to" ? "page" : undefined}
+          className={`${navItem} no-underline ${current === "how-to" ? "bg-panel text-ink" : "text-muted"}`}
+        >
+          How-to
         </Link>
         <button type="button" disabled title="Coming in a later update" className={`${navItem} text-muted`}>
           Settings
