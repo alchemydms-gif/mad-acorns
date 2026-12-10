@@ -273,7 +273,9 @@ Approved plan for the picture source. The default stays **Make an AI picture**, 
 
 ## How-to tab
 
-Recorded 10 December 2026. Done. Every signed-in member has **How-to** in the header. The page is one phone-friendly list, with an anchor for each topic. The pictures are practice screenshots in `public/how-to/`. Regenerate them with `npm run howto:screenshots` while local Supabase is running. That command uses the test stand-ins, so it does not call OpenRouter and does not spend money. The live site is [www.madacorns.com](https://www.madacorns.com).
+Recorded 10 December 2026. Done. Every signed-in member has **How-to** in the header. The page is one phone-friendly list, with an anchor for each topic. The pictures are practice screenshots in `public/how-to/`. Regenerate them with `npm run howto:screenshots` while local Supabase is running. That command uses the test stand-ins, so it does not call OpenRouter and does not spend money. The practice AI picture is a CC0 photo of empty picnic tables. Credit is in `tests/fixtures/howto-picnic.md`. The live site is [www.madacorns.com](https://www.madacorns.com).
+
+Recorded 10 December 2026. The Getting started topic says that words and photos are sent to AI services, and to upload photos of people only when they are OK with that. The picture topic names the **Keep likeness (people)** choice and the tick **I have this person's OK to use their photo**.
 
 **Open questions for Dave**
 

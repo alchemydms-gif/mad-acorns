@@ -66,13 +66,21 @@ test("a signed-in member can open every how-to topic", async ({ page }) => {
     await expect.poll(async () => image.evaluate((node: HTMLImageElement) => node.naturalWidth)).toBeGreaterThan(0);
   }
 
+  const started = page.locator("#getting-started");
+  await expect(started).toContainText(
+    "Your words and photos are sent to AI services to write captions and make or edit pictures. Only upload photos of people who are OK with that.",
+  );
+  await started
+    .getByText("Your words and photos are sent to AI services to write captions and make or edit pictures.")
+    .scrollIntoViewIfNeeded();
   await page.addStyleTag({
     content: "nextjs-portal, [data-nextjs-toast], [data-next-badge-root] { display: none !important; }",
   });
-  await page.evaluate(() => window.scrollTo(0, 0));
-  await page.screenshot({ path: `${artifacts}/how-to-phone-top.png` });
-  await page.locator("#the-picture").scrollIntoViewIfNeeded();
-  await page.screenshot({ path: `${artifacts}/how-to-phone-topic.png` });
+  await page.screenshot({ path: `${artifacts}/how-to-getting-started.png` });
+  const practice = page.locator('#the-picture img[src="/how-to/draft.webp"]');
+  await practice.scrollIntoViewIfNeeded();
+  await expect(practice).toBeVisible();
+  await page.screenshot({ path: `${artifacts}/how-to-picture.png` });
 });
 
 function invite(email: string, args: string[]) {

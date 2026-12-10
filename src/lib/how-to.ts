@@ -37,6 +37,7 @@ export const HOW_TO_TOPICS: readonly HowToTopic[] = [
       "You land in your workspace. That is your own room: your handles, your posts, and your monthly budget. The rest of the family cannot see it.",
       "A handle is the account a post is for, such as a name on Instagram. You add those on **Handles**.",
       "If you are in more than one workspace, tap the name at the top. That opens **Which workspace?**. Tap the one you want.",
+      "Your words and photos are sent to AI services to write captions and make or edit pictures. Only upload photos of people who are OK with that.",
     ],
     images: [
       image(
@@ -109,6 +110,7 @@ export const HOW_TO_TOPICS: readonly HowToTopic[] = [
     title: "The picture",
     steps: [
       "On the brief, **Make an AI picture** draws a new picture. **Use my photo** uses a photo you upload, or one you already added. Those saved photos are the reference photos.",
+      "Only upload photos of people who are OK with that. When you choose **Keep likeness (people)** for a photo of a person, tick **I have this person's OK to use their photo**.",
       "On the draft, type a small change under **Change with my notes**, such as \"make the jar blue\", then tap the button. **Precise edit** is for a careful change. The button shows the most it can cost.",
       "If you edited your own photo, **Back to my original photo** puts the first photo back. That costs nothing.",
       "On a photo you uploaded, **Adjust photo** crops, turns, and brightens it. Choose a shape such as **Square 1:1**, tap **Rotate left** or **Rotate right**, and move **Brightness**. Tap **Save adjustments**. This is free.",
